@@ -1,72 +1,97 @@
-"""Simulated hardware: a fake SMB100A.
+"""Simulated hardware: a fake PEM-100 controller.
 
-It implements the RFSource interface from `base`, so the Generator cannot tell
-it apart from the real instrument. The point is to develop and test everything
--- limits, the service, the client, the console -- with nothing plugged in.
+It implements the PEMController interface from `base`, so the brain cannot
+tell it apart from the real controller. Two things make it realistic enough to
+be worth testing against:
 
-The "physics" is deliberately trivial: a signal generator just remembers what
-you told it. `startup` is the state the simulated box is ALREADY in when we
-connect (as a real generator keeps its settings, RF included, across our
-restarts); open() changes none of it, so the Generator's adopt-on-start is
-exercised for real. `read_*` returns the last commanded value, exactly like
-querying the real box right after a set.
+  * it QUANTISES like the real box: the wavelength is stored in whole 0.1 nm,
+    the retardation in whole thousandths of a wave, so a read-back of 632.85 nm
+    comes back as 632.8 or 632.9 -- the brain's echo check has to cope;
+  * every exchange SLEEPS `delay_s` (default 80 ms, a 2400-baud exchange), so
+    the worker thread's "never poll while a set is in flight" ordering and a
+    scan's wait for `busy` are exercised with real timing.
+
+`fail_reads` / `fail_writes` (counters) make the next N reads / writes raise
+TimeoutError, the way a disconnected cable would, so tests can check the loud
+`hw_error` path without hardware. `startup` is the state the simulated box is
+ALREADY in when we connect; open() changes none of it (adopt-on-start).
 """
 
 from __future__ import annotations
 
-from ..config import Signal
+import threading
+import time
+
+from ..config import Sim
 
 
-class SimulatedSMB100A:
-    """Pretends to be an R&S SMB100A RF signal generator."""
+class SimulatedPEM100:
+    """Pretends to be a Hinds Instruments PEM-100 controller."""
 
-    def __init__(self, startup: Signal | None = None):
-        s = startup or Signal()
-        # remembered instrument state
-        self._freq = float(s.frequency_Hz)
-        self._power = float(s.power_dBm)
-        self._phase = float(s.phase_deg)
-        self._output = bool(s.rf_on)  # whatever the box is doing already
+    def __init__(self, startup: Sim | None = None):
+        s = startup or Sim()
+        self._tenths = int(round(float(s.wavelength_nm) * 10))     # 0.1 nm units
+        self._milli = int(round(float(s.retardation_waves) * 1000))  # 0.001 wave units
+        self._inhibit = bool(s.inhibited)
+        self.delay_s = float(s.delay_s)
         self._open = False
+        self.fail_reads = 0
+        self.fail_writes = 0
+        # every exchange, in order -- tests read it to check that nothing was
+        # written at start and that no poll interleaved with a set
+        self.log: list[str] = []
+        self._lock = threading.Lock()   # one "serial line": exchanges never overlap
+
+    # ---- lifecycle -------------------------------------------------------
 
     def open(self) -> None:
-        # Connecting is not a command: the RF output and the signal stay as
-        # they are (adopt-on-start rule).
+        # Connecting is not a command: the settings stay as they are.
         self._open = True
 
-    def close(self, rf_off: bool = True) -> None:
-        if rf_off:
-            self._output = False      # RF off on the way out (not on a restart)
+    def close(self) -> None:
         self._open = False
 
-    # ---- RF output on/off ------------------------------------------------
-    def set_output(self, on: bool) -> None:
-        self._output = bool(on)
-
-    def read_output(self) -> bool:
-        return self._output
-
-    # ---- level -----------------------------------------------------------
-    def set_power(self, dBm: float, settle: bool = True) -> None:
-        self._power = float(dBm)
-
-    def read_power(self) -> float:
-        return self._power
-
-    # ---- frequency -------------------------------------------------------
-    def set_frequency(self, hz: float, settle: bool = True) -> None:
-        self._freq = float(hz)
-
-    def read_frequency(self) -> float:
-        return self._freq
-
-    # ---- phase -----------------------------------------------------------
-    def set_phase(self, deg: float, settle: bool = True) -> None:
-        self._phase = float(deg)
-
-    def read_phase(self) -> float:
-        return self._phase
-
-    # ---- identity --------------------------------------------------------
     def idn(self) -> str:
-        return "Rohde&Schwarz,SMB100A,SIMULATED,0.0" if self._open else ""
+        return "Hinds PEM-100 (SIMULATED)" if self._open else ""
+
+    # ---- one simulated exchange -------------------------------------------
+
+    def _exchange(self, what: str, write: bool):
+        with self._lock:
+            if not self._open:
+                raise RuntimeError("simulated PEM-100 is not open")
+            time.sleep(self.delay_s)
+            if write and self.fail_writes > 0:
+                self.fail_writes -= 1
+                raise TimeoutError(f"no reply to {what} (simulated)")
+            if not write and self.fail_reads > 0:
+                self.fail_reads -= 1
+                raise TimeoutError(f"no reply to {what} (simulated)")
+            self.log.append(what)
+
+    # ---- wavelength ------------------------------------------------------
+    def set_wavelength_nm(self, nm: float) -> None:
+        self._exchange(f"W:{int(round(nm * 10)):06d}", write=True)
+        self._tenths = int(round(float(nm) * 10))
+
+    def read_wavelength_nm(self) -> float:
+        self._exchange("W", write=False)
+        return self._tenths / 10.0
+
+    # ---- retardation -----------------------------------------------------
+    def set_retardation_waves(self, waves: float) -> None:
+        self._exchange(f"R:{int(round(waves * 1000)):04d}", write=True)
+        self._milli = int(round(float(waves) * 1000))
+
+    def read_retardation_waves(self) -> float:
+        self._exchange("R", write=False)
+        return self._milli / 1000.0
+
+    # ---- inhibit ---------------------------------------------------------
+    def set_inhibit(self, inhibited: bool) -> None:
+        self._exchange(f"I:{1 if inhibited else 0}", write=True)
+        self._inhibit = bool(inhibited)
+
+    def read_inhibit(self) -> bool | None:
+        self._exchange("I", write=False)
+        return self._inhibit

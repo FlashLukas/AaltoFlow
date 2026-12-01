@@ -1,10 +1,10 @@
-"""The client: talk to an Pem100Service, present a Generator-compatible facade.
+"""The client: talk to a Pem100Service, present a Modulator-compatible facade.
 
-A GUI, a script, or the coordinator can hold an Pem100Client exactly where it would
-hold a Generator: same method names (set_rf, set_power, set_frequency,
-set_phase), same status() shape, same get_config()/apply_config(), same
-`_on_event` hook. So the caller does not care whether the generator is in-process
-or across the lab -- only the address changes.
+A GUI, a script, or the coordinator can hold a Pem100Client exactly where it
+would hold a Modulator: same method names (set_wavelength, set_retardation,
+set_inhibit), same status() shape, same get_config()/apply_config(), same
+`_on_event` hook. So the caller does not care whether the PEM is in-process or
+across the lab -- only the address changes.
 
 A background thread owns the SUB socket and keeps the latest status; commands go
 out on a REQ socket guarded by a lock (REQ is strict request/reply, one at a time).
@@ -14,31 +14,28 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import fields
 
 import zmq
 
 from .. import secure
 from ..config import Config
+from ..modulator import Status
 from ..control import ControlClient
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
                        TOPIC_EVENT, config_to_dict, apply_config_dict)
 
 
-class RemoteStatus:
-    """Same attributes a caller reads off the Generator's Status."""
-    def __init__(self, d: dict):
-        self.rf_on = d.get("rf_on", False)
-        self.power_dBm = d.get("power_dBm", 0.0)
-        self.frequency_Hz = d.get("frequency_Hz", 0.0)
-        self.phase_deg = d.get("phase_deg", 0.0)
-        self.connected = d.get("connected", False)
-        self.idn = d.get("idn", "")
-        # the SWEEPS (an older service has none: never sweeping); the flat
-        # per-knob keys are kept as a dict, e.g. sweep["power_ramp_id"]
-        self.ramping = bool(d.get("ramping", False))
-        self.sweep = {k: v for k, v in d.items() if "ramp" in k}
-        # None from a service that predates `describe`.
-        self.describe_rev = d.get("describe_rev")
+def remote_status(d: dict) -> Status:
+    """A status dict from the wire -> the same Status the Modulator returns,
+    so the GUI reads identical attributes either way. Unknown keys (from a
+    newer service) are ignored, missing ones take neutral defaults."""
+    known = {f.name for f in fields(Status)}
+    base = dict(wavelength_nm=0.0, retardation_waves=0.0, inhibited=None,
+                wavelength_target_nm=0.0, retardation_target_waves=0.0,
+                inhibit_target=False, busy=False, connected=False)
+    base.update({k: v for k, v in d.items() if k in known})
+    return Status(**base)
 
 
 class Pem100Client(ControlClient):
@@ -47,7 +44,8 @@ class Pem100Client(ControlClient):
     only for a program that must not be locked out (scan-core, another
     module). While a GUI on another PC holds control, a script must
     ``take_control()`` before it may change anything; a refused command
-    raises ``ControlRefused``."""
+    raises ``ControlRefused``; any other refusal (a value outside the
+    limits) raises ``RuntimeError`` with the service's message."""
 
     def __init__(self, host: str = "localhost",
                  cmd_port: int = DEFAULT_CMD_PORT,
@@ -73,7 +71,7 @@ class Pem100Client(ControlClient):
         self._sub_t = threading.Thread(target=self._listen, name="cli-sub", daemon=True)
         self._sub_t.start()
 
-    # ---- Generator-compatible surface ------------------------------------
+    # ---- Modulator-compatible surface ------------------------------------
 
     def start(self) -> dict:
         """Fetch static info and pull the service's config into self.cfg."""
@@ -103,57 +101,31 @@ class Pem100Client(ControlClient):
         r = self._cmd({"cmd": "describe"})
         return r.get("describe", {}) if r.get("ok") else {}
 
-    def status(self) -> RemoteStatus:
+    def status(self) -> Status:
         with self._lock:
             d = dict(self._latest)
         if not d:                       # no PUB frame yet -> ask directly
             r = self._cmd({"cmd": "status"})
             d = r.get("status", {})
-        return RemoteStatus(d)
+        return remote_status(d)
 
-    def set_rf(self, on: bool):
-        self._cmd({"cmd": "set_rf", "on": bool(on)})
-
-    def rf_off(self):
-        """RF off -- the safety verb, allowed also while viewing."""
-        self._cmd({"cmd": "rf_off"})
-
-    def set_power(self, dBm: float):
-        self._cmd({"cmd": "set_power", "power_dBm": float(dBm)})
-
-    def set_frequency(self, hz: float):
-        self._cmd({"cmd": "set_frequency", "frequency_Hz": float(hz)})
-
-    def set_phase(self, deg: float):
-        self._cmd({"cmd": "set_phase", "phase_deg": float(deg)})
-
-    # ---- the SWEEPS (fly scans, the GUI's Sweep card) --------------------
-
-    def _ramp(self, d: dict):
+    def _set(self, d: dict) -> dict:
         r = self._cmd(d)
         if not r.get("ok"):
-            raise RuntimeError(r.get("error", "sweep refused"))
-        return r.get("ramp_id")
+            raise RuntimeError(r.get("error", "refused"))
+        return r
 
-    def ramp_frequency(self, hz: float, rate_Hz_per_s: float):
-        return self._ramp({"cmd": "ramp_frequency", "frequency_Hz": float(hz),
-                           "rate_Hz_per_s": float(rate_Hz_per_s)})
+    def set_wavelength(self, nm: float) -> float:
+        """Returns the value that will be written (rounded to 0.1 nm)."""
+        return self._set({"cmd": "set_wavelength", "wavelength_nm": float(nm)})["wavelength_nm"]
 
-    def ramp_power(self, dBm: float, rate_dB_per_s: float):
-        return self._ramp({"cmd": "ramp_power", "power_dBm": float(dBm),
-                           "rate_dB_per_s": float(rate_dB_per_s)})
+    def set_retardation(self, waves: float) -> float:
+        """Returns the value that will be written (rounded to 0.001 wave)."""
+        return self._set({"cmd": "set_retardation",
+                          "retardation_waves": float(waves)})["retardation_waves"]
 
-    def ramp_phase(self, deg: float, rate_deg_per_s: float):
-        return self._ramp({"cmd": "ramp_phase", "phase_deg": float(deg),
-                           "rate_deg_per_s": float(rate_deg_per_s)})
-
-    def ramp_stop(self, knob: str | None = None):
-        """End a sweep where it is (all of them without `knob`). A safety
-        verb: allowed also while viewing."""
-        d = {"cmd": "ramp_stop"}
-        if knob:
-            d["knob"] = knob
-        return self._cmd(d).get("stopped")
+    def set_inhibit(self, inhibited: bool) -> None:
+        self._set({"cmd": "set_inhibit", "inhibited": bool(inhibited)})
 
     def shutdown(self):
         """Close the client. Does NOT stop the remote service."""
@@ -201,7 +173,7 @@ class Pem100Client(ControlClient):
                     if not (flipped and attempt == 1):
                         return {"ok": False, "error": "service did not respond (timeout)"}
         # Refused because another PC holds control: RAISE (ControlRefused), so
-        # a script never believes the generator took a setting it refused.
+        # a script never believes the PEM took a setting it refused.
         # Any other failed reply is returned as before.
         if not reply.get("ok", False):
             self._raise_refusal(reply)

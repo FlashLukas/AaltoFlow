@@ -1,46 +1,40 @@
 """The wire protocol shared by service and client.
 
-Two ZeroMQ sockets, same design as clMag:
+Two ZeroMQ sockets:
   * commands  -- REQ/REP, JSON in, JSON out. Every reply is {"ok": bool, ...}.
   * telemetry -- PUB/SUB, multipart [topic, json]. Topics: b"status", b"event".
 
 Keeping the message shapes in one file means the two ends can never drift apart.
-Ports differ from the magnet service so both can run on the same machine.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict
 
 from ..config import Config
 
-DEFAULT_CMD_PORT = 5639        # magnet uses 5555
-DEFAULT_PUB_PORT = 5640        # magnet uses 5556
+DEFAULT_CMD_PORT = 5639
+DEFAULT_PUB_PORT = 5640
 
 TOPIC_STATUS = b"status"
 TOPIC_EVENT = b"event"
 
 
 def status_to_dict(status) -> dict:
-    """Generator Status dataclass -> plain dict for the wire."""
-    d = {
-        "rf_on": status.rf_on,
-        "power_dBm": status.power_dBm,
-        "frequency_Hz": status.frequency_Hz,
-        "phase_deg": status.phase_deg,
-        "connected": status.connected,
-        "idn": status.idn,
-    }
-    # the sweeps' flat keys (ramping, frequency_ramp_id, ...): top level,
-    # because a ramp block's `done` names them as plain status keys
-    d.update(getattr(status, "sweep", None) or {})
+    """Modulator Status dataclass -> plain dict for the wire."""
+    d = asdict(status)
+    d.pop("describe_rev", None)          # the service adds the live one
+    # the same retardation in radians (the Bessel-function argument), derived
+    # here so every client reads it the same way
+    d["retardation_rad"] = 2.0 * math.pi * float(d["retardation_waves"])
     return d
 
 
 # ---- config (Settings) over the wire ---------------------------------------
 
 def config_to_dict(cfg: Config) -> dict:
-    """The whole Config as nested plain dicts, e.g. {'signal': {...}, 'limits': {...}}."""
+    """The whole Config as nested plain dicts, e.g. {'limits': {...}, ...}."""
     return asdict(cfg)
 
 

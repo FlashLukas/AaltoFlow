@@ -1,25 +1,23 @@
-"""pem100: Rohde & Schwarz SMB100A RF signal generator control.
+"""pem100: Hinds Instruments PEM-100 photoelastic modulator controller.
 
-A sibling to `clMag` (the Kepco magnet controller). Where the magnet needs a
-control loop -- ramp, PID, calibration, a state machine -- the SMB100A is a
-"set-and-forget" instrument: you command RF on/off, output power, frequency and
-phase, and it simply holds them. So this package deliberately drops all the
-control machinery and keeps only the parts that carry over:
+A photoelastic modulator (PEM) is a fused-silica (or similar) bar squeezed at
+its acoustic resonance by a piezo transducer: its birefringence, and so the
+retardation it gives a passing beam, oscillates at tens of kHz. The PEM-100
+controller runs the resonance; over RS-232 we set the three things it lets us
+set -- the optical WAVELENGTH the retardation is computed for, the peak
+RETARDATION (in waves), and INHIBIT (modulation off).
 
-    config       -- every tunable number as dataclasses, with plain-text
-                    save/load so a setup survives a restart.
-    backends     -- the thin hardware layer. `base` defines the interface;
-                    `sim` provides a fake generator so everything runs offline;
-                    `visa_scpi` drives the real SMB100A over GPIB (SCPI).
-    generator    -- the small "brain": holds the desired signal, clamps it to
-                    the safety limits, pushes it to whichever backend is wired in.
-    net          -- expose the generator as a ZeroMQ service, plus a matching
-                    client, so a GUI / console / coordinator can drive it over
-                    localhost or the lab Ethernet.
+    config       -- every tunable number as dataclasses, saved to an .ini.
+    backends     -- `base` the interface; `sim` a fake controller so
+                    everything runs offline; `hinds_serial` the real one
+                    (pyserial, imported lazily).
+    modulator    -- the brain: validates, queues each set to ONE worker
+                    thread that owns the slow serial line, reads back.
+    net          -- the ZeroMQ service and a matching client.
+    apps         -- the GUI.
 
-Because it speaks the same ZeroMQ shape as `clMag` (just on different default
-ports), one coordinator process can sequence both instruments together:
-"set field -> wait stable -> set RF -> measure".
+Two controllers in one lab (Kerr and Faraday arms) = two instances of this
+module, each with its own --config naming its COM port.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"

@@ -1,17 +1,16 @@
 """The hardware interface -- what the rest of the code is allowed to assume.
 
-We use typing.Protocol, Python's "structural interface": any object that has
-these methods counts as an RFSource, whether it is the real SMB100A or the
-simulator. The Generator depends ONLY on this interface, so swapping real
-hardware for the simulator changes nothing above this line. That is how you
-develop and test the whole thing with no instrument plugged in.
+typing.Protocol is Python's "structural interface": any object that has these
+methods counts as a PEMController, whether it is the real PEM-100 on a COM
+port or the simulator. The brain (modulator.py) depends ONLY on this
+interface, so swapping the real controller for the simulator changes nothing
+above this line.
 
-Every setter commands the value directly; there is no ramping or sequencing at
-this layer (an RF generator settles its own hardware). `settle=False` on the
-signal setters skips the backend's short pause after the write: a SWEEP step
-(the Generator walks a knob for a fly scan) reads nothing back, and the pause
-would only slow the steps down and stamp each one late. Clamping to the safety
-limits is the Generator's job, not the backend's.
+Units at this layer are already the physical ones (nm, waves). Turning them
+into the controller's integer fields (0.1 nm, thousandths of a wave) is the
+real backend's business; checking them against the configured limits is the
+brain's. Every call is BLOCKING and slow on the real controller (2400 baud:
+~0.1 s per exchange), so only the brain's worker thread calls them.
 """
 
 from __future__ import annotations
@@ -20,46 +19,38 @@ from typing import Protocol, runtime_checkable
 
 
 @runtime_checkable
-class RFSource(Protocol):
-    """A programmable RF signal generator (the R&S SMB100A)."""
+class PEMController(Protocol):
+    """A photoelastic-modulator controller (Hinds Instruments PEM-100)."""
 
     def open(self) -> None:
-        """Connect. Must NOT change the instrument's state (no RF off, no
-        unit/level/frequency writes): the Generator adopts what it finds."""
+        """Connect. Must NOT change the controller's state: the brain adopts
+        what it finds (Lukas's adopt-on-start rule)."""
 
-    def close(self, rf_off: bool = True) -> None:
-        """Turn RF off and disconnect. Safe to call on shutdown/crash.
-        rf_off=False: a restart (shutdown{keep_outputs}) -- disconnect and
-        release the address, but leave the RF output as it is."""
+    def close(self) -> None:
+        """Disconnect. Changes nothing on the controller (a modulating PEM is
+        harmless, and the next start adopts it as it is)."""
 
-    # ---- RF output on/off ------------------------------------------------
-    def set_output(self, on: bool) -> None:
-        """Enable/disable the RF output (SCPI OUTP:STAT ON|OFF)."""
-
-    def read_output(self) -> bool:
-        """True if the RF output is on (OUTP:STAT?)."""
-
-    # ---- level -----------------------------------------------------------
-    def set_power(self, dBm: float, settle: bool = True) -> None:
-        """Set the output level in dBm (POW <v>)."""
-
-    def read_power(self) -> float:
-        """Read back the output level in dBm (POW?)."""
-
-    # ---- frequency -------------------------------------------------------
-    def set_frequency(self, hz: float, settle: bool = True) -> None:
-        """Set the CW frequency in Hz (FREQ <v>)."""
-
-    def read_frequency(self) -> float:
-        """Read back the CW frequency in Hz (FREQ?)."""
-
-    # ---- phase -----------------------------------------------------------
-    def set_phase(self, deg: float, settle: bool = True) -> None:
-        """Set the phase in degrees (PHAS <v> DEG)."""
-
-    def read_phase(self) -> float:
-        """Read back the phase in degrees (PHAS?)."""
-
-    # ---- identity --------------------------------------------------------
     def idn(self) -> str:
-        """Instrument identification string (*IDN?). '' if unknown."""
+        """A one-line description of what we are connected to."""
+
+    # ---- wavelength ------------------------------------------------------
+    def set_wavelength_nm(self, nm: float) -> None:
+        """Tell the controller the optical wavelength the retardation refers to."""
+
+    def read_wavelength_nm(self) -> float:
+        """The wavelength setting the controller holds, in nm (0.1 nm steps)."""
+
+    # ---- retardation -----------------------------------------------------
+    def set_retardation_waves(self, waves: float) -> None:
+        """Peak retardation amplitude, in waves (0.25 = quarter wave)."""
+
+    def read_retardation_waves(self) -> float:
+        """The retardation setting the controller holds, in waves (0.001 steps)."""
+
+    # ---- inhibit ---------------------------------------------------------
+    def set_inhibit(self, inhibited: bool) -> None:
+        """True = modulation stopped (inhibited), False = normal operation."""
+
+    def read_inhibit(self) -> bool | None:
+        """The inhibit state, or None when this controller cannot report it
+        (then the brain shows the last state it commanded)."""

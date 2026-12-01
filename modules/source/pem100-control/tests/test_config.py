@@ -1,53 +1,46 @@
 """Config defaults and INI save/load round-trip (including the bool field)."""
 
-from pem100.config import Config, Signal, Limits, Hardware
+from pem100.config import Config, Sim, Limits, Hardware
 
 
 def test_defaults():
     cfg = Config()
-    assert isinstance(cfg.signal, Signal)
+    assert isinstance(cfg.sim, Sim)
     assert isinstance(cfg.limits, Limits)
     assert isinstance(cfg.hardware, Hardware)
-    assert cfg.signal.rf_on is False
-    assert cfg.hardware.smb_visa == "GPIB0::28::INSTR"
+    assert cfg.sim.inhibited is False
+    assert cfg.sim.retardation_waves == 0.383        # J0 zero, the MOKE setting
+    assert (cfg.limits.retardation_min_waves, cfg.limits.retardation_max_waves) == (0.0, 1.0)
 
 
 def test_save_load_roundtrip(tmp_path):
     cfg = Config()
-    cfg.signal.frequency_Hz = 2.4e9
-    cfg.signal.power_dBm = -3.5
-    cfg.signal.phase_deg = 12.0
-    cfg.signal.rf_on = True
-    cfg.limits.power_max_dBm = 20.0
-    cfg.hardware.smb_visa = "GPIB0::15::INSTR"
-    cfg.hardware.visa_timeout_ms = 8000
-
+    cfg.sim.wavelength_nm = 800.0
+    cfg.sim.inhibited = True
+    cfg.limits.wavelength_max_nm = 1100.0
+    cfg.hardware.port = "COM7"
+    cfg.hardware.set_attempts = 5
     path = tmp_path / "pem100.ini"
     cfg.save(str(path))
     back = Config.load(str(path))
-
-    assert back.signal.frequency_Hz == 2.4e9
-    assert back.signal.power_dBm == -3.5
-    assert back.signal.phase_deg == 12.0
-    # the important edge case: a bool survives the string round-trip
-    assert back.signal.rf_on is True
-    assert back.limits.power_max_dBm == 20.0
-    assert back.hardware.smb_visa == "GPIB0::15::INSTR"
-    assert back.hardware.visa_timeout_ms == 8000
-    assert isinstance(back.hardware.visa_timeout_ms, int)
+    assert back.sim.wavelength_nm == 800.0
+    assert back.sim.inhibited is True            # a bool survives the string round-trip
+    assert back.limits.wavelength_max_nm == 1100.0
+    assert back.hardware.port == "COM7"
+    assert back.hardware.set_attempts == 5 and isinstance(back.hardware.set_attempts, int)
 
 
 def test_bool_false_roundtrip(tmp_path):
     cfg = Config()
-    cfg.signal.rf_on = False
+    cfg.sim.inhibited = False
     path = tmp_path / "pem100.ini"
     cfg.save(str(path))
-    assert Config.load(str(path)).signal.rf_on is False
+    assert Config.load(str(path)).sim.inhibited is False
 
 
 def test_ui_theme_default_and_roundtrip(tmp_path):
     cfg = Config()
-    assert cfg.ui.theme == "dark"          # safe default
+    assert cfg.ui.theme == "dark"
     cfg.ui.theme = "light"
     path = tmp_path / "pem100.ini"
     cfg.save(str(path))

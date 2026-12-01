@@ -1,7 +1,8 @@
 """A quick offline sanity check -- no hardware, no network.
 
-Builds the simulated generator, exercises the four controls, and shows that the
-safety clamp works. Run it any time to confirm the package imports and behaves:
+Builds the simulated PEM-100, sets the three settings, waits for the worker to
+confirm them, and shows that an out-of-range value is refused. Run it any time
+to confirm the package imports and behaves:
 
     uv run scripts/smoke_test.py
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if os.path.isdir(_SRC):
@@ -19,45 +21,45 @@ from pem100.config import Config
 from pem100.sim_system import build_sim_system
 
 
+def wait_idle(mod, timeout=5.0):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if not mod.status().busy:
+            return
+        time.sleep(0.02)
+    raise SystemExit("the worker never finished the set")
+
+
 def main() -> int:
     cfg = Config()
-    gen, backend = build_sim_system(cfg)
-
+    cfg.hardware.settle_s = 0.1
+    mod, backend = build_sim_system(cfg)
     events = []
-    gen._on_event = lambda lvl, msg: events.append((lvl, msg))
+    mod._on_event = lambda lvl, msg: events.append((lvl, msg))
 
-    gen.start()
-    print("IDN:", backend.idn())
+    mod.start()
+    s = mod.status()
+    print(f"adopted: {s.wavelength_nm} nm, {s.retardation_waves} waves, inhibited={s.inhibited}")
 
-    gen.set_frequency(1.5e9)
-    gen.set_power(-10.0)
-    gen.set_phase(45.0)
-    gen.set_rf(True)
+    t0 = time.monotonic()
+    mod.set_wavelength(800.0)
+    mod.set_retardation(0.25)
+    mod.set_inhibit(True)
+    wait_idle(mod)
+    s = mod.status()
+    print(f"after set ({time.monotonic() - t0:.2f} s): {s.wavelength_nm} nm, "
+          f"{s.retardation_waves} waves, inhibited={s.inhibited}")
+    assert (s.wavelength_nm, s.retardation_waves, s.inhibited) == (800.0, 0.25, True)
 
-    s = gen.status()
-    print(f"after set: RF={s.rf_on}  freq={s.frequency_Hz/1e6:.3f} MHz  "
-          f"power={s.power_dBm} dBm  phase={s.phase_deg} deg")
-    assert s.rf_on is True
-    assert s.frequency_Hz == 1.5e9
-    assert s.power_dBm == -10.0
-    assert s.phase_deg == 45.0
+    try:
+        mod.set_wavelength(25000.0)
+        raise SystemExit("an out-of-range wavelength was accepted")
+    except ValueError as exc:
+        print(f"refused as it should be: {exc}")
 
-    # push past the safety limits -> should clamp
-    gen.set_power(999.0)                       # way above power_max_dBm
-    gen.set_frequency(1e12)                    # above freq_max_Hz
-    s = gen.status()
-    print(f"after over-range: power={s.power_dBm} dBm (clamped to {cfg.limits.power_max_dBm}), "
-          f"freq={s.frequency_Hz/1e9:.3f} GHz (clamped to {cfg.limits.freq_max_Hz/1e9:.3f})")
-    assert s.power_dBm == cfg.limits.power_max_dBm
-    assert s.frequency_Hz == cfg.limits.freq_max_Hz
-
-    gen.shutdown()
-    s = gen.status()
-    assert s.connected is False
-    print(f"after shutdown: connected={s.connected}")
-
-    print(f"\n{len(events)} events emitted; clamps seen: "
-          f"{sum('clamped' in m for _, m in events)}")
+    mod.shutdown()
+    assert mod.status().connected is False
+    print(f"{len(events)} events; serial exchanges: {len(backend.log)}")
     print("SMOKE TEST PASSED")
     return 0
 

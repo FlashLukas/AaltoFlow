@@ -1,22 +1,24 @@
-"""Dark-theme control GUI for the SMB100A RF signal generator.
+"""Control GUI for the Hinds PEM-100 photoelastic modulator.
 
 Run it (after `uv sync --extra gui`) with:
     uv run scripts/run_gui.py                 # local simulator
     uv run scripts/run_gui.py --connect HOST  # a running service
 
-Architecture in one breath: this window holds a Generator-like object (a real
-in-process Generator, or an Pem100Client facade for a remote service). It sends
-commands (set_rf / set_power / set_frequency / set_phase) and reads a status
-snapshot on a Qt timer to update the numbers and the antenna glyph. Generator
-events arrive on a Qt signal so they can safely cross into the GUI thread.
+This window holds a Modulator-like object (a real in-process Modulator, or a
+Pem100Client facade for a remote service). It sends commands (set_wavelength
+/ set_retardation / set_inhibit) and reads a status snapshot on a Qt timer.
+Events arrive on a Qt signal so they can safely cross into the GUI thread.
 
-The star of the show is the AntennaIndicator: a little transmitter tower that
-radiates animated amber waves whenever the RF output is ON, brighter the higher
-the power. It is the RF-generator counterpart to clMag's glowing MagnetIndicator.
+The signature indicator is the PEMIndicator: the modulator crystal (a bar with
+its piezo transducer) that visibly breathes, and next to it the polarisation
+state of 45-degree light after the PEM -- an ellipse that swings from linear
+through elliptical and back, as far as the set retardation takes it. It stops
+(a static line, grey crystal) when the modulation is inhibited.
 """
 
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -28,15 +30,17 @@ from .settings_dialog import SettingsDialog
 from .control_bar import ControlBar, mark_always
 from ..control import ControlRefused
 
+#: Retardation presets (waves) offered as one-click buttons, with why
+PRESETS = (("λ/4", 0.25, "quarter wave"),
+           ("λ/2", 0.5, "half wave"),
+           ("J0 = 0", 0.383, "0.383 waves = 2.405 rad, the first zero of J0: the "
+                             "usual MOKE setting (no modulation term in the DC signal)"))
 
-# ------------------------------------------------------------- signal bridge
 
 class Bridge(QtCore.QObject):
-    """Carries generator events across the thread boundary into the GUI."""
+    """Carries modulator events across the thread boundary into the GUI."""
     event = QtCore.Signal(str, str)
 
-
-# ------------------------------------------------------------- small helpers
 
 def _card(title: str | None = None):
     frame = QtWidgets.QFrame()
@@ -51,132 +55,139 @@ def _card(title: str | None = None):
     return frame, lay
 
 
-# ------------------------------------------------------------- the antenna
+# ------------------------------------------------------------- the indicator
 
-class AntennaIndicator(QtWidgets.QWidget):
-    """A transmitter tower that radiates animated waves when the RF is on.
+class PEMIndicator(QtWidgets.QWidget):
+    """The modulator crystal and the polarisation ellipse it produces.
 
-    Two lobes of concentric arcs sweep outward from the antenna tip (the classic
-    "broadcasting" glyph). They only animate while RF is ON; their brightness and
-    how many arcs are visible scale with `intensity` (0..1, mapped from output
-    power). A faint reminder of the current frequency/power sits underneath.
+    Physics behind the picture (kept honest, only slowed down ~10^4 times):
+    the PEM's retardation is delta(t) = A sin(w t), A = 2 pi x (retardation in
+    waves). Light polarised at 45 degrees to the PEM axis leaves with Jones
+    vector (1, e^{i delta}) / sqrt 2: linear at delta = 0, circular at
+    delta = pi/2, linear again (rotated 90 degrees) at delta = pi. The ellipse
+    is drawn from that vector at the animation's current delta, so a
+    quarter-wave setting just reaches a circle, a 0.383-wave setting goes past
+    it, and a small retardation only opens the line a little.
     """
 
     def __init__(self):
         super().__init__()
-        # small, matching clMag's MagnetIndicator footprint
-        self.setFixedHeight(96)
+        self.setFixedHeight(120)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-        self._on = False
-        self._intensity = 0.0        # 0..1, drives brightness / number of arcs
-        self._freq_hz = 0.0
-        self._power_dBm = 0.0
-        self._phase = 0.0            # animation phase, advances each tick
-
-        # the animation runs on its own timer so the waves are smooth regardless
-        # of how often status() is polled.
+        self._running = False
+        self._busy = False
+        self._amp_rad = 0.0
+        self._t = 0.0
         self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(33)          # ~30 fps
+        self._timer.setInterval(33)          # ~30 fps, independent of the status poll
         self._timer.timeout.connect(self._tick)
 
-    def set_state(self, rf_on: bool, intensity: float, freq_hz: float, power_dBm: float):
-        self._on = bool(rf_on)
-        self._intensity = max(0.0, min(1.0, intensity))
-        self._freq_hz = freq_hz
-        self._power_dBm = power_dBm
-        if self._on and not self._timer.isActive():
+    def set_state(self, modulating: bool, retardation_waves: float, busy: bool = False):
+        self._running = bool(modulating)
+        self._amp_rad = 2 * math.pi * max(0.0, float(retardation_waves))
+        self._busy = bool(busy)
+        if self._running and not self._timer.isActive():
             self._timer.start()
-        elif not self._on and self._timer.isActive():
+        elif not self._running and self._timer.isActive():
             self._timer.stop()
         self.update()
 
     def _tick(self):
-        # advance the wave phase; a touch faster at higher power
-        self._phase = (self._phase + 0.018 + 0.02 * self._intensity) % 1.0
+        self._t = (self._t + 0.033) % 1000.0
         self.update()
 
-    # -- drawing -----------------------------------------------------------
+    def phase(self) -> float:
+        """Current retardation delta (rad) of the animation; 0 when stopped."""
+        if not self._running:
+            return 0.0
+        return self._amp_rad * math.sin(2 * math.pi * 0.7 * self._t)
 
     def paintEvent(self, ev):
-        from PySide6.QtGui import QPainter, QColor, QPen
-        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtGui import QPainter, QColor, QPen, QPainterPath
+        from PySide6.QtCore import QRectF, QPointF, Qt
 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
+        accent = QColor(COLORS["accent"])
+        muted = QColor(COLORS["muted"])
+        delta = self.phase()
+        squeeze = math.sin(2 * math.pi * 0.7 * self._t) if self._running else 0.0
 
-        # antenna geometry: a tower rising to a tip; waves emanate from the tip
-        base_y = h * 0.72
-        tip_y = h * 0.22
-        cx = w / 2.0
-        half_base = 15.0
-
-        # ---- radiating waves (behind the tower) --------------------------
-        if self._on:
+        # ---- the crystal + transducer (left half) ------------------------
+        cx, cy = w * 0.30, h * 0.46
+        bar_w, bar_h = min(150.0, w * 0.34), 30.0
+        bw = bar_w * (1.0 + 0.05 * squeeze)            # the bar "breathes"
+        bh = bar_h * (1.0 - 0.10 * squeeze)
+        bar = QRectF(cx - bw / 2, cy - bh / 2, bw, bh)
+        glass = QColor(accent) if self._running else QColor(muted)
+        fill = QColor(glass)
+        fill.setAlpha(60 + int(60 * abs(squeeze)) if self._running else 35)
+        p.setPen(QPen(glass, 1.8))
+        p.setBrush(fill)
+        p.drawRoundedRect(bar, 4, 4)
+        # strain fringes across the bar, denser where it is squeezed
+        if self._running:
             n = 5
-            max_r = min(w, h) * 0.46
-            accent = QColor(COLORS["accent"])
-            for side in (-1, +1):                      # left lobe, right lobe
-                # each lobe is an arc centred on the horizontal, opening outward
-                centre_deg = 0 if side > 0 else 180
-                span_deg = 66
-                start = int((centre_deg - span_deg / 2) * 16)
-                span = int(span_deg * 16)
-                for i in range(n):
-                    frac = ((i + self._phase) / n)
-                    r = 18 + frac * max_r
-                    fade = (1.0 - frac)
-                    a = int(30 + 200 * fade * (0.35 + 0.65 * self._intensity))
-                    pen = QPen(QColor(accent.red(), accent.green(), accent.blue(), a))
-                    pen.setWidthF(2.2)
-                    p.setPen(pen)
-                    p.setBrush(Qt.NoBrush)
-                    p.drawArc(QRectF(cx - r, tip_y - r, 2 * r, 2 * r), start, span)
+            for i in range(1, n):
+                x = bar.left() + bar.width() * i / n
+                a = int(40 + 120 * abs(squeeze))
+                p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), a), 1.2))
+                p.drawLine(QPointF(x, bar.top() + 3), QPointF(x, bar.bottom() - 3))
+        # the piezo transducer glued to the right end
+        tr = QRectF(bar.right(), cy - bar_h * 0.42, 16, bar_h * 0.84)
+        p.setPen(QPen(QColor(COLORS["border"]), 1.2))
+        p.setBrush(QColor(COLORS["panel_hi"]))
+        p.drawRect(tr)
+        p.setPen(QPen(glass, 1.4))
+        for k in (0.3, 0.7):
+            y = tr.top() + tr.height() * k
+            p.drawLine(QPointF(tr.left() + 3, y), QPointF(tr.right() - 3, y))
+        # the beam through the crystal
+        beam = QColor(COLORS["text"])
+        beam.setAlpha(110)
+        pen = QPen(beam, 1.4, Qt.DashLine)
+        p.setPen(pen)
+        p.drawLine(QPointF(8, cy), QPointF(bar.left() - 4, cy))
+        p.drawLine(QPointF(tr.right() + 6, cy), QPointF(w * 0.58, cy))
 
-            # a soft glow dot at the feed point
-            glow = QColor(accent.red(), accent.green(), accent.blue(),
-                          int(120 + 120 * self._intensity))
-            p.setPen(Qt.NoPen); p.setBrush(glow)
-            p.drawEllipse(QRectF(cx - 5, tip_y - 5, 10, 10))
-
-        # ---- the tower ---------------------------------------------------
-        metal = QColor(COLORS["accent"]) if self._on else QColor("#5b6470")
-        pen = QPen(metal, 2.4); p.setPen(pen); p.setBrush(QtCore.Qt.NoBrush)
-        # two legs converging from base to tip
-        p.drawLine(int(cx - half_base), int(base_y), int(cx), int(tip_y))
-        p.drawLine(int(cx + half_base), int(base_y), int(cx), int(tip_y))
-        # cross-braces
-        for frac in (0.28, 0.52, 0.76):
-            y = tip_y + (base_y - tip_y) * frac
-            hw = half_base * frac
-            p.drawLine(int(cx - hw), int(y), int(cx + hw), int(y))
-        # ground line
-        p.setPen(QPen(QColor("#3a4048"), 2))
-        p.drawLine(int(cx - half_base - 14), int(base_y), int(cx + half_base + 14), int(base_y))
+        # ---- the polarisation ellipse (right half) -----------------------
+        ex, ey, r = w * 0.76, h * 0.46, min(h * 0.36, w * 0.16)
+        p.setPen(QPen(QColor(COLORS["grid"]), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(ex, ey), r, r)
+        p.drawLine(QPointF(ex - r, ey), QPointF(ex + r, ey))
+        p.drawLine(QPointF(ex, ey - r), QPointF(ex, ey + r))
+        # Jones (1, e^{i delta})/sqrt2 traced over one optical cycle:
+        # Ex = cos(wt), Ey = cos(wt - delta)
+        path = QPainterPath()
+        for k in range(65):
+            th = 2 * math.pi * k / 64
+            # each component 1/sqrt2, so the 45-degree line reaches the circle
+            x = ex + r * 0.95 * math.cos(th) / math.sqrt(2)
+            y = ey - r * 0.95 * math.cos(th - delta) / math.sqrt(2)
+            path.moveTo(x, y) if k == 0 else path.lineTo(x, y)
+        col = QColor(COLORS["accent_hi"]) if self._running else QColor(muted)
+        p.setPen(QPen(col, 2.4))
+        p.drawPath(path)
 
         # ---- caption -----------------------------------------------------
-        if self._on:
-            cap = "RADIATING"
-            col = QColor(COLORS["accent_hi"])
+        if self._busy:
+            cap, ccol = "SETTLING", QColor(COLORS["accent"])
+        elif self._running:
+            cap, ccol = "MODULATING", QColor(COLORS["accent_hi"])
         else:
-            cap = "RF off"
-            col = QColor(COLORS["muted"])
-        p.setPen(col)
+            cap, ccol = "INHIBITED", muted
+        p.setPen(ccol)
         f = p.font(); f.setBold(True); f.setPointSize(8); p.setFont(f)
-        p.drawText(QRectF(0, h - 15, w, 13), QtCore.Qt.AlignHCenter, cap)
+        p.drawText(QRectF(0, h - 16, w * 0.6, 14), QtCore.Qt.AlignHCenter, cap)
+        p.setPen(muted)
+        p.drawText(QRectF(w * 0.52, h - 16, w * 0.48, 14), QtCore.Qt.AlignHCenter,
+                   "polarisation, 45° in")
         p.end()
 
 
 # ------------------------------------------------------------- main window
-
-_FREQ_UNITS = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6, "GHz": 1e9}
-
-#: The Sweep card: shown name -> (knob, pace unit shown, wire units per shown
-#: unit, decimals, first pace offered in the shown unit).
-_SWEEP_UI = {"Frequency": ("frequency", "MHz/s", 1e6, 3, 10.0),
-             "Power": ("power", "dB/s", 1.0, 3, 1.0),
-             "Phase": ("phase", "deg/s", 1.0, 2, 10.0)}
-
 
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, ctrl, cfg: Config, remote: bool = False):
@@ -184,8 +195,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ctrl = ctrl
         self.cfg = cfg
         self._remote = remote
-        self._freq_unit = "MHz"
-        title = "SMB100A · RF Signal Generator"
+        title = "PEM-100 · Photoelastic Modulator"
         if remote:
             title += "  (remote)"
         self.setWindowTitle(title)
@@ -198,8 +208,7 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.addWidget(self._build_sidebar(), 0)
         outer.addWidget(self._build_main(), 1)
         # Control or viewer (control_bar.py): a bar across the top, only for a
-        # GUI on a service whose client knows about control -- a local GUI
-        # owns its generator and has nobody to share it with.
+        # GUI on a service -- a local GUI owns its simulator.
         self._control_bar = None
         if remote and hasattr(self.ctrl, "take_control"):
             central = QtWidgets.QWidget(); central.setObjectName("root")
@@ -212,24 +221,19 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.setCentralWidget(root)
 
-        # generator events -> log
         self.bridge = Bridge()
         self.bridge.event.connect(self._on_event)
         self.ctrl._on_event = lambda lvl, msg: self.bridge.event.emit(lvl, msg)
 
-        # start the generator (opens the backend) and the refresh timer
         self.ctrl.start()
-        # The input boxes were built with config placeholders; now show what
-        # the generator is ACTUALLY set to (adopted at start), so pressing
-        # "Set" without typing does not silently change anything.
+        # The boxes were built with placeholders; show what the controller is
+        # ACTUALLY set to (adopted at start), so "Set" without typing changes
+        # nothing.
         self._sync_inputs_from_status()
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(60)
         self.timer.timeout.connect(self._refresh)
         self.timer.start()
-
-        # The first GUI to connect gets control; a later one opens as a viewer
-        # (control_bar.py). Only once the log exists, so the bar can say so.
         if self._control_bar is not None:
             self._control_bar.claim_if_free()
 
@@ -241,23 +245,20 @@ class MainWindow(QtWidgets.QMainWindow):
         col = QtWidgets.QVBoxLayout(panel)
         col.setContentsMargins(0, 0, 0, 0); col.setSpacing(16)
 
-        # header: title + settings
         header = QtWidgets.QHBoxLayout()
-        title = QtWidgets.QLabel("SMB100A")
+        title = QtWidgets.QLabel("PEM-100")
         title.setStyleSheet(f"color:{COLORS['accent']}; font-size:20px; font-weight:800; letter-spacing:2px;")
         header.addWidget(title); header.addStretch(1)
         settings_btn = QtWidgets.QPushButton("⚙  Settings")
         settings_btn.clicked.connect(self._open_settings)
         mark_always(settings_btn)    # a viewer may LOOK; the service refuses the OK
-        if self._remote:
-            settings_btn.setToolTip("Edits the service's settings over the network.")
         header.addWidget(settings_btn)
         col.addLayout(header)
 
-        # RF state readout card
+        # state card
         rcard, rlay = _card()
         top = QtWidgets.QHBoxLayout()
-        self.state_badge = QtWidgets.QLabel("RF OFF")
+        self.state_badge = QtWidgets.QLabel("—")
         self.state_badge.setObjectName("stateBadge")
         top.addWidget(self.state_badge)
         top.addStretch(1)
@@ -265,69 +266,65 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_dot.setStyleSheet(f"color:{COLORS['muted']}; font-weight:600;")
         top.addWidget(self.conn_dot)
         rlay.addLayout(top)
-
         self.idn_label = QtWidgets.QLabel("—")
         self.idn_label.setStyleSheet(f"color:{COLORS['muted']}; font-size:11px;")
         rlay.addWidget(self.idn_label)
+        self.err_label = QtWidgets.QLabel("")
+        self.err_label.setWordWrap(True)
+        self.err_label.setStyleSheet(f"color:{COLORS['danger']}; font-size:11px; font-weight:600;")
+        self.err_label.hide()
+        rlay.addWidget(self.err_label)
         col.addWidget(rcard)
 
-        # RF on/off toggle (big)
-        self.rf_btn = QtWidgets.QPushButton("Turn RF On")
-        self.rf_btn.setObjectName("primary")
-        self.rf_btn.setMinimumHeight(44)
-        self.rf_btn.clicked.connect(self._toggle_rf)
-        col.addWidget(self.rf_btn)
-        self._rf_on = False
+        # inhibit toggle (big)
+        self.inh_btn = QtWidgets.QPushButton("Inhibit modulation")
+        self.inh_btn.setObjectName("primary")
+        self.inh_btn.setMinimumHeight(44)
+        self.inh_btn.setToolTip("Stop / restart the PEM's modulation (the controller's INHIBIT)")
+        self.inh_btn.clicked.connect(self._toggle_inhibit)
+        col.addWidget(self.inh_btn)
+        self._inhibited = False
 
-        # frequency control (spin + unit + set)
-        fcard, flay = _card("Frequency")
-        frow = QtWidgets.QHBoxLayout()
-        self.freq_spin = QtWidgets.QDoubleSpinBox()
-        self.freq_spin.setDecimals(6)
-        self.unit_combo = QtWidgets.QComboBox()
-        self.unit_combo.addItems(list(_FREQ_UNITS.keys()))
-        self.unit_combo.setCurrentText(self._freq_unit)
-        self.unit_combo.currentTextChanged.connect(self._change_freq_unit)
-        set_freq = QtWidgets.QPushButton("Set"); set_freq.setObjectName("primary")
-        set_freq.clicked.connect(self._set_frequency)
-        frow.addWidget(self.freq_spin, 1); frow.addWidget(self.unit_combo); frow.addWidget(set_freq)
-        flay.addLayout(frow)
-        col.addWidget(fcard)
-        self._apply_freq_unit_range(initial_hz=self.cfg.signal.frequency_Hz)
+        # wavelength
+        wcard, wlay = _card("Wavelength")
+        wrow = QtWidgets.QHBoxLayout()
+        self.wl_spin = QtWidgets.QDoubleSpinBox()
+        self.wl_spin.setDecimals(1); self.wl_spin.setSingleStep(0.1)
+        self.wl_spin.setSuffix("  nm")
+        self.wl_spin.setToolTip("Wavelength of the light through the PEM; the controller "
+                                "scales its drive so the retardation is right AT this wavelength")
+        set_wl = QtWidgets.QPushButton("Set"); set_wl.setObjectName("primary")
+        set_wl.clicked.connect(self._set_wavelength)
+        wrow.addWidget(self.wl_spin, 1); wrow.addWidget(set_wl)
+        wlay.addLayout(wrow)
+        col.addWidget(wcard)
 
-        # power control
-        pcard, play = _card("Power level")
+        # retardation
+        rcard2, rlay2 = _card("Retardation")
+        rrow = QtWidgets.QHBoxLayout()
+        self.ret_spin = QtWidgets.QDoubleSpinBox()
+        self.ret_spin.setDecimals(3); self.ret_spin.setSingleStep(0.001)
+        self.ret_spin.setSuffix("  waves")
+        self.ret_spin.setToolTip("Peak retardation amplitude, in waves (1 = one full wave)")
+        set_ret = QtWidgets.QPushButton("Set"); set_ret.setObjectName("primary")
+        set_ret.clicked.connect(self._set_retardation)
+        rrow.addWidget(self.ret_spin, 1); rrow.addWidget(set_ret)
+        rlay2.addLayout(rrow)
         prow = QtWidgets.QHBoxLayout()
-        self.power_spin = QtWidgets.QDoubleSpinBox()
-        self.power_spin.setRange(self.cfg.limits.power_min_dBm, self.cfg.limits.power_max_dBm)
-        self.power_spin.setDecimals(2); self.power_spin.setSingleStep(0.5)
-        self.power_spin.setValue(self.cfg.signal.power_dBm); self.power_spin.setSuffix("  dBm")
-        set_pow = QtWidgets.QPushButton("Set"); set_pow.setObjectName("primary")
-        set_pow.clicked.connect(self._set_power)
-        prow.addWidget(self.power_spin, 1); prow.addWidget(set_pow)
-        play.addLayout(prow)
-        col.addWidget(pcard)
-
-        # phase control
-        phcard, phlay = _card("Phase")
-        phrow = QtWidgets.QHBoxLayout()
-        self.phase_spin = QtWidgets.QDoubleSpinBox()
-        self.phase_spin.setRange(self.cfg.limits.phase_min_deg, self.cfg.limits.phase_max_deg)
-        self.phase_spin.setDecimals(2); self.phase_spin.setSingleStep(1.0)
-        self.phase_spin.setValue(self.cfg.signal.phase_deg); self.phase_spin.setSuffix("  deg")
-        set_ph = QtWidgets.QPushButton("Set"); set_ph.setObjectName("primary")
-        set_ph.clicked.connect(self._set_phase)
-        phrow.addWidget(self.phase_spin, 1); phrow.addWidget(set_ph)
-        phlay.addLayout(phrow)
-        col.addWidget(phcard)
+        for label, value, why in PRESETS:
+            b = QtWidgets.QPushButton(label)
+            b.setToolTip(f"{value:g} waves: {why}")
+            b.clicked.connect(lambda _=False, v=value: self._preset(v))
+            prow.addWidget(b)
+        rlay2.addLayout(prow)
+        self.ret_hint = QtWidgets.QLabel("")
+        self.ret_hint.setObjectName("hint")
+        rlay2.addWidget(self.ret_hint)
+        self.ret_spin.valueChanged.connect(self._update_ret_hint)
+        col.addWidget(rcard2)
+        self._apply_limits()
 
         col.addStretch(1)
-        off_btn = QtWidgets.QPushButton("RF Off"); off_btn.setObjectName("danger")
-        off_btn.setMinimumHeight(38)
-        # the SAFETY verb (net/service.py): works for a viewer too
-        off_btn.clicked.connect(lambda: self._safe(self.ctrl.rf_off))
-        mark_always(off_btn)
-        col.addWidget(off_btn)
         return panel
 
     def _build_main(self) -> QtWidgets.QWidget:
@@ -335,22 +332,20 @@ class MainWindow(QtWidgets.QMainWindow):
         colw = QtWidgets.QVBoxLayout(panel)
         colw.setContentsMargins(0, 0, 0, 0); colw.setSpacing(16)
 
-        # current-output readouts + the compact antenna indicator, one row —
-        # no separate panel, so the indicator stays small and unobtrusive
-        ocard, olay = _card("Current output")
+        ocard, olay = _card("Controller settings (read back)")
         row = QtWidgets.QHBoxLayout(); row.setSpacing(24)
-        self.freq_value = self._readout(row, "Frequency", "MHz", minw=200)
-        self.power_value = self._readout(row, "Power", "dBm", minw=110)
-        self.phase_value = self._readout(row, "Phase", "deg", minw=100)
+        self.wl_value = self._readout(row, "Wavelength", "nm", minw=130)
+        self.ret_value = self._readout(row, "Retardation", "waves", minw=90)
+        self.rad_value = self._readout(row, "Retardation", "rad", minw=90)
         row.addStretch(1)
-        self.antenna = AntennaIndicator()
-        self.antenna.setFixedWidth(220)
-        row.addWidget(self.antenna, 0, QtCore.Qt.AlignVCenter)
         olay.addLayout(row)
+        self.pem = PEMIndicator()
+        olay.addWidget(self.pem)
+        self.target_label = QtWidgets.QLabel("")
+        self.target_label.setStyleSheet(f"color:{COLORS['muted']};")
+        olay.addWidget(self.target_label)
         colw.addWidget(ocard)
-        colw.addWidget(self._build_sweep())
 
-        # status log (takes the remaining height)
         lcard, llay = _card("Status log")
         self.log = QtWidgets.QPlainTextEdit(); self.log.setObjectName("log")
         self.log.setReadOnly(True); self.log.setMaximumBlockCount(500)
@@ -358,64 +353,6 @@ class MainWindow(QtWidgets.QMainWindow):
         llay.addWidget(self.log)
         colw.addWidget(lcard, 1)
         return panel
-
-    def _build_sweep(self) -> QtWidgets.QWidget:
-        """SWEEP (2026-10-10): walk one knob CONTINUOUSLY to the value in its
-        box on the left, at a set pace -- what a fly scan does row by row, by
-        hand. The RF output is not touched; Stop ends the sweep where it is."""
-        card, lay = _card("Sweep")
-        row = QtWidgets.QHBoxLayout(); row.setSpacing(8)
-        self.sweep_knob = QtWidgets.QComboBox()
-        self.sweep_knob.addItems(list(_SWEEP_UI))
-        self.sweep_knob.setToolTip("Which knob to sweep; the target is the value "
-                                   "in that knob's box on the left")
-        self.sweep_rate = QtWidgets.QDoubleSpinBox()
-        self.sweep_rate.setToolTip("Sweep pace: the service steps the knob every "
-                                   f"{self.cfg.hardware.ramp_dt_s * 1e3:g} ms")
-        # each knob remembers its own pace while you switch between them
-        self._sweep_rates = {name: spec[4] for name, spec in _SWEEP_UI.items()}
-        self._sweep_shown = None
-        self.sweep_knob.currentTextChanged.connect(self._sweep_knob_changed)
-        go = QtWidgets.QPushButton("Sweep to"); go.setObjectName("primary")
-        go.setToolTip("Sweep the chosen knob continuously to the value in its box")
-        go.clicked.connect(self._sweep)
-        stop = QtWidgets.QPushButton("Stop")
-        stop.setToolTip("End the sweep where it is (allowed also while viewing)")
-        stop.clicked.connect(lambda: self._safe(self.ctrl.ramp_stop))
-        mark_always(stop)            # ramp_stop is a safety verb (net/service.py)
-        self.sweep_state = QtWidgets.QLabel("idle")
-        self.sweep_state.setStyleSheet(f"color:{COLORS['muted']};")
-        row.addWidget(self.sweep_knob); row.addWidget(self.sweep_rate, 1)
-        row.addWidget(go); row.addWidget(stop)
-        lay.addLayout(row)
-        lay.addWidget(self.sweep_state)
-        self._sweep_knob_changed(self.sweep_knob.currentText())
-        return card
-
-    def _sweep_knob_changed(self, name: str):
-        if self._sweep_shown is not None:
-            self._sweep_rates[self._sweep_shown] = self.sweep_rate.value()
-        knob, unit, scale, decimals, _default = _SWEEP_UI[name]
-        runit = {"frequency": "Hz_per_s", "power": "dB_per_s", "phase": "deg_per_s"}[knob]
-        lim = self.cfg.limits
-        self.sweep_rate.setDecimals(decimals)
-        self.sweep_rate.setRange(getattr(lim, f"ramp_rate_min_{runit}") / scale,
-                                 getattr(lim, f"ramp_rate_max_{runit}") / scale)
-        self.sweep_rate.setSuffix(f"  {unit}")
-        self.sweep_rate.setValue(self._sweep_rates[name])
-        self._sweep_shown = name
-
-    def _sweep(self):
-        name = self.sweep_knob.currentText()
-        knob, _unit, scale, _d, _default = _SWEEP_UI[name]
-        target = {"frequency": self._current_freq_hz,
-                  "power": self.power_spin.value,
-                  "phase": self.phase_spin.value}[knob]()
-        fn = getattr(self.ctrl, f"ramp_{knob}")
-        try:
-            self._safe(fn, target, self.sweep_rate.value() * scale)
-        except Exception as exc:      # a refused sweep goes to the log, not a crash
-            self._on_event("error", f"sweep refused: {exc}")
 
     def _readout(self, row, label, unit, minw=120):
         box = QtWidgets.QVBoxLayout(); box.setSpacing(2)
@@ -431,72 +368,53 @@ class MainWindow(QtWidgets.QMainWindow):
         row.addWidget(holder)
         return val
 
-    # ---- frequency unit handling ----------------------------------------
+    def _apply_limits(self):
+        lim = self.cfg.limits
+        self.wl_spin.setRange(lim.wavelength_min_nm, lim.wavelength_max_nm)
+        self.ret_spin.setRange(lim.retardation_min_waves, lim.retardation_max_waves)
 
-    def _apply_freq_unit_range(self, initial_hz=None):
-        """Set the freq spin's range/step for the current unit, preserving the Hz."""
-        scale = _FREQ_UNITS[self._freq_unit]
-        cur_hz = initial_hz if initial_hz is not None else self.freq_spin.value() * self._prev_scale
-        lo = self.cfg.limits.freq_min_Hz / scale
-        hi = self.cfg.limits.freq_max_Hz / scale
-        step = {"Hz": 1000.0, "kHz": 1.0, "MHz": 1.0, "GHz": 0.001}[self._freq_unit]
-        self.freq_spin.blockSignals(True)
-        self.freq_spin.setRange(lo, hi)
-        self.freq_spin.setSingleStep(step)
-        self.freq_spin.setValue(cur_hz / scale)
-        self.freq_spin.setSuffix(f"  {self._freq_unit}")
-        self.freq_spin.blockSignals(False)
-        self._prev_scale = scale
+    def _update_ret_hint(self, waves: float):
+        self.ret_hint.setText(f"= {2 * math.pi * waves:.3f} rad "
+                              f"(J0 = 0 at 2.405 rad, 0.383 waves)")
 
     def _sync_inputs_from_status(self):
         try:
             s = self.ctrl.status()
-            self._apply_freq_unit_range(initial_hz=float(s.frequency_Hz))
-            self.power_spin.setValue(float(s.power_dBm))
-            self.phase_spin.setValue(float(s.phase_deg))
+            self.wl_spin.setValue(float(s.wavelength_target_nm))
+            self.ret_spin.setValue(float(s.retardation_target_waves))
         except Exception:                # no status yet: keep the placeholders
             pass
-
-    def _change_freq_unit(self, unit: str):
-        self._prev_scale = _FREQ_UNITS[self._freq_unit]
-        self._freq_unit = unit
-        self._apply_freq_unit_range()
-
-    def _current_freq_hz(self) -> float:
-        return self.freq_spin.value() * _FREQ_UNITS[self._freq_unit]
+        self._update_ret_hint(self.ret_spin.value())
 
     # ---- actions ---------------------------------------------------------
 
     def _safe(self, fn, *args):
-        """Run a command; a refusal because another PC holds control goes to
-        the log (the service emits no event for that; normally the viewer
-        guard of the control bar stops the click before it gets here)."""
+        """Run a command. A refusal (another PC holds control, a value outside
+        the limits) goes to the log instead of crashing the window."""
         try:
             fn(*args)
         except ControlRefused as exc:
             self._on_event("error", str(exc))
+        except (ValueError, RuntimeError) as exc:
+            self._on_event("error", str(exc))
 
-    def _toggle_rf(self):
-        self._safe(self.ctrl.set_rf, not self._rf_on)
+    def _toggle_inhibit(self):
+        self._safe(self.ctrl.set_inhibit, not self._inhibited)
 
-    def _set_frequency(self):
-        self._safe(self.ctrl.set_frequency, self._current_freq_hz())
+    def _set_wavelength(self):
+        self._safe(self.ctrl.set_wavelength, self.wl_spin.value())
 
-    def _set_power(self):
-        self._safe(self.ctrl.set_power, self.power_spin.value())
+    def _set_retardation(self):
+        self._safe(self.ctrl.set_retardation, self.ret_spin.value())
 
-    def _set_phase(self):
-        self._safe(self.ctrl.set_phase, self.phase_spin.value())
+    def _preset(self, waves: float):
+        self.ret_spin.setValue(waves)
+        self._set_retardation()
 
     def _open_settings(self):
         self.ctrl.get_config()          # no-op locally; fetch over the socket if remote
-        dlg = SettingsDialog(self.ctrl, self.cfg, self._on_settings_applied, self)
+        dlg = SettingsDialog(self.ctrl, self.cfg, self._apply_limits, self)
         dlg.exec()
-
-    def _on_settings_applied(self):
-        self.power_spin.setRange(self.cfg.limits.power_min_dBm, self.cfg.limits.power_max_dBm)
-        self.phase_spin.setRange(self.cfg.limits.phase_min_deg, self.cfg.limits.phase_max_deg)
-        self._apply_freq_unit_range(initial_hz=self._current_freq_hz())
 
     # ---- refresh & events ------------------------------------------------
 
@@ -512,66 +430,57 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._control_bar is not None:
             self._control_bar.refresh()
         s = self.ctrl.status()
-        self._rf_on = bool(s.rf_on)
+        self._inhibited = bool(s.inhibited)
 
-        # readouts
-        self.freq_value.setText(f"{s.frequency_Hz/1e6:,.3f}")
-        self.power_value.setText(f"{s.power_dBm:.2f}")
-        self.phase_value.setText(f"{s.phase_deg:.2f}")
+        self.wl_value.setText(f"{s.wavelength_nm:.1f}")
+        self.ret_value.setText(f"{s.retardation_waves:.3f}")
+        self.rad_value.setText(f"{2 * math.pi * s.retardation_waves:.3f}")
+        tgt = (f"set: {s.wavelength_target_nm:.1f} nm, "
+               f"{s.retardation_target_waves:.3f} waves"
+               + ("   ·   settling ..." if s.busy else "   ·   confirmed"))
+        if not s.inhibit_readable:
+            tgt += "   ·   inhibit not read back"
+        if tgt != self.target_label.text():
+            self.target_label.setText(tgt)
 
-        # the sweep line: which knob walks where (an older service: no keys)
-        sw = getattr(s, "sweep", None) or {}
-        moving = [k for k in ("frequency", "power", "phase") if sw.get(f"{k}_ramping")]
-        if moving:
-            parts = []
-            for k in moving:
-                unit = {"frequency": "Hz", "power": "dBm", "phase": "deg"}[k]
-                tgt = sw.get(f"{k}_ramp_target_{unit}")
-                if k == "frequency" and tgt is not None:
-                    parts.append(f"frequency -> {tgt / 1e6:,.3f} MHz")
-                elif tgt is not None:
-                    parts.append(f"{k} -> {tgt:.2f} {unit}")
-            text = "sweeping " + ", ".join(parts)
-        else:
-            text = "idle"
-        if text != self.sweep_state.text():
-            self.sweep_state.setText(text)
-            self.sweep_state.setStyleSheet(
-                f"color:{COLORS['accent'] if moving else COLORS['muted']};")
-
-        # RF badge + toggle button (only restyle when the state actually flips,
-        # so we don't churn the stylesheet every 60 ms)
-        if s.rf_on != getattr(self, "_btn_state", None):
-            self._btn_state = s.rf_on
-            if s.rf_on:
-                self.state_badge.setText("RF ON")
-                self._badge_color(COLORS["ok"])
-                self.rf_btn.setText("Turn RF Off")
-                self.rf_btn.setObjectName("danger")
-            else:
-                self.state_badge.setText("RF OFF")
+        state = ("busy" if s.busy else "", s.inhibited)
+        if state != getattr(self, "_btn_state", None):
+            self._btn_state = state
+            if s.inhibited is None:
+                self.state_badge.setText("UNKNOWN")
                 self._badge_color(COLORS["muted"])
-                self.rf_btn.setText("Turn RF On")
-                self.rf_btn.setObjectName("primary")
-            # re-apply QSS after the objectName (selector) changed
-            self.rf_btn.style().unpolish(self.rf_btn)
-            self.rf_btn.style().polish(self.rf_btn)
+            elif s.inhibited:
+                self.state_badge.setText("INHIBITED")
+                self._badge_color(COLORS["muted"])
+            else:
+                self.state_badge.setText("MODULATING")
+                self._badge_color(COLORS["ok"])
+            if s.inhibited:
+                self.inh_btn.setText("Resume modulation")
+                self.inh_btn.setObjectName("primary")
+            else:
+                # not "danger": stopping a PEM harms nothing, it is a
+                # normal action (the red would say otherwise)
+                self.inh_btn.setText("Inhibit modulation")
+                self.inh_btn.setObjectName("")
+            self.inh_btn.style().unpolish(self.inh_btn)
+            self.inh_btn.style().polish(self.inh_btn)
 
-        # connection
         if s.connected:
             self.conn_dot.setText("●  connected")
             self.conn_dot.setStyleSheet(f"color:{COLORS['ok']}; font-weight:700;")
         else:
             self.conn_dot.setText("●  offline")
             self.conn_dot.setStyleSheet(f"color:{COLORS['danger']}; font-weight:700;")
-        if s.idn:
+        if s.idn and s.idn != self.idn_label.text():
             self.idn_label.setText(s.idn)
+        err = " · ".join(x for x in (s.hw_error, s.fault) if x)
+        if err != self.err_label.text():
+            self.err_label.setText(err)
+            self.err_label.setVisible(bool(err))
 
-        # antenna: intensity from power position within the limit band
-        lim = self.cfg.limits
-        span = max(1e-6, lim.power_max_dBm - lim.power_min_dBm)
-        intensity = (s.power_dBm - lim.power_min_dBm) / span
-        self.antenna.set_state(s.rf_on, intensity, s.frequency_Hz, s.power_dBm)
+        self.pem.set_state(s.connected and s.inhibited is False,
+                           s.retardation_waves, s.busy)
 
     def _badge_color(self, color):
         self.state_badge.setStyleSheet(
@@ -581,24 +490,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, ev: QtGui.QCloseEvent):
         self.timer.stop()
-        self.ctrl.shutdown()          # RF off + disconnect
+        self.ctrl.shutdown()          # local: disconnect (PEM left as it is)
         super().closeEvent(ev)
 
 
 def run_app(ctrl, cfg, remote: bool = False) -> int:
-    """Start the Qt app with a Generator-like object (a real in-process Generator,
-    or an Pem100Client facade for a remote service). The theme is chosen ONCE here,
-    from cfg.ui.theme, BEFORE any widget is built."""
-    set_theme(getattr(cfg.ui, "theme", "dark"))     # swap the active palette first
-    # Numbers in the C locale: on a Windows set to a comma decimal separator
-    # Qt would show 2000,000000 MHz and parse a typed "2.5" wrongly
-    # (docs/DEVELOPER_NOTES.md gotcha #18).
+    """Start the Qt app with a Modulator-like object. The theme is chosen ONCE
+    here, from cfg.ui.theme, BEFORE any widget is built."""
+    set_theme(getattr(cfg.ui, "theme", "dark"))
+    # Numbers in the C locale: on a comma-decimal Windows Qt would show
+    # "632,8" and parse a typed "632.8" wrongly (gotcha #18).
     from PySide6.QtCore import QLocale as _QLocale
     _loc = _QLocale.c()
     _loc.setNumberOptions(_QLocale.OmitGroupSeparator)
     _QLocale.setDefault(_loc)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    # The module's own icon in the title bar, Alt-Tab and the taskbar.
     from .theme import apply_window_icon
     apply_window_icon(app)
     app.setStyle("Fusion")
@@ -610,13 +516,13 @@ def run_app(ctrl, cfg, remote: bool = False) -> int:
 
 
 def main(theme: str | None = None) -> int:
-    """Default: run against the built-in simulator, in-process. `theme` (if given)
-    overrides cfg.ui.theme for this launch."""
+    """Default: run against the built-in simulator, in-process. `theme` (if
+    given) overrides cfg.ui.theme for this launch."""
     cfg = Config()
     if theme:
         cfg.ui.theme = theme
-    gen, _ = build_sim_system(cfg)
-    return run_app(gen, cfg)
+    mod, _ = build_sim_system(cfg)
+    return run_app(mod, cfg)
 
 
 if __name__ == "__main__":

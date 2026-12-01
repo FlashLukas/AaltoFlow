@@ -1,35 +1,33 @@
-"""A tiny external console to talk to the SMB100A control service.
+"""A tiny external console to talk to the PEM-100 control service.
 
 It speaks the raw wire protocol directly -- only `pyzmq` and `json`, NO `pem100`
 imports -- so you can copy this one file to any machine (that has pyzmq) and
-drive the generator with it. Meant for poking at the communication by hand.
+drive the modulator with it. Meant for poking at the communication by hand.
 
 Start the service first:
     uv run scripts/run_service.py
 
 Then either use it interactively:
-    uv run scripts/rf_console.py                     # connects to localhost
-    uv run scripts/rf_console.py --connect 192.168.1.42
-        rf> freq 1.5 GHz
-        rf> power -10
-        rf> rf on
-        rf> status
-        rf> watch 5
-        rf> quit
+    uv run scripts/pem100_console.py                     # connects to localhost
+    uv run scripts/pem100_console.py --connect 192.168.1.42
+        pem> wl 632.8
+        pem> ret 0.383
+        pem> inhibit off
+        pem> status
+        pem> watch 5
+        pem> quit
 
 or fire a single command and exit (handy for scripts):
-    uv run scripts/rf_console.py freq 1e9
-    uv run scripts/rf_console.py rf on
-    uv run scripts/rf_console.py status
+    uv run scripts/pem100_console.py wl 800
+    uv run scripts/pem100_console.py status
 
 Commands
-    rf on|off              turn the RF output on or off ('off' = the safety
-                           verb rf_off: works also while a GUI has control)
-    power <dBm>            set the output level in dBm
-    freq <value> [unit]    set frequency; unit = Hz|kHz|MHz|GHz (default Hz)
-    phase <deg>            set the phase in degrees
+    wl <nm>                set the wavelength (0.1 nm steps)
+    ret <waves>            set the retardation in waves (0.25 = quarter wave;
+                           0.383 = J0 zero, the MOKE setting)
+    inhibit on|off         stop (on) or restart (off) the modulation
     status                 print one status snapshot
-    info                   print static info (limits, *IDN?)
+    info                   print static info (limits, port)
     watch [seconds]        stream the live status broadcast (default 5 s)
     help                   show this list
     quit / exit            leave
@@ -39,8 +37,8 @@ Control (who may change things -- docs/DEVELOPER_NOTES.md, "Control"):
     take!                  take it over from whoever has it (they become a viewer)
     release                give it back
     clients                who holds control, who is connected
-  While a GUI on another PC holds control, this console can read and switch
-  the RF off but change nothing else until it takes control.
+  While a GUI on another PC holds control, this console can read but change
+  nothing until it takes control.
 """
 
 from __future__ import annotations
@@ -67,7 +65,7 @@ def _load_secure():
     path = Path(__file__).resolve().parents[1] / "src" / "pem100" / "secure.py"
     if not path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("smb_console_secure", path)
+    spec = importlib.util.spec_from_file_location("pem100_console_secure", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod          # its dataclasses look themselves up there
     spec.loader.exec_module(mod)
@@ -92,22 +90,6 @@ TIMEOUT_MS = 3000
 IDENTITY = {"id": uuid.uuid4().hex, "kind": "script", "name": "pem100 console",
             "host": f"{getpass.getuser()}@{socket.gethostname()}"}
 HEARTBEAT_S = 2.0          # control.py: a holder silent for 10 s loses control
-
-_UNITS = {"hz": 1.0, "khz": 1e3, "mhz": 1e6, "ghz": 1e9}
-
-
-def parse_freq(tokens) -> float:
-    """'1.5 GHz' / '1e9' / '100 MHz' -> Hz as a float."""
-    if not tokens:
-        raise ValueError("frequency needs a value")
-    value = float(tokens[0])
-    if len(tokens) > 1:
-        unit = tokens[1].lower()
-        if unit not in _UNITS:
-            raise ValueError(f"unknown unit {tokens[1]!r} (use Hz/kHz/MHz/GHz)")
-        value *= _UNITS[unit]
-    return value
-
 
 class Console:
     def __init__(self, host, cmd_port, pub_port):
@@ -149,12 +131,16 @@ class Console:
 
     @staticmethod
     def show_status(s: dict):
-        f_hz = s.get("frequency_Hz", 0.0)
-        print(f"  RF={'ON ' if s.get('rf_on') else 'off'}"
-              f"  freq={f_hz/1e6:12.6f} MHz"
-              f"  power={s.get('power_dBm', 0):8.2f} dBm"
-              f"  phase={s.get('phase_deg', 0):8.2f} deg"
-              f"  connected={s.get('connected')}")
+        inh = s.get("inhibited")
+        state = "unknown" if inh is None else ("INHIBITED" if inh else "modulating")
+        line = (f"  wl={s.get('wavelength_nm', 0):8.1f} nm"
+                f"  ret={s.get('retardation_waves', 0):.3f} waves"
+                f"  {state}"
+                f"  busy={s.get('busy')}  connected={s.get('connected')}")
+        for key in ("hw_error", "fault"):
+            if s.get(key):
+                line += f"  {key}: {s[key]}"
+        print(line)
 
     # ---- watch the live PUB stream --------------------------------------
 
@@ -196,22 +182,19 @@ class Console:
             return True
 
         try:
-            if cmd == "rf":
-                on = args[0].lower() in ("on", "1", "true")
-                # off = the safety verb, allowed also while a GUI has control
-                print(self.send({"cmd": "set_rf", "on": True} if on else {"cmd": "rf_off"}))
+            if cmd == "wl":
+                print(self.send({"cmd": "set_wavelength", "wavelength_nm": float(args[0])}))
+            elif cmd == "ret":
+                print(self.send({"cmd": "set_retardation", "retardation_waves": float(args[0])}))
+            elif cmd == "inhibit":
+                on = args[0].lower() in ("on", "1", "true", "yes")
+                print(self.send({"cmd": "set_inhibit", "inhibited": on}))
             elif cmd in ("take", "take!"):
                 print(self.send({"cmd": "take_control", "force": cmd == "take!"}))
             elif cmd == "release":
                 print(self.send({"cmd": "release_control"}))
             elif cmd == "clients":
                 print("  " + json.dumps(self.send({"cmd": "clients"}), indent=2).replace("\n", "\n  "))
-            elif cmd == "power":
-                print(self.send({"cmd": "set_power", "power_dBm": float(args[0])}))
-            elif cmd == "freq":
-                print(self.send({"cmd": "set_frequency", "frequency_Hz": parse_freq(args)}))
-            elif cmd == "phase":
-                print(self.send({"cmd": "set_phase", "phase_deg": float(args[0])}))
             elif cmd == "status":
                 r = self.send({"cmd": "status"})
                 self.show_status(r.get("status", {})) if r.get("ok") else print(r)
@@ -252,7 +235,7 @@ class Console:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="External console for the SMB100A service")
+    ap = argparse.ArgumentParser(description="External console for the PEM-100 service")
     ap.add_argument("--connect", default="localhost", help="service host (default: localhost)")
     ap.add_argument("--cmd-port", type=int, default=CMD_PORT)
     ap.add_argument("--pub-port", type=int, default=PUB_PORT)
@@ -268,7 +251,7 @@ def main() -> int:
         print(f"connected to tcp://{args.connect}:{args.cmd_port}   (type 'help' or 'quit')")
         while True:
             try:
-                line = input("rf> ")
+                line = input("pem> ")
             except (EOFError, KeyboardInterrupt):
                 print()
                 break

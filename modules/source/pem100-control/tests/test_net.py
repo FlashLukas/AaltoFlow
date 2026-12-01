@@ -1,5 +1,5 @@
-"""End-to-end over ZeroMQ: a service (simulated generator) and a client on
-loopback. Uses non-default ports so it never collides with a running service."""
+"""End-to-end over ZeroMQ: a service (simulated PEM-100) and a client on
+loopback. Ports 19100/19101 -- never the suite's defaults."""
 
 import time
 
@@ -10,106 +10,99 @@ from pem100.sim_system import build_sim_system
 from pem100.net.service import Pem100Service
 from pem100.net.client import Pem100Client
 
-CMD_PORT = 15690
-PUB_PORT = 15691
+CMD_PORT = 19100
+PUB_PORT = 19101
 
 
 @pytest.fixture
 def service_and_client():
     cfg = Config()
-    gen, _ = build_sim_system(cfg)
-    svc = Pem100Service(gen, host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT, status_hz=20.0)
+    cfg.sim.delay_s = 0.01
+    cfg.hardware.settle_s = 0.05
+    mod, _ = build_sim_system(cfg)
+    svc = Pem100Service(mod, host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT,
+                        status_hz=20.0)
     svc.start()
     cli = Pem100Client(host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT, timeout_ms=2000)
     time.sleep(0.3)                 # let PUB/SUB connect so status frames flow
     yield svc, cli
     cli.shutdown()
     svc.stop()
-    time.sleep(0.2)
+    svc._cmd_t.join(timeout=2.0)
+    svc._pub_t.join(timeout=2.0)
 
 
-def test_shutdown_verb_keep_outputs(service_and_client):
-    # shutdown{keep_outputs: true} = a restart: closed, RF left on
-    svc, cli = service_and_client
-    cli.set_rf(True)
-    backend = svc.gen.backend
-    assert backend.read_output() is True
-    r = cli._cmd({"cmd": "shutdown", "keep_outputs": True})
-    assert r["ok"] and r["stopping"] and r["kept_outputs"] is True
-    svc.stop()                       # what serve_forever's finally does
-    assert backend.read_output() is True and backend._open is False
-
-
-def test_shutdown_verb_plain_and_text_false_switch_rf_off(service_and_client):
-    svc, cli = service_and_client
-    cli.set_rf(True)
-    backend = svc.gen.backend
-    r = cli._cmd({"cmd": "shutdown", "keep_outputs": "false"})   # gotcha #3
-    assert r["ok"] and r["kept_outputs"] is False
-    svc.stop()
-    assert backend.read_output() is False
-
-
-def test_set_rf_text_false_switches_rf_off(service_and_client):
-    """bool("false") is True: a typed set_rf with on="false" switched RF ON
-    (gotcha #3, found 2026-10-06)."""
-    svc, cli = service_and_client
-    cli.set_rf(True)
-    assert cli._cmd({"cmd": "set_rf", "on": "false"})["ok"]
-    t_end = time.monotonic() + 2
-    while svc.gen.backend.read_output() and time.monotonic() < t_end:
-        time.sleep(0.02)
-    assert svc.gen.backend.read_output() is False
+def _wait(pred, timeout=3.0):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.03)
+    return False
 
 
 def test_info_and_config(service_and_client):
     _, cli = service_and_client
     info = cli.start()
-    assert info["power_max_dBm"] == Config().limits.power_max_dBm
-    assert cli.get_config().hardware.smb_visa == "GPIB0::28::INSTR"
+    assert info["wavelength_max_nm"] == Config().limits.wavelength_max_nm
+    assert cli.get_config().hardware.port == "COM1"
 
 
 def test_commands_take_effect(service_and_client):
     _, cli = service_and_client
-    cli.set_frequency(2.5e9)
-    cli.set_power(-12.0)
-    cli.set_phase(33.0)
-    cli.set_rf(True)
-    # direct status query (not the cached PUB frame) is synchronous
+    assert cli.set_wavelength(800.04) == 800.0       # the reply says what is written
+    assert cli.set_retardation(0.5) == 0.5
+    cli.set_inhibit(True)
+    assert _wait(lambda: (cli.status().wavelength_nm, cli.status().retardation_waves,
+                          cli.status().inhibited, cli.status().busy)
+                 == (800.0, 0.5, True, False))
     s = cli.status()
-    # give one PUB cycle in case status() returned the cached (empty-ish) frame
-    for _ in range(20):
-        s = cli.status()
-        if s.frequency_Hz == 2.5e9 and s.rf_on:
-            break
-        time.sleep(0.05)
-    assert s.frequency_Hz == 2.5e9
-    assert s.power_dBm == -12.0
-    assert s.phase_deg == 33.0
-    assert s.rf_on is True
-    assert s.connected is True
+    assert s.connected and s.hw_error == "" and s.fault == ""
 
 
-def test_clamp_over_wire(service_and_client):
+def test_out_of_range_is_refused_over_the_wire(service_and_client):
     _, cli = service_and_client
-    cli.set_power(999.0)
-    for _ in range(20):
-        s = cli.status()
-        if s.power_dBm == Config().limits.power_max_dBm:
-            break
-        time.sleep(0.05)
-    assert s.power_dBm == Config().limits.power_max_dBm
+    with pytest.raises(RuntimeError, match="refused"):
+        cli.set_wavelength(30000.0)
+    r = cli._cmd({"cmd": "set_retardation", "retardation_waves": 2})
+    assert r["ok"] is False and "outside the limits" in r["error"]
+    r = cli._cmd({"cmd": "set_wavelength"})
+    assert r["ok"] is False and "missing" in r["error"]
+
+
+def test_inhibit_text_false_means_false(service_and_client):
+    """bool("false") is True (gotcha #3): a typed command must not invert."""
+    svc, cli = service_and_client
+    cli.set_inhibit(True)
+    assert _wait(lambda: cli.status().inhibited is True)
+    assert cli._cmd({"cmd": "set_inhibit", "inhibited": "false"})["ok"]
+    assert _wait(lambda: svc.mod.backend._inhibit is False)
+
+
+def test_status_carries_the_settle_keys_and_radians(service_and_client):
+    _, cli = service_and_client
+    st = cli._cmd({"cmd": "status"})["status"]
+    for key in ("wavelength_nm", "wavelength_target_nm", "retardation_waves",
+                "retardation_target_waves", "inhibited", "busy", "connected",
+                "hw_error", "fault", "retardation_rad", "describe_rev", "control"):
+        assert key in st, key
+    assert st["retardation_rad"] == pytest.approx(2 * 3.141592653589793 * st["retardation_waves"])
 
 
 def test_set_config_over_wire(service_and_client):
     _, cli = service_and_client
     cli.start()
-    cli.cfg.limits.power_max_dBm = 5.0
-    cli.apply_config()
-    cli.set_power(50.0)
-    for _ in range(20):
-        s = cli.status()
-        if s.power_dBm == 5.0:
-            break
-        time.sleep(0.05)
-    assert s.power_dBm == 5.0
+    cli.cfg.limits.wavelength_max_nm = 1000.0
+    cli.apply_config()            # no encryption here: the own-PC rule does not apply
+    with pytest.raises(RuntimeError):
+        cli.set_wavelength(1200.0)
+
+
+def test_shutdown_verb(service_and_client):
+    svc, cli = service_and_client
+    r = cli._cmd({"cmd": "shutdown", "keep_outputs": True})
+    assert r["ok"] and r["stopping"] and r["kept_outputs"] is True
+    backend = svc.mod.backend
+    svc.stop()
+    assert backend._open is False
+    assert not any(":" in x for x in backend.log)    # nothing written, ever

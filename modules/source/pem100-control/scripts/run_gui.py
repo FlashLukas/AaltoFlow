@@ -1,4 +1,4 @@
-"""Launch the dark-theme RF-generator GUI.
+"""Launch the PEM-100 photoelastic modulator GUI.
 
 Local simulator (default):
     uv sync --extra gui
@@ -25,7 +25,7 @@ from pem100.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="SMB100A RF generator GUI")
+    ap = argparse.ArgumentParser(description="PEM-100 photoelastic modulator GUI")
     ap.add_argument("--connect", metavar="HOST", default=None,
                     help="connect to a service at HOST instead of the local simulator")
     ap.add_argument("--cmd-port", type=int, default=DEFAULT_CMD_PORT)
@@ -46,7 +46,7 @@ def main() -> int:
     info = client.start()      # also pulls the service's config into client.cfg
     if args.theme:             # a local override wins over the service's stored theme
         client.cfg.ui.theme = args.theme
-    print(f"connected to {args.connect}: {info.get('idn', 'SMB100A')}")
+    print(f"connected to {args.connect}: {info.get('idn', 'PEM-100')}")
     return run_app(client, client.cfg, remote=True)
 
 

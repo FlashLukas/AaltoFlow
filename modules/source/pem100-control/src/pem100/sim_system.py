@@ -1,20 +1,19 @@
-"""Build a fully-simulated generator system in one call.
+"""Build a fully-simulated PEM-100 system in one call.
 
-Mirrors clMag.sim_system: wire the simulated backend into a Generator so the
-service (and tests) can run with nothing plugged in. Qt-free on purpose.
+Wires the simulated controller into a Modulator so the service, the GUI and
+the tests run with nothing plugged in. Qt-free on purpose.
 """
 
 from __future__ import annotations
 
 from .config import Config
-from .backends.sim import SimulatedSMB100A
-from .generator import Generator
+from .backends.sim import SimulatedPEM100
+from .modulator import Modulator
 
 
-def build_sim_system(cfg: Config | None = None) -> tuple[Generator, SimulatedSMB100A]:
-    """Return (generator, sim_backend) wired together but NOT yet started.
-    The caller (service / test) calls generator.start()."""
+def build_sim_system(cfg: Config | None = None) -> tuple[Modulator, SimulatedPEM100]:
+    """Return (modulator, sim_backend) wired together but NOT yet started.
+    The caller (service / GUI / test) calls modulator.start()."""
     cfg = cfg or Config()
-    backend = SimulatedSMB100A(startup=cfg.signal)
-    gen = Generator(backend, cfg)
-    return gen, backend
+    backend = SimulatedPEM100(startup=cfg.sim)
+    return Modulator(backend, cfg), backend

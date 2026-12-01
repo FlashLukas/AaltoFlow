@@ -1,5 +1,5 @@
 """Two service bugs from the 2026-09-28 deep cleaning (docs/DEVELOPER_NOTES.md
-gotcha #39), checked offline on non-default ports 15692..15695.
+gotcha #39), checked offline on non-default ports 19102..19105.
 
 (A) A port that is already taken must make start() FAIL -- before the
     instrument is opened -- instead of leaving a deaf process that holds it.
@@ -15,7 +15,7 @@ from pem100.config import Config
 from pem100.net.service import Pem100Service, PortInUse
 from pem100.sim_system import build_sim_system
 
-CMD, PUB = 15692, 15693
+CMD, PUB = 19102, 19103
 
 
 def _brain():

@@ -2,14 +2,14 @@
 
 Many clients can connect to one service; the first GUI gets control, later
 ones open as VIEWERS that cannot change anything, and control changes hands
-only deliberately. The service enforces it; "RF Off" (verb `rf_off`) always
-works; scan-core ("machine") bypasses it; a script must take control. Control
+only deliberately. The service enforces it (a PEM has no safety verb: nothing
+it does needs taking away by a viewer); scan-core ("machine") bypasses it; a script must take control. Control
 belongs to a PC, so every test client sits at its OWN PC (identity host
 "user@pcN") unless the test says otherwise.
 
 pem100 talks to no other module's service, so there is no machine link to test.
 
-Wire tests use ports 18100/18101.
+Wire tests use ports 19108/19109.
 """
 
 from __future__ import annotations
@@ -22,14 +22,16 @@ import pytest
 from pem100.config import Config
 from pem100.sim_system import build_sim_system
 
-CMD, PUB = 18100, 18101
+CMD, PUB = 19108, 19109
 zmq = pytest.importorskip("zmq")
 
 
 @pytest.fixture
 def svc():
     from pem100.net.service import Pem100Service
-    gen, _ = build_sim_system(Config())
+    cfg = Config()
+    cfg.sim.delay_s = 0.01
+    gen, _ = build_sim_system(cfg)
     s = Pem100Service(gen, host="127.0.0.1", cmd_port=CMD, pub_port=PUB, status_hz=20)
     s.start()
     yield s
@@ -82,8 +84,8 @@ def _wait(pred, timeout=3.0):
 
 def test_without_a_holder_everything_works_as_before(svc, clients):
     a = clients()
-    a.set_frequency(1.0e9)
-    assert _raw({"cmd": "set_power", "power_dBm": -20.0})["ok"]
+    a.set_wavelength(600.0)
+    assert _raw({"cmd": "set_retardation", "retardation_waves": 0.3})["ok"]
 
 
 def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
@@ -92,19 +94,17 @@ def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
     b = clients(name="pem100 GUI B")
     assert a.take_control() is True
     assert b.take_control() is False                  # not forced: stays a viewer
-    a.set_frequency(2.0e9)
+    a.set_wavelength(700.0)
     with pytest.raises(ControlRefused, match="pem100 GUI A"):
-        b.set_frequency(1.0e9)
+        b.set_wavelength(600.0)
     with pytest.raises(ControlRefused):
-        b.set_rf(True)
+        b.set_inhibit(True)
     with pytest.raises(ControlRefused):
         b.apply_config()                              # settings too
-    r = _raw({"cmd": "set_power", "power_dBm": -25.0})   # anonymous script
+    r = _raw({"cmd": "set_retardation", "retardation_waves": 0.3})   # anonymous script
     assert r["ok"] is False and r["refused"] == "control"
-    # a viewer may always read, and switch the RF off
-    a.set_rf(True)
-    b.rf_off()
-    assert _wait(lambda: b.status().rf_on is False)
+    # a viewer may always read
+    assert _wait(lambda: b.status().wavelength_nm == 700.0)
     assert b.info()
 
 
@@ -113,14 +113,14 @@ def test_machines_bypass_and_a_script_must_take_control(svc, clients):
     a = clients(name="pem100 GUI A")
     a.take_control()
     scan = clients(kind="machine", name="scan-core")
-    scan.set_frequency(1.5e9)                         # a running scan goes on
+    scan.set_wavelength(650.0)                        # a running scan goes on
     script = clients(kind="script", name="notebook")
     with pytest.raises(ControlRefused):
-        script.set_power(-15.0)
+        script.set_retardation(0.25)
     assert script.take_control(force=True)            # deliberate, visible
-    script.set_power(-15.0)
+    script.set_retardation(0.25)
     with pytest.raises(ControlRefused, match="notebook"):
-        a.set_power(-15.0)
+        a.set_retardation(0.25)
 
 
 def test_a_take_over_is_announced_and_seen_in_status(svc, clients):
@@ -144,7 +144,7 @@ def test_a_silent_holder_loses_control(svc, clients):
     a.take_control()
     a.stop_heartbeat()                                 # crashed window: no more heartbeats
     assert _wait(lambda: svc.control.status()["holder"] is None, timeout=4)
-    b.set_frequency(1.2e9)                             # free again
+    b.set_wavelength(620.0)                            # free again
 
 
 # --------------------------------------------------------------------------- #
@@ -192,14 +192,18 @@ def test_gui_first_window_controls_second_is_a_viewer(qapp, svc, clients, monkey
         assert "pem100 GUI A" in wb._control_bar.label.text()
 
         calls = []
-        monkeypatch.setattr(b, "set_rf", lambda *x: calls.append(("rf", x)))
-        monkeypatch.setattr(b, "rf_off", lambda *x: calls.append(("off", x)))
-        QTest.mouseClick(wb.rf_btn, Qt.MouseButton.LeftButton)
+        monkeypatch.setattr(b, "set_inhibit", lambda *x: calls.append(("inh", x)))
+        monkeypatch.setattr(b, "set_retardation", lambda *x: calls.append(("ret", x)))
+        QTest.mouseClick(wb.inh_btn, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(_button(wb, "λ/4"), Qt.MouseButton.LeftButton)
         _pump(qapp, 0.1)
         assert calls == []                               # blocked in the viewer
-        QTest.mouseClick(_button(wb, "RF Off"), Qt.MouseButton.LeftButton)
+        # the controlling window drives the PEM
+        a_calls = []
+        monkeypatch.setattr(a, "set_inhibit", lambda *x: a_calls.append(x))
+        QTest.mouseClick(wa.inh_btn, Qt.MouseButton.LeftButton)
         _pump(qapp, 0.1)
-        assert calls == [("off", ())]                    # safety always works
+        assert len(a_calls) == 1
         assert not wa._control_bar.viewer
     finally:
         wa.close()

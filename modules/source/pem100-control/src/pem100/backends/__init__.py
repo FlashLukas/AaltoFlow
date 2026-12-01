@@ -1,2 +1,2 @@
 """Hardware backends: the interface (base), a simulator (sim), and the real
-SMB100A over GPIB/SCPI (visa_scpi)."""
+Hinds PEM-100 controller over RS-232 (hinds_serial)."""

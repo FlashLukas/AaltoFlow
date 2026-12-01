@@ -1,12 +1,16 @@
 """Settings dialog: edit every tunable, plus load/save config.
 
 Like clMag's Settings pane, nothing here talks to hardware directly -- it edits
-the shared `cfg` object in place and then calls `generator.apply_config()` so the
-running generator (local or remote) picks the changes up. Values are grouped:
+the shared `cfg` object in place and then calls `modulator.apply_config()` so the
+running modulator (local or remote) picks the changes up. Values are grouped:
 
-  Signal    -- defaults applied when you change them (never at start)
-  Limits    -- the safety envelope every setpoint is clamped to
-  Hardware  -- the GPIB/VISA address and timing (used by the real backend only)
+  Limits      -- what the service accepts (a setpoint outside is refused)
+  Hardware    -- the COM port and the timing of the serial exchanges
+  Simulator   -- the state the simulated controller starts in
+  Appearance  -- light / dark
+
+From another PC, Limits and Hardware can only be looked at: the service
+refuses a change to them unless it comes from its own PC (security, 2026-11-26).
 """
 
 from __future__ import annotations
@@ -47,16 +51,16 @@ def _hint(text):
 def _copy_config_into(dst: Config, src: Config) -> None:
     """Copy every field from src into dst's existing sub-objects IN PLACE, so
     shared references stay valid."""
-    for group in ("signal", "limits", "hardware", "ui"):
+    for group in ("sim", "limits", "hardware", "ui"):
         d, s = getattr(dst, group), getattr(src, group)
         for f in dataclass_fields(d):
             setattr(d, f.name, getattr(s, f.name))
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    def __init__(self, generator, cfg: Config, on_applied, parent=None):
+    def __init__(self, modulator, cfg: Config, on_applied, parent=None):
         super().__init__(parent)
-        self.ctrl = generator
+        self.ctrl = modulator
         self.cfg = cfg
         self.on_applied = on_applied
         self.setWindowTitle("Settings")
@@ -65,9 +69,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.w = {}   # (group, field) -> widget
 
         tabs = QtWidgets.QTabWidget()
-        tabs.addTab(self._signal_tab(), "Signal")
         tabs.addTab(self._limits_tab(), "Limits")
         tabs.addTab(self._hardware_tab(), "Hardware")
+        tabs.addTab(self._sim_tab(), "Simulator")
         tabs.addTab(self._appearance_tab(), "Appearance")
 
         bar = QtWidgets.QHBoxLayout()
@@ -95,54 +99,51 @@ class SettingsDialog(QtWidgets.QDialog):
         self.w[(group, field)] = widget
         form.addRow(label, widget)
 
-    def _signal_tab(self):
-        page, form = self._form_widget()
-        s = self.cfg.signal
-        self._add(form, "signal", "frequency_Hz", "Default frequency",
-                  _dspin(s.frequency_Hz, 0, 4e10, 0, 1e6, "Hz"))
-        self._add(form, "signal", "power_dBm", "Default power",
-                  _dspin(s.power_dBm, -200, 40, 2, 0.5, "dBm"))
-        self._add(form, "signal", "phase_deg", "Default phase",
-                  _dspin(s.phase_deg, -360, 360, 2, 1.0, "deg"))
-        # No "RF at start-up" box any more: at start the service ADOPTS what the
-        # generator is doing, and RF is switched only by the RF button.
-        form.addRow(_hint("Nothing is written to the generator at start: its own "
-                          "frequency, power, phase and RF state are adopted. A value "
-                          "changed here is sent when you press OK."))
-        return page
-
     def _limits_tab(self):
         page, form = self._form_widget()
         lim = self.cfg.limits
-        self._add(form, "limits", "freq_min_Hz", "Frequency min",
-                  _dspin(lim.freq_min_Hz, 0, 4e10, 0, 1e3, "Hz"))
-        self._add(form, "limits", "freq_max_Hz", "Frequency max",
-                  _dspin(lim.freq_max_Hz, 0, 4e10, 0, 1e6, "Hz"))
-        self._add(form, "limits", "power_min_dBm", "Power min",
-                  _dspin(lim.power_min_dBm, -200, 40, 1, 1.0, "dBm"))
-        self._add(form, "limits", "power_max_dBm", "Power max",
-                  _dspin(lim.power_max_dBm, -200, 40, 1, 1.0, "dBm"))
-        self._add(form, "limits", "phase_min_deg", "Phase min",
-                  _dspin(lim.phase_min_deg, -720, 720, 0, 1.0, "deg"))
-        self._add(form, "limits", "phase_max_deg", "Phase max",
-                  _dspin(lim.phase_max_deg, -720, 720, 0, 1.0, "deg"))
-        form.addRow(_hint("Every setpoint is clamped to this envelope before it reaches the "
-                          "instrument. Match the frequency/power range to your SMB100A's fitted "
-                          "options; keep the power ceiling conservative to protect the sample."))
+        self._add(form, "limits", "wavelength_min_nm", "Wavelength min",
+                  _dspin(lim.wavelength_min_nm, 0, 19999.9, 1, 1.0, "nm"))
+        self._add(form, "limits", "wavelength_max_nm", "Wavelength max",
+                  _dspin(lim.wavelength_max_nm, 0, 19999.9, 1, 1.0, "nm"))
+        self._add(form, "limits", "retardation_min_waves", "Retardation min",
+                  _dspin(lim.retardation_min_waves, 0, 1, 3, 0.01, "waves"))
+        self._add(form, "limits", "retardation_max_waves", "Retardation max",
+                  _dspin(lim.retardation_max_waves, 0, 1, 3, 0.01, "waves"))
+        form.addRow(_hint("A setpoint outside these is REFUSED (not clamped). Narrow the "
+                          "wavelength range to what your optical head covers."))
         return page
 
     def _hardware_tab(self):
         page, form = self._form_widget()
         hw = self.cfg.hardware
-        self._add(form, "hardware", "smb_visa", "SMB100A VISA address",
-                  QtWidgets.QLineEdit(hw.smb_visa))
-        self._add(form, "hardware", "visa_timeout_ms", "VISA timeout",
-                  _ispin(hw.visa_timeout_ms, 100, 60000, "ms"))
-        self._add(form, "hardware", "settle_s", "Settle after write",
-                  _dspin(hw.settle_s, 0.0, 2.0, 3, 0.01, "s"))
-        form.addRow(_hint("Used by the real GPIB backend (pyvisa). The simulator ignores these, "
-                          "but they are saved to config. Default GPIB0::28::INSTR is the SMB100A's "
-                          "factory address."))
+        self._add(form, "hardware", "port", "Serial port", QtWidgets.QLineEdit(hw.port))
+        self._add(form, "hardware", "timeout_s", "Reply timeout",
+                  _dspin(hw.timeout_s, 0.1, 10.0, 2, 0.1, "s"))
+        self._add(form, "hardware", "poll_s", "Read-back every",
+                  _dspin(hw.poll_s, 0.2, 60.0, 1, 0.5, "s"))
+        self._add(form, "hardware", "settle_s", "Settle after a set",
+                  _dspin(hw.settle_s, 0.0, 10.0, 2, 0.1, "s"))
+        self._add(form, "hardware", "set_attempts", "Tries per set",
+                  _ispin(hw.set_attempts, 1, 10))
+        form.addRow(_hint("RS-232 at 2400 baud, 8N1, no handshake (fixed in the PEM-100). "
+                          "The port is used by the real backend; a change takes effect "
+                          "at the next start of the service."))
+        return page
+
+    def _sim_tab(self):
+        page, form = self._form_widget()
+        s = self.cfg.sim
+        self._add(form, "sim", "wavelength_nm", "Start wavelength",
+                  _dspin(s.wavelength_nm, 0, 19999.9, 1, 1.0, "nm"))
+        self._add(form, "sim", "retardation_waves", "Start retardation",
+                  _dspin(s.retardation_waves, 0, 1, 3, 0.01, "waves"))
+        cb = QtWidgets.QCheckBox("inhibited"); cb.setChecked(bool(s.inhibited))
+        self._add(form, "sim", "inhibited", "Start state", cb)
+        self._add(form, "sim", "delay_s", "Exchange time",
+                  _dspin(s.delay_s, 0.0, 1.0, 3, 0.01, "s"))
+        form.addRow(_hint("The simulated controller only: the state it is in when the "
+                          "service starts (it is adopted, like a real one)."))
         return page
 
     def _appearance_tab(self):

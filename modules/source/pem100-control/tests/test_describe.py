@@ -66,12 +66,10 @@ def test_revision_tracks_bounds_but_not_values():
     cfg, brain = _brain()
     try:
         rev0 = build_manifest(brain)["revision"]
-        cfg.limits.power_max_dBm = 10.0
-        assert build_manifest(brain)["revision"] != rev0, \
-            "revision ignored a limit change"
-        cfg.limits.power_max_dBm = 18.0
-        assert build_manifest(brain)["revision"] == rev0, \
-            "revision is a counter, not derived from the manifest"
+        cfg.limits.wavelength_max_nm = 1100.0
+        assert build_manifest(brain)["revision"] != rev0,             "revision ignored a limit change"
+        cfg.limits.wavelength_max_nm = 19999.9
+        assert build_manifest(brain)["revision"] == rev0,             "revision is a counter, not derived from the manifest"
     finally:
         brain.shutdown()
 
@@ -93,11 +91,11 @@ def test_describe_over_the_wire_and_both_status_paths_agree():
     ZeroMQ SUB is a slow joiner.
     """
     cfg, brain = _brain()
-    svc = Pem100Service(brain, host="127.0.0.1", cmd_port=5791, pub_port=5792)
+    svc = Pem100Service(brain, host="127.0.0.1", cmd_port=19106, pub_port=19107)
     svc.start()
     client = None
     try:
-        client = Pem100Client(host="127.0.0.1", cmd_port=5791, pub_port=5792)
+        client = Pem100Client(host="127.0.0.1", cmd_port=19106, pub_port=19107)
         client.start()
         m = client.describe()
         assert m["module"] == "pem100"
@@ -111,25 +109,63 @@ def test_describe_over_the_wire_and_both_status_paths_agree():
         svc.stop()
 
 
-def test_power_limits_come_from_the_config():
+def test_limits_come_from_the_config():
     cfg, brain = _brain()
     try:
-        p = _by_id(build_manifest(brain))["power"]
-        assert (p["min"], p["max"]) == (cfg.limits.power_min_dBm,
-                                        cfg.limits.power_max_dBm)
+        m = _by_id(build_manifest(brain))
+        assert (m["wavelength"]["min"], m["wavelength"]["max"]) ==             (cfg.limits.wavelength_min_nm, cfg.limits.wavelength_max_nm)
+        assert (m["retardation"]["min"], m["retardation"]["max"]) ==             (cfg.limits.retardation_min_waves, cfg.limits.retardation_max_waves)
     finally:
         brain.shutdown()
 
 
-def test_frequency_is_offered_in_MHz_with_a_scale():
-    """Scanned in MHz, commanded and published in Hz -- one scale, both ways."""
+def test_every_descriptor_has_help():
     cfg, brain = _brain()
     try:
-        f = _by_id(build_manifest(brain))["frequency"]
-        assert f["unit"] == "MHz"
-        assert f["scale"] == 1e6
-        assert f["max"] == pytest.approx(cfg.limits.freq_max_Hz / 1e6)
-        assert f["read_path"] == ["frequency_Hz"]
+        for p in build_manifest(brain)["parameters"]:
+            assert len(p.get("help", "")) > 20, p["id"]
+    finally:
+        brain.shutdown()
+
+
+def test_scannable_knobs_wait_on_the_target_echo_and_busy():
+    """wavelength is zipped with the laser in a scan: its settle rule must be
+    the target echo + busy, with a tol that covers the 0.1 nm rounding."""
+    cfg, brain = _brain()
+    try:
+        m = _by_id(build_manifest(brain))
+        for pid, key, step in (("wavelength", "wavelength_target_nm", 0.1),
+                               ("retardation", "retardation_target_waves", 0.001)):
+            st = m[pid]["settle"]
+            assert st["policy"] == "adopt_then_flag"
+            assert st["setpoint_key"] == key
+            assert st["flag_key"] == "busy" and st["invert"] is True
+            assert step / 2 <= st["tol"] < step
+    finally:
+        brain.shutdown()
+
+
+def test_settle_rule_holds_against_the_live_status():
+    """Replay scan-core's adopt_then_flag on our own status frames: it must
+    not pass before the read-back, and must pass after."""
+    import time
+    from pem100.net.protocol import status_to_dict
+    cfg, brain = _brain()
+    try:
+        st = _by_id(build_manifest(brain))["wavelength"]["settle"]
+
+        def settled(target):
+            d = status_to_dict(brain.status())
+            return (abs(d[st["setpoint_key"]] - target) <= st["tol"]
+                    and not d[st["flag_key"]])
+        target = 700.04                          # rounds to 700.0 on the box
+        brain.set_wavelength(target)
+        assert not settled(target)               # right after the reply: busy
+        t0 = time.monotonic()
+        while not settled(target) and time.monotonic() - t0 < 5:
+            time.sleep(0.01)
+        assert settled(target)
+        assert brain.status().wavelength_nm == 700.0   # and the box IS there
     finally:
         brain.shutdown()
 
@@ -172,13 +208,14 @@ def _check_types(brain):
 
 
 def test_every_status_value_fits_its_declared_type():
-    """Off and on: flags are bools, idn a string, the signal floats."""
+    """Before and after a set: flags are bools, texts strings, values floats."""
     import time
     cfg, brain = _brain()
     try:
         _check_types(brain)
-        brain.set_rf(True)
-        time.sleep(0.3)
+        brain.set_inhibit(True)
+        brain.set_wavelength(800.0)
+        time.sleep(0.5)
         _check_types(brain)
     finally:
         brain.shutdown()

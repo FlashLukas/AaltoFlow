@@ -1,12 +1,13 @@
-"""The service: wrap a Generator and expose it over ZeroMQ.
+"""The service: wrap a Modulator and expose it over ZeroMQ.
 
-One process owns the instrument (or the simulator) and the Generator. It runs
-two extra threads, exactly like clMag's service:
+One process owns the PEM-100 (or the simulator) and the Modulator. It runs
+two extra threads, exactly like clMag's service (the Modulator has a third, the
+worker that owns the serial line):
   * publisher  -- owns the PUB socket; sends a status frame at `status_hz` and
-                  forwards generator events as they happen (one socket, because a
+                  forwards modulator events as they happen (one socket, because a
                   ZeroMQ socket must be used from a single thread).
   * commander  -- owns the REP socket; receives a JSON command, dispatches it to
-                  the generator, and replies.
+                  the modulator, and replies.
 
 Bind to tcp://0.0.0.0:<port> and the same code serves a client on localhost or
 across the lab network -- only the address the client dials changes.
@@ -23,7 +24,7 @@ import zmq
 
 from .. import secure
 from ..control import ControlLease, config_refusal
-from ..generator import Generator
+from ..modulator import Modulator
 from .describe import build_manifest
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
                        TOPIC_EVENT, status_to_dict, config_to_dict,
@@ -38,12 +39,12 @@ class PortInUse(RuntimeError):
 
 
 class Pem100Service:
-    def __init__(self, generator: Generator,
+    def __init__(self, modulator: Modulator,
                  host: str = "0.0.0.0",
                  cmd_port: int = DEFAULT_CMD_PORT,
                  pub_port: int = DEFAULT_PUB_PORT,
                  status_hz: float = 5.0):
-        self.gen = generator
+        self.mod = modulator
         self._rev = 0
         self._rev_at = 0.0
         self.cmd_addr = f"tcp://{host}:{cmd_port}"
@@ -53,22 +54,19 @@ class Pem100Service:
         self._events: "queue.Queue[dict]" = queue.Queue()
         self._ctx = zmq.Context.instance()
         self._guard = None                   # secure.Guard while secured
-        # set by shutdown{keep_outputs: true}: a RESTART (code update) that must
-        # not switch the RF off; the next start adopts it
+        # set by shutdown{keep_outputs: true}: a RESTART (code update). For a
+        # PEM it changes nothing (shutdown never writes to the controller),
+        # but the flag is universal and is reported back
         self._keep_outputs = False
         # One controller, many viewers (control.py, docs/DEVELOPER_NOTES.md
         # section 4 "Control"): the gate every command passes.
-        #   SAFETY = verbs a VIEWER may always send. For a signal generator the
-        #   one "make it safe" action is RF off, so it is `rf_off` (the GUI's
-        #   "RF Off" button): a viewer who sees the output hit something it
-        #   should not must be able to take it away. `set_rf` is NOT in the
-        #   list even though on=false is the same thing -- the same verb also
-        #   switches the RF ON. `ramp_stop` ends a sweep (frequency, power or
-        #   phase) where it is: a stop, so a viewer may send it too.
-        #   READ: `stream_read` only reads the sweeps' record.
+        #   SAFETY = verbs a VIEWER may always send. A PEM has no dangerous
+        #   output to take away (a modulating crystal harms nothing), and
+        #   `set_inhibit` both stops AND starts the modulation, so no verb is
+        #   a safety verb here. READ: none beyond the universal ones.
         self.control = ControlLease(
-            safety={"rf_off", "ramp_stop"},
-            read={"stream_read"},
+            safety=set(),
+            read=set(),
             on_event=lambda level, msg: self._events.put({"level": level, "msg": msg}))
 
     # -------------------------------------------------------------- lifecycle
@@ -108,10 +106,10 @@ class Pem100Service:
             raise PortInUse(
                 f"cannot listen on {self.cmd_addr} / {self.pub_addr} ({exc}); "
                 f"is another service already using these ports?") from exc
-        # route generator events into the publisher queue
-        self.gen._on_event = self._event
+        # route modulator events into the publisher queue
+        self.mod._on_event = self._event
         try:
-            self.gen.start()
+            self.mod.start()
         except BaseException:
             # the instrument did not start (busy, unplugged, ...):
             # give the ports back before the exception leaves
@@ -153,8 +151,8 @@ class Pem100Service:
         secure.release_server(self._guard)   # authenticator + marker go too
         self._guard = None
         if self._keep_outputs:
-            print("shutdown: outputs left as they are (restart)")
-        self.gen.shutdown(keep_outputs=self._keep_outputs)
+            print("shutdown: restart (the PEM is left as it is either way)")
+        self.mod.shutdown(keep_outputs=self._keep_outputs)
 
     # ---------------------------------------------------------------- threads
 
@@ -166,7 +164,7 @@ class Pem100Service:
         SUB is a slow joiner), so a field present in only one of them is a field
         that vanishes intermittently.
         """
-        st = status_to_dict(self.gen.status())
+        st = status_to_dict(self.mod.status())
         st["describe_rev"] = self.describe_rev()
         # who holds control, who is watching (every control bar reads this)
         st["control"] = self.control.status()
@@ -180,7 +178,7 @@ class Pem100Service:
         """
         now = time.monotonic()
         if now - self._rev_at >= max_age_s:
-            self._rev = build_manifest(self.gen)["revision"]
+            self._rev = build_manifest(self.mod)["revision"]
             self._rev_at = now
         return self._rev
 
@@ -238,63 +236,44 @@ class Pem100Service:
             return gate
         cmd = msg.get("cmd")
         try:
-            if cmd == "set_rf":
-                # _as_bool, not bool(): "false" from a typed command must switch
-                # RF OFF, not on (gotcha #3; found 2026-10-06)
-                self.gen.set_rf(_as_bool(msg["on"]))
-            elif cmd == "rf_off":
-                # the SAFETY verb: set_rf(False), but a verb of its own so a
-                # viewer may send it (it can only make things safer)
-                self.gen.rf_off()
-            elif cmd == "set_power":
-                self.gen.set_power(float(msg["power_dBm"]))
-            elif cmd == "set_frequency":
-                self.gen.set_frequency(float(msg["frequency_Hz"]))
-            elif cmd == "set_phase":
-                self.gen.set_phase(float(msg["phase_deg"]))
-            # The SWEEPS (fly scans): the reply's ramp_id is what status
-            # `<knob>_ramp_id` shows while and after this sweep runs.
-            elif cmd == "ramp_frequency":
-                return {"ok": True, "ramp_id": self.gen.ramp_frequency(
-                    float(msg["frequency_Hz"]), float(msg["rate_Hz_per_s"]))}
-            elif cmd == "ramp_power":
-                return {"ok": True, "ramp_id": self.gen.ramp_power(
-                    float(msg["power_dBm"]), float(msg["rate_dB_per_s"]))}
-            elif cmd == "ramp_phase":
-                return {"ok": True, "ramp_id": self.gen.ramp_phase(
-                    float(msg["phase_deg"]), float(msg["rate_deg_per_s"]))}
-            elif cmd == "ramp_stop":
-                # no `knob`: every sweep stops (the safest reading of "stop")
-                return {"ok": True, "stopped": self.gen.ramp_stop(msg.get("knob") or None)}
-            elif cmd == "stream_start":
-                return {"ok": True, "stream_id": self.gen.stream_start()}
-            elif cmd == "stream_read":
-                return {"ok": True, "stream": self.gen.stream_read()}
-            elif cmd == "stream_stop":
-                return {"ok": True, "stream": self.gen.stream_stop()}
+            # Setters answer at once ("accepted"); the worker writes, reads
+            # back and settles. The reply carries the value that WILL be
+            # written (rounded to the controller's step), so a caller sees
+            # 632.85 -> 632.9 right away. Out of limits -> ValueError ->
+            # {"ok": false, "error": ...} below.
+            if cmd == "set_wavelength":
+                return {"ok": True, "wavelength_nm":
+                        self.mod.set_wavelength(_num(msg["wavelength_nm"]))}
+            elif cmd == "set_retardation":
+                return {"ok": True, "retardation_waves":
+                        self.mod.set_retardation(_num(msg["retardation_waves"]))}
+            elif cmd == "set_inhibit":
+                # _as_bool, not bool(): "false" typed in a console must mean
+                # False (gotcha #3)
+                self.mod.set_inhibit(_as_bool(msg["inhibited"]))
             elif cmd == "status":
                 return {"ok": True, "status": self.status_payload()}
             elif cmd == "describe":
-                return {"ok": True, "describe": build_manifest(self.gen)}
+                return {"ok": True, "describe": build_manifest(self.mod)}
             elif cmd == "info":
                 return {"ok": True, "info": self._info()}
             elif cmd == "get_config":
-                return {"ok": True, "config": config_to_dict(self.gen.cfg)}
+                return {"ok": True, "config": config_to_dict(self.mod.cfg)}
             elif cmd == "set_config":
                 # limits / hardware / file settings only from this PC
                 # (control.config_refusal; security review 2026-11-26)
-                refused = config_refusal(msg, config_to_dict(self.gen.cfg))
+                refused = config_refusal(msg, config_to_dict(self.mod.cfg))
                 if refused is not None:
                     return refused
-                apply_config_dict(self.gen.cfg, msg["config"])
-                self.gen.apply_config()
+                apply_config_dict(self.mod.cfg, msg["config"])
+                self.mod.apply_config()
             elif cmd == "shutdown":
                 # A CLEAN stop, asked for by the launcher before it would kill us: a
                 # hard kill gives the brain no chance to close its hardware (it wedged
                 # the PM16 until replugged, docs/DEVELOPER_NOTES.md gotcha #25). Setting _stop
                 # ends serve_forever, whose finally: stop() shuts the brain down.
-                # keep_outputs=true: a restart for a code update -- close and
-                # release everything, but leave the RF output as it is.
+                # keep_outputs=true: a restart for a code update (the PEM is
+                # left as it is either way: shutdown never writes to it).
                 self._keep_outputs = _as_bool(msg.get("keep_outputs", False))
                 self._stop.set()
                 return {"ok": True, "stopping": True,
@@ -302,21 +281,27 @@ class Pem100Service:
             else:
                 return {"ok": False, "error": f"unknown command: {cmd!r}"}
             return {"ok": True}
-        except (KeyError, ValueError, TypeError) as exc:
-            return {"ok": False, "error": f"bad {cmd} request: {exc}"}
+        except KeyError as exc:
+            return {"ok": False, "error": f"bad {cmd} request: missing {exc}"}
+        except (ValueError, TypeError, RuntimeError) as exc:
+            return {"ok": False, "error": f"{cmd} refused: {exc}"}
 
     def _info(self) -> dict:
-        lim = self.gen.cfg.limits
-        st = self.gen.status()
+        lim = self.mod.cfg.limits
+        st = self.mod.status()
         return {
             "idn": st.idn,
-            "freq_min_Hz": lim.freq_min_Hz,
-            "freq_max_Hz": lim.freq_max_Hz,
-            "power_min_dBm": lim.power_min_dBm,
-            "power_max_dBm": lim.power_max_dBm,
-            "phase_min_deg": lim.phase_min_deg,
-            "phase_max_deg": lim.phase_max_deg,
+            "port": self.mod.cfg.hardware.port,
+            "wavelength_min_nm": lim.wavelength_min_nm,
+            "wavelength_max_nm": lim.wavelength_max_nm,
+            "retardation_min_waves": lim.retardation_min_waves,
+            "retardation_max_waves": lim.retardation_max_waves,
         }
+
+
+def _num(v) -> float:
+    """A number from JSON, or text such as "632.8" from a typed command."""
+    return float(v)
 
 
 def _as_bool(v) -> bool:

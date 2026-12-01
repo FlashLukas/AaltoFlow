@@ -1,6 +1,6 @@
-"""Networking: expose the generator as a ZeroMQ service, and a matching client.
+"""Networking: expose the modulator as a ZeroMQ service, and a matching client.
 
-Identical shape to clMag.net -- REP for commands, PUB for status/events -- but on
-DIFFERENT default ports (5639/5640 vs the magnet's 5555/5556) so both services
-run side by side on one host and a coordinator can drive them together.
+The suite's shape -- REP for commands, PUB for status/events -- on this
+module's own default ports (5639/5640), so it runs side by side with every
+other service and a coordinator can drive them together.
 """
