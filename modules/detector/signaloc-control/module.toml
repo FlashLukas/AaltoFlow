@@ -1,0 +1,20 @@
+# module.toml -- how the suite finds this module (INSTRUMENT_MODULE_GUIDE.md section 11).
+# Identity only; the variables come from the running service's `describe`.
+
+[module]
+key = "signaloc"
+name = "Lock-in (Signaloc 2100)"
+description = "Hinds Instruments Signaloc 2100 lock-in: X, Y, R, theta, DC, reference frequency (RS-232)"
+category = "detector"
+tags = ["lock-in", "Hinds", "PEM", "serial"]
+icon = "icon.svg"
+order = 430
+
+[ports]
+cmd = 5641
+pub = 5642
+
+[run]
+service = "scripts/run_service.py"
+gui = "scripts/run_gui.py"
+start_after = []
