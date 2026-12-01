@@ -2,11 +2,10 @@
 name = "signaloc-control"
 version = "0.3.0"
 license = "MIT"
-description = "Stanford Research SR830 DSP lock-in amplifier (GPIB): one demodulator, four aux inputs, sine output"
+description = "Hinds Instruments Signaloc 2100 lock-in amplifier (serial), used with a PEM: X, Y, R, theta, DC, reference frequency"
 requires-python = ">=3.11"
-# Runtime dependencies. The hardware one (pyvisa) lives in the optional extra
-# `real`, so the project installs and the tests run on ANY machine -- no VISA,
-# no GPIB card needed for the simulator.
+# Runtime dependencies. The hardware one (pyserial) lives in the optional extra
+# `real`, so the project installs and the tests run on ANY machine.
 dependencies = [
     "pyzmq>=25",        # the control service + client (localhost / Ethernet)
 ]
@@ -18,13 +17,10 @@ gui = [
     "PySide6>=6.7",
     "pyqtgraph>=0.13",   # the live R(t) strip chart
 ]
-# The real instrument, over GPIB:
+# The real instrument, over its serial port:
 #   uv sync --extra gui --extra real      (name BOTH extras: gotcha #29)
-# pyvisa is only the Python front end. On Windows the GPIB card also needs a
-# VISA library + GPIB driver installed separately (NI-VISA + NI-488.2, or
-# Keysight IO Libraries). pyvisa-py alone cannot talk to a GPIB card there.
 real = [
-    "pyvisa>=1.13",
+    "pyserial>=3.5",
 ]
 
 [tool.setuptools.packages.find]

@@ -2,7 +2,8 @@
 
 Like every module's Settings pane it never talks to hardware: it edits the
 shared `cfg` IN PLACE and calls `lockin.apply_config()`, which re-validates and
-writes to the SR830 only the settings that differ from what it is set to
+writes to the Signaloc only the settings that are given and differ from
+what it is known to be set to
 (locally, or over the socket for a remote client).
 
 The forms are GENERATED from the dataclasses rather than written by hand, so a
@@ -23,35 +24,25 @@ from .theme import COLORS
 
 
 _TAB_TITLES = {
-    "reference": "Reference", "input": "Input", "demod": "Gain / filter",
-    "aux_out": "Aux out", "acquisition": "Acquisition", "limits": "Limits",
-    "safety": "Safety", "hardware": "Hardware", "ui": "Appearance",
+    "demod": "Gain / filter", "acquisition": "Acquisition", "autophase": "Autophase",
+    "hardware": "Hardware", "ui": "Appearance",
 }
 
 _HINTS = {
-    "reference": "internal: the SR830's own oscillator at frequency_Hz. external: "
-                 "it locks to REF IN (trigger = how REF IN is read). sine_out_V is "
-                 "the SINE OUT amplitude in Vrms; it cannot be switched off (4 mV "
-                 "minimum).",
-    "input": "A, A-B, or current input I1M / I100M (then X, Y, R are in amps). "
-             "Line notch = the 50 Hz (and 100 Hz) filters.",
-    "demod": "Sensitivity and time constant are the SR830's fixed steps. The "
-             "instrument may change the time constant on its own (above 200 Hz, "
-             "or with reserve / slope); the panel shows what it applied.",
-    "aux_out": "The four rear-panel AUX OUT voltages. At start the service "
-               "ADOPTS what the SR830 outputs; a value here is written only "
-               "when you change it and Apply.",
+    "demod": "The Signaloc cannot report gain, time constant or reference, so "
+             "they are empty (unknown) until set. Pick a value and Apply to write "
+             "it; empty = leave the instrument as it is. filter_order is what we "
+             "ASSUME its output filter is (it sets the settle wait).",
     "acquisition": "`acquire` waits until a step has reached settle_percent at the "
-                   "filter output (computed from time constant and slope), then "
-                   "averages over average_tc time constants. Raise timeout_s for "
-                   "very long time constants.",
-    "limits": "Every setpoint is clamped to this envelope before it reaches the "
-              "instrument. Narrow sine / aux out to protect what is connected.",
-    "safety": "What the service does to the OUTPUTS when it stops cleanly. A hard "
-              "kill can not do this.",
-    "hardware": "Used by the real backend only. The SR830 ships at GPIB address 8 "
-                "(front panel [Setup] key). front_panel_override keeps the knobs "
-                "usable while under remote control.",
+                   "filter output (computed from time constant and filter order), "
+                   "then averages over average_tc time constants. While the time "
+                   "constant is unknown it assumes assumed_time_constant.",
+    "autophase": "Autophase averages X and Y over average_tc time constants, "
+                 "shifts the phase by the measured theta, lets the filter settle "
+                 "and checks |theta| <= tolerance_deg.",
+    "hardware": "Used by the real backend only: the serial port and its timing. "
+                "The old driver paused command_delay_s after each setting and "
+                "calibrate_s after a calibration.",
     "ui": "Light or dark colour scheme. A start-up setting: it applies the next "
           "time the GUI is launched.",
 }
@@ -137,11 +128,11 @@ class SettingsPanel(QtWidgets.QWidget):
 
         Why not copy every field into cfg: the form was filled when the tab was
         opened. Since then a front-panel control, the console or a scan may have
-        changed, say, the sensitivity; copying the whole (stale) form would
+        changed, say, the gain; copying the whole (stale) form would
         quietly set it back. So: note which widgets differ from what they were
         filled with, fetch the settings in use NOW (get_config: the brain's cfg,
         or the service's over the socket), put only the edited fields on top,
-        and apply. The brain then writes to the SR830 only what differs.
+        and apply. The brain then writes to the Signaloc only what differs.
         """
         edited = {key for key, (w, _t) in self.w.items()
                   if _raw(w) != self._shown.get(key)}

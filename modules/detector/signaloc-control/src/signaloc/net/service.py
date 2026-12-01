@@ -1,9 +1,9 @@
-"""The service: wrap a DspLockIn and expose it over ZeroMQ.
+"""The service: wrap a SignalocLockIn and expose it over ZeroMQ.
 
 One process owns the instrument (or the simulator). Two daemon threads, as in
 every module: a publisher (owns PUB: status at `status_hz` + events) and a
 commander (owns REP: one JSON command in, one reply out). The brain runs its
-own third thread, the GPIB poller; neither of these two ever touches the
+own third thread, the serial poller; neither of these two ever touches the
 hardware directly except through the brain's locked setters.
 """
 
@@ -18,7 +18,7 @@ import zmq
 
 from .. import secure
 from ..control import ControlLease, config_refusal
-from ..lockin import DspLockIn
+from ..lockin import SignalocLockIn
 from .describe import build_manifest
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
                        TOPIC_EVENT, status_to_dict, config_to_dict,
@@ -33,7 +33,7 @@ class PortInUse(RuntimeError):
 
 
 class SignalocService:
-    def __init__(self, lockin: DspLockIn,
+    def __init__(self, lockin: SignalocLockIn,
                  host: str = "0.0.0.0",
                  cmd_port: int = DEFAULT_CMD_PORT,
                  pub_port: int = DEFAULT_PUB_PORT,
@@ -53,21 +53,15 @@ class SignalocService:
         self._guard = None                   # secure.Guard while secured
         # One controller, many viewers (control.py, docs/DEVELOPER_NOTES.md
         # section 4 "Control"): the gate every command passes.
-        #   SAFETY = verbs a VIEWER may always send. A lock-in drives the sample
-        #   through SINE OUT (a modulation coil, a piezo, a laser driver) and
-        #   AUX OUT, so the one "make it safe" action is taking those away:
-        #   `output_off` (SINE OUT to its 4 mV minimum -- an SR830 cannot
-        #   switch it off -- and every AUX OUT to 0 V). `set_sine_out` /
-        #   `set_aux_out` are NOT in the list even though they can go to the
-        #   minimum -- they can turn an output UP as well; that is why
-        #   `output_off` is a verb of its own. `acquire`, `stream_start/stop`
-        #   and the auto functions are not safety: they are triggers, and a
-        #   new sample (or an auto gain) changes what another client -- a
-        #   running scan -- is waiting on.
+        #   SAFETY = verbs a VIEWER may always send. A Signaloc only MEASURES:
+        #   it drives nothing that could hurt a sample, so there is no "make it
+        #   safe" verb. `acquire`, `autophase`, `calibrate` and the stream
+        #   verbs are triggers that change what another client (a running scan)
+        #   is waiting on -- not safety.
         #   READ = read-only verbs whose names do not start with get_/read_/
         #   list_: `stream_read` only drains the recorded fly-scan readings.
         self.control = ControlLease(
-            safety={"output_off"},
+            safety=set(),
             read={"stream_read"},
             on_event=lambda level, msg: self._events.put({"level": level, "msg": msg}))
 
@@ -224,21 +218,10 @@ class SignalocService:
     #: verb -> (brain method name, argument key). One table instead of a
     #: dozen elif branches: a new setter is one line here plus one in describe.
     _SETTERS = {
-        "set_reference_source": ("set_reference_source", "source"),
-        "set_frequency": ("set_frequency", "frequency_Hz"),
-        "set_harmonic": ("set_harmonic", "harmonic"),
-        "set_phase": ("set_phase", "phase_deg"),
-        "set_trigger": ("set_trigger", "trigger"),
-        "set_sine_out": ("set_sine_out", "sine_out_V"),
-        "set_input_source": ("set_input_source", "source"),
-        "set_input_ground": ("set_input_ground", "ground"),
-        "set_input_coupling": ("set_input_coupling", "coupling"),
-        "set_line_filter": ("set_line_filter", "line_filter"),
-        "set_sensitivity": ("set_sensitivity", "sensitivity"),
-        "set_reserve": ("set_reserve", "reserve"),
+        "set_gain": ("set_gain", "gain"),
         "set_time_constant": ("set_time_constant", "time_constant"),
-        "set_slope": ("set_slope", "slope"),
-        "set_sync_filter": ("set_sync_filter", "enabled"),
+        "set_reference": ("set_reference", "reference"),
+        "set_phase": ("set_phase", "phase_deg"),
     }
 
     def _dispatch(self, msg: dict) -> dict:
@@ -253,13 +236,7 @@ class SignalocService:
             if cmd in self._SETTERS:
                 method, arg = self._SETTERS[cmd]
                 getattr(li, method)(msg[arg])
-            elif cmd == "set_aux_out":
-                li.set_aux_out(msg["channel"], msg["volts"])
-            elif cmd == "output_off":
-                # the SAFETY verb: SINE OUT to minimum, AUX OUT to 0 V -- a verb
-                # of its own so a viewer may send it (it can only make safer)
-                li.output_off()
-            elif cmd in ("auto_gain", "auto_reserve", "auto_phase"):
+            elif cmd in ("autophase", "calibrate"):
                 # Returns at once with a run number; the caller waits for status
                 # to show auto_id == that number with auto_busy false.
                 return {"ok": True, "auto_id": getattr(li, cmd)()}
@@ -294,11 +271,10 @@ class SignalocService:
                 li.apply_config()
             elif cmd == "shutdown":
                 # A CLEAN stop, asked for by the launcher before it would kill us:
-                # it gives the brain the chance to make SINE OUT / AUX OUT safe and
-                # hand the front panel back (gotcha #25). Setting _stop ends
-                # serve_forever, whose finally: stop() shuts the brain down.
-                # keep_outputs=true: a restart for a code update -- close and
-                # release everything, but leave the outputs as they are.
+                # the port is closed and its claim released properly (gotcha #25).
+                # Setting _stop ends serve_forever, whose finally: stop() shuts
+                # the brain down. keep_outputs is accepted for the suite's restart
+                # contract; a Signaloc has no outputs, so it changes nothing.
                 self._keep_outputs = _as_bool(msg.get("keep_outputs", False))
                 self._stop.set()
                 return {"ok": True, "stopping": True,
@@ -306,23 +282,20 @@ class SignalocService:
             else:
                 return {"ok": False, "error": f"unknown command: {cmd!r}"}
             return {"ok": True}
-        except (KeyError, ValueError, TypeError) as exc:
+        except (KeyError, ValueError, TypeError, RuntimeError) as exc:
             return {"ok": False, "error": f"bad {cmd} request: {exc}"}
 
     def _info(self) -> dict:
         from .. import tables
         cfg = self.lockin.cfg
-        lim = cfg.limits
         return {
             "idn": self.lockin.status().idn,
-            "resource": cfg.hardware.resource,
-            "freq_min_Hz": lim.freq_min_Hz, "freq_max_Hz": lim.freq_max_Hz,
-            "sine_min_V": lim.sine_min_V, "sine_max_V": lim.sine_max_V,
-            "aux_out_min_V": lim.aux_out_min_V, "aux_out_max_V": lim.aux_out_max_V,
-            "harmonic_max": lim.harmonic_max,
+            "port": cfg.hardware.port,
+            "gains": list(tables.GAIN_LABELS),
             "time_constants": list(tables.TC_LABELS),
-            "sensitivities": list(tables.SENS_LABELS_V),
-            "slopes": list(tables.SLOPES),
+            "references": list(tables.REF_LABELS),
+            "phase_steps_per_turn": tables.PHASE_STEPS,
+            "filter_order_assumed": self.lockin.order(),
         }
 
 

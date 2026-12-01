@@ -1,26 +1,27 @@
-"""Control GUI for the SR830 lock-in.
+"""Control GUI for the Signaloc 2100 lock-in.
 
 Run it (after `uv sync --extra gui`) with:
     uv run scripts/run_gui.py                 # local simulator
     uv run scripts/run_gui.py --connect HOST  # a running service
 
-The window holds a brain-like object: a real in-process DspLockIn, or an
-SignalocClient facade for a remote service. It sends settings on user actions and
-reads a status snapshot on a 60 ms timer.
+The window holds a brain-like object: a real in-process SignalocLockIn, or a
+SignalocClient facade for a remote service. It sends settings on user actions
+and reads a status snapshot on a 60 ms timer.
 
 Layout: a strip at the top that every tab shares -- connection, Acquire + the
-last settled sample, the latest message -- and three tabs:
+last settled sample, the latest message -- and two tabs:
 
-    Lock-in     reference, gain / filter, input and auto functions down the
-                left; live R, theta, X, Y; the range meter; a live plot
-    Aux I/O     AUX IN 1..4 readouts and plot, AUX OUT 1..4 setpoints
+    Lock-in     the settings and actions down the left; live R, theta, X, Y,
+                DC and the reference frequency; the range meter; a live plot
     Instrument  connection, every setting (generated from config), the log
 
-The signature widget is the RangeMeter: an analogue needle showing R as a
-fraction of the SENSITIVITY (full scale), with the SR830's two bipolar bar
-graphs for X and Y underneath and its overload lamps. It answers the question
-an SR830 user asks every few minutes -- "is my range right?" -- at a glance:
-a needle loitering near zero wastes resolution, one in the red overloads.
+The signature widget is the RangeMeter (from the SR830 module): an analogue
+needle showing R as a fraction of what the converter can report (1.77 V RMS),
+with X / Y bar graphs and two lamps -- OVERLOAD and NO REF. It answers "is my
+gain right, and is the PEM there?" at a glance.
+
+The Signaloc cannot report its gain, time constant or reference: until they
+are set from here their drop-downs are EMPTY and say "unknown".
 
 Widget conventions (gotcha #13): user actions are wired to `clicked` and
 `activated`, which Qt emits only for the USER, so copying a new status value
@@ -76,9 +77,8 @@ def si(v, unit: str = "V") -> tuple[str, str]:
     if v is None or not isinstance(v, (int, float)) or not math.isfinite(v):
         return "--", unit
     a = abs(v)
-    for scale, p in ((1.0, ""), (1e-3, "m"), (1e-6, "u"), (1e-9, "n"), (1e-12, "p"),
-                     (1e-15, "f")):
-        if a >= scale or scale == 1e-15:
+    for scale, p in ((1.0, ""), (1e-3, "m"), (1e-6, "u"), (1e-9, "n")):
+        if a >= scale or scale == 1e-9:
             return f"{v / scale:.3f}", p + unit
     return f"{v:.3f}", unit
 
@@ -88,54 +88,48 @@ def fmt_seconds(s) -> str:
         return "--"
     if s >= 1:
         return f"{s:.3g} s"
-    if s >= 1e-3:
-        return f"{s * 1e3:.3g} ms"
-    return f"{s * 1e6:.3g} us"
+    return f"{s * 1e3:.3g} ms"
 
 
 def fmt_hz(f) -> str:
     if f is None or not isinstance(f, (int, float)) or not math.isfinite(f):
-        return "--"
-    for scale, unit in ((1e3, "kHz"), (1.0, "Hz")):
-        if abs(f) >= scale or scale == 1.0:
-            return f"{f / scale:,.6g} {unit}"
+        return "no reference"
+    if abs(f) >= 1e3:
+        return f"{f / 1e3:,.3f} kHz"
+    return f"{f:,.2f} Hz"
 
 
 def _finite(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-_FREQ_UNITS = {"Hz": 1.0, "kHz": 1e3}
-
-
 # ------------------------------------------------------------- the range meter
 
 class RangeMeter(QtWidgets.QWidget):
-    """An analogue meter of R against the sensitivity, plus X / Y bar graphs.
+    """An analogue meter of R against the converter's full scale, plus X / Y bars.
 
-    The needle shows R / full scale on a 0..10 dial with a red band from 100 %
-    to 110 % -- the region where the SR830 flags an output overload. Beneath
-    it, two bipolar bars (centre = zero, ends = +-full scale) show X and Y the
-    way the SR830's front-panel bar graphs do, and a row of lamps shows the
-    status byte: INPUT, FILTER, OUTPUT overload and reference UNLOCK.
+    The Signaloc reports X and Y through a converter that ends at 2.5 V peak
+    (1.77 V RMS); beyond that it clips and flags '!'. The needle shows R as a
+    fraction of that on a 0..10 dial, red from 100 % up. Beneath it two
+    bipolar bars show X and Y, and two lamps: OVERLOAD (the '!' flag) and
+    NO REF (no reference frequency counted: the PEM is off or unplugged).
 
-    The needle EASES towards the measurement on the widget's own ~33 ms timer
-    (as a damped meter movement would), so it moves smoothly whatever the
-    status poll rate; a lamp stays lit for 0.6 s after the flag, or a one-poll
-    overload would be invisible.
+    The needle EASES towards the measurement on the widget's own ~33 ms timer,
+    so it moves smoothly whatever the status rate; a lamp stays lit for 0.6 s
+    after its flag, or a one-poll overload would be invisible.
     """
 
     HOLD_S = 0.6
+    LAMPS = ("OVERLOAD", "NO REF")
 
     def __init__(self):
         super().__init__()
         self.setMinimumSize(330, 290)
-        self._frac = 0.0            # R / full scale, the target
-        self._shown = 0.0           # what the needle shows now
-        self._xf = self._yf = 0.0   # X / FS and Y / FS
-        self._fs_label = "--"
+        self._frac = 0.0
+        self._shown = 0.0
+        self._xf = self._yf = 0.0
         self._pct = "--"
-        self._lamp_t = {"INPUT": -1e9, "FILTER": -1e9, "OUTPUT": -1e9, "UNLOCK": -1e9}
+        self._lamp_t = {k: -1e9 for k in self.LAMPS}
         self._acquiring = False
         self._pulse = 0.0
         self._timer = QtCore.QTimer(self)
@@ -143,17 +137,15 @@ class RangeMeter(QtWidgets.QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
-    def set_state(self, x, y, full_scale, fs_label, overload: dict, unlocked: bool,
-                  acquiring: bool):
+    def set_state(self, x, y, overload: bool, no_ref: bool, acquiring: bool):
+        fs = tables.XY_MAX_V
         self._acquiring = bool(acquiring)
-        self._fs_label = fs_label or "--"
-        if _finite(x) and _finite(y) and _finite(full_scale) and full_scale > 0:
-            self._frac = math.hypot(x, y) / full_scale
-            self._xf, self._yf = x / full_scale, y / full_scale
-            self._pct = f"{100.0 * self._frac:.0f} %"
+        if _finite(x) and _finite(y):
+            self._frac = math.hypot(x, y) / fs
+            self._xf, self._yf = x / fs, y / fs
+            self._pct = f"{100.0 * self._frac:.1f} %"
         now = time.monotonic()
-        for key, on in (("INPUT", overload.get("input")), ("FILTER", overload.get("filter")),
-                        ("OUTPUT", overload.get("output")), ("UNLOCK", unlocked)):
+        for key, on in (("OVERLOAD", overload), ("NO REF", no_ref)):
             if on:
                 self._lamp_t[key] = now
 
@@ -163,7 +155,6 @@ class RangeMeter(QtWidgets.QWidget):
             self._pulse = (self._pulse + 0.12) % (2 * math.pi)
         self.update()
 
-    # the dial runs from 210 deg (0) to -30 deg (110 %): a 240 deg sweep
     @staticmethod
     def _angle(frac: float) -> float:
         f = max(0.0, min(1.1, frac))
@@ -173,8 +164,6 @@ class RangeMeter(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        # vertical budget: 14 above the dial, 1.55 rad for dial + readout, then
-        # ~100 px for the two bars and the lamp row
         rad = max(40.0, min(w / 2.0 - 30, (h - 100) / 1.55))
         cx, cy = w / 2.0, 14 + rad
 
@@ -184,7 +173,6 @@ class RangeMeter(QtWidgets.QWidget):
         accent = QtGui.QColor(COLORS["accent"])
         danger = QtGui.QColor(COLORS["danger"])
 
-        # dial face: the arc, a red band from 100 % to 110 %
         rect = QtCore.QRectF(cx - rad, cy - rad, 2 * rad, 2 * rad)
         p.setBrush(QtCore.Qt.NoBrush)
         p.setPen(QtGui.QPen(border, 2.0))
@@ -195,13 +183,12 @@ class RangeMeter(QtWidgets.QWidget):
         a0 = math.degrees(self._angle(1.0))
         p.drawArc(rect.adjusted(4, 4, -4, -4), int(-30 * 16), int((a0 + 30) * 16))
 
-        # acquisition: a pulsing glow along the scale while a sample is taken
         if self._acquiring:
-            glow = QtGui.QColor(accent); glow.setAlpha(int(50 + 60 * (0.5 + 0.5 * math.sin(self._pulse))))
+            glow = QtGui.QColor(accent)
+            glow.setAlpha(int(50 + 60 * (0.5 + 0.5 * math.sin(self._pulse))))
             p.setPen(QtGui.QPen(glow, 10.0))
             p.drawArc(rect.adjusted(-8, -8, 8, 8), int(-30 * 16), int(240 * 16))
 
-        # ticks and labels 0..10 (tenths of full scale), minor ticks between
         f = p.font(); f.setPointSize(8); f.setBold(True); p.setFont(f)
         for k in range(0, 23):
             frac = k / 20.0
@@ -218,17 +205,15 @@ class RangeMeter(QtWidgets.QWidget):
                 p.drawText(QtCore.QRectF(cx + rl * c - 12, cy + rl * s - 8, 24, 16),
                            QtCore.Qt.AlignCenter, str(k // 2))
 
-        # readout inside the dial
         f.setPointSize(9); p.setFont(f)
         p.setPen(muted)
         p.drawText(QtCore.QRectF(cx - 90, cy + rad * 0.12, 180, 16), QtCore.Qt.AlignCenter,
-                   f"FULL SCALE {self._fs_label}")
+                   f"FULL SCALE {tables.XY_MAX_V:.2f} V")
         f.setPointSize(15); p.setFont(f)
         p.setPen(danger if self._frac > 1.0 else text)
         p.drawText(QtCore.QRectF(cx - 90, cy + rad * 0.12 + 16, 180, 26),
                    QtCore.Qt.AlignCenter, self._pct)
 
-        # the needle, with a soft shadow line so it reads on both themes
         ang = self._angle(self._shown)
         tip = QtCore.QPointF(cx + (rad - 6) * math.cos(ang), cy - (rad - 6) * math.sin(ang))
         pen = QtGui.QPen(danger if self._shown > 1.0 else accent, 3.0)
@@ -238,7 +223,6 @@ class RangeMeter(QtWidgets.QWidget):
         p.setPen(QtCore.Qt.NoPen); p.setBrush(text)
         p.drawEllipse(QtCore.QPointF(cx, cy), 5, 5)
 
-        # X and Y bipolar bar graphs, like the SR830's own displays
         top = cy + rad * 0.55 + 22
         bw = min(w - 70, 2 * rad + 20)
         bx = cx - bw / 2
@@ -258,14 +242,12 @@ class RangeMeter(QtWidgets.QWidget):
             p.setPen(QtGui.QPen(muted, 1.0))
             p.drawLine(QtCore.QPointF(cx, y0 - 1), QtCore.QPointF(cx, y0 + 11))
 
-        # status lamps
         now = time.monotonic()
-        names = ("INPUT", "FILTER", "OUTPUT", "UNLOCK")
-        lw = min(78.0, (w - 20) / 4.0)
-        lx = cx - 2 * lw
+        lw = min(110.0, (w - 20) / 2.0)
+        lx = cx - lw
         ly = top + 42
         f.setPointSize(7); p.setFont(f)
-        for k, name in enumerate(names):
+        for k, name in enumerate(self.LAMPS):
             on = now - self._lamp_t[name] < self.HOLD_S
             c = QtGui.QColor(danger if on else COLORS["panel_hi"])
             p.setPen(QtGui.QPen(border, 1.0)); p.setBrush(c)
@@ -280,28 +262,23 @@ class RangeMeter(QtWidgets.QWidget):
 
 class _Combo(QtWidgets.QComboBox):
     """A drop-down that sends its choice on USER activation only, and follows
-    the instrument otherwise (never while its list is open)."""
+    the instrument otherwise (never while its list is open). An UNKNOWN value
+    (None) shows as an empty box with the placeholder "unknown"."""
 
     def __init__(self, items, on_pick):
         super().__init__()
         self.addItems(list(items))
+        self.setPlaceholderText("unknown")
+        self.setCurrentIndex(-1)
         self.activated.connect(lambda _i: on_pick(self.currentText()))
 
-    def follow(self, value: str):
-        if value and value != self.currentText() and not self.view().isVisible():
+    def follow(self, value):
+        if self.view().isVisible():
+            return
+        idx = -1 if value is None else self.findText(str(value))
+        if idx != self.currentIndex():
             self.blockSignals(True)
-            idx = self.findText(value)
-            if idx >= 0:
-                self.setCurrentIndex(idx)
-            self.blockSignals(False)
-
-    def set_items(self, items):
-        items = list(items)
-        if [self.itemText(i) for i in range(self.count())] != items:
-            cur = self.currentIndex()
-            self.blockSignals(True)
-            self.clear(); self.addItems(items)
-            self.setCurrentIndex(min(max(cur, 0), len(items) - 1))
+            self.setCurrentIndex(idx)
             self.blockSignals(False)
 
 
@@ -314,178 +291,104 @@ def _row(label, *widgets, stretch_first=True):
 
 
 class Controls(QtWidgets.QWidget):
-    """The left column: reference, gain / filter (with the auto functions), input."""
+    """The left column: gain / filter / reference, phase and the actions."""
 
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
-        cfg = win.cfg
         call = win.call
         ctrl = win.ctrl
         v = QtWidgets.QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0); v.setSpacing(10)
 
-        # -- reference ---------------------------------------------------------
-        card, lay = _card("Reference")
-        self.btn_int = QtWidgets.QPushButton("Internal")
-        self.btn_ext = QtWidgets.QPushButton("External")
-        for b, mode in ((self.btn_int, "internal"), (self.btn_ext, "external")):
-            b.setCheckable(True)
-            b.clicked.connect(lambda _=False, m=mode: call(ctrl.set_reference_source, m))
-        self.lock_badge = QtWidgets.QLabel("")
-        self.lock_badge.setMinimumWidth(66); self.lock_badge.setAlignment(QtCore.Qt.AlignCenter)
-        lay.addLayout(_row("Source", self.btn_int, self.btn_ext, self.lock_badge,
-                           stretch_first=False))
-
-        self.freq_spin = QtWidgets.QDoubleSpinBox()
-        self.freq_spin.setDecimals(4); self.freq_spin.setRange(0.0, 1e6)
-        self.freq_unit = QtWidgets.QComboBox(); self.freq_unit.addItems(list(_FREQ_UNITS))
-        self.freq_unit.setCurrentText("kHz" if cfg.reference.frequency_Hz >= 1e3 else "Hz")
-        self._freq_scale = _FREQ_UNITS[self.freq_unit.currentText()]
-        self.freq_spin.setValue(cfg.reference.frequency_Hz / self._freq_scale)
-        self.freq_unit.currentTextChanged.connect(self._freq_unit_changed)
-        self.freq_set = QtWidgets.QPushButton("Set"); self.freq_set.setObjectName("primary")
-        self.freq_set.clicked.connect(lambda: call(
-            ctrl.set_frequency, self.freq_spin.value() * self._freq_scale))
-        lay.addLayout(_row("Freq", self.freq_spin, self.freq_unit, self.freq_set))
-
-        self.harm_spin = QtWidgets.QSpinBox(); self.harm_spin.setRange(1, 19999)
-        self.harm_spin.setValue(cfg.reference.harmonic)
-        harm_set = QtWidgets.QPushButton("Set"); harm_set.setObjectName("primary")
-        harm_set.clicked.connect(lambda: call(ctrl.set_harmonic, self.harm_spin.value()))
-        self.phase_spin = QtWidgets.QDoubleSpinBox(); self.phase_spin.setRange(-180, 180)
-        self.phase_spin.setDecimals(2); self.phase_spin.setSuffix(" deg")
-        self.phase_spin.setValue(cfg.reference.phase_deg)
-        phase_set = QtWidgets.QPushButton("Set"); phase_set.setObjectName("primary")
-        phase_set.clicked.connect(lambda: call(ctrl.set_phase, self.phase_spin.value()))
-        lay.addLayout(_row("Harm", self.harm_spin, harm_set))
-        lay.addLayout(_row("Phase", self.phase_spin, phase_set))
-
-        self.sine_spin = QtWidgets.QDoubleSpinBox()
-        self.sine_spin.setRange(cfg.limits.sine_min_V, cfg.limits.sine_max_V)
-        self.sine_spin.setDecimals(3); self.sine_spin.setSingleStep(0.002)
-        self.sine_spin.setSuffix(" Vrms"); self.sine_spin.setValue(cfg.reference.sine_out_V)
-        sine_set = QtWidgets.QPushButton("Set"); sine_set.setObjectName("primary")
-        sine_set.clicked.connect(lambda: call(ctrl.set_sine_out, self.sine_spin.value()))
-        lay.addLayout(_row("Sine out", self.sine_spin, sine_set))
-        self.trigger = _Combo(tables.TRIGGERS, lambda t: call(ctrl.set_trigger, t))
-        lay.addLayout(_row("Trigger", self.trigger))
-        v.addWidget(card)
-
-        # -- gain and filter --------------------------------------------------------
         card, lay = _card("Gain and filter")
-        self.sens = _Combo(tables.SENS_LABELS_V, lambda s: call(ctrl.set_sensitivity, s))
-        self.reserve = _Combo(tables.RESERVES, lambda s: call(ctrl.set_reserve, s))
+        self.gain = _Combo(tables.GAIN_LABELS, lambda s: call(ctrl.set_gain, s))
         self.tc = _Combo(tables.TC_LABELS, lambda s: call(ctrl.set_time_constant, s))
-        self.slope = _Combo(tables.SLOPES, lambda s: call(ctrl.set_slope, s))
-        self.sync = QtWidgets.QCheckBox("Sync")
-        self.sync.setToolTip("Synchronous filter: removes 2f ripple below 200 Hz")
-        self.sync.clicked.connect(lambda on: call(ctrl.set_sync_filter, on))
-        lay.addLayout(_row("Sens", self.sens))
-        lay.addLayout(_row("Reserve", self.reserve))
+        lay.addLayout(_row("AC gain", self.gain))
         lay.addLayout(_row("TC", self.tc))
-        lay.addLayout(_row("Slope", self.slope, self.sync))
-        # the auto functions belong with the settings they change
-        row = QtWidgets.QHBoxLayout(); row.setSpacing(6)
-        self.auto_btns = []
-        for text, fn in (("gain", ctrl.auto_gain), ("phase", ctrl.auto_phase),
-                         ("reserve", ctrl.auto_reserve)):
-            b = QtWidgets.QPushButton(f"Auto {text}")
-            b.clicked.connect(lambda _=False, f=fn: call(f))
-            row.addWidget(b)
-            self.auto_btns.append(b)
-        lay.addLayout(row)
-        self.auto_note = QtWidgets.QLabel(""); self.auto_note.setObjectName("hint")
-        self.auto_note.setWordWrap(True)
-        lay.addWidget(self.auto_note)
         self.applied = QtWidgets.QLabel("--")
         self.applied.setObjectName("hint"); self.applied.setWordWrap(True)
         lay.addWidget(self.applied)
         v.addWidget(card)
 
-        # -- input ----------------------------------------------------------------------
-        card, lay = _card("Input")
-        self.src = _Combo(tables.INPUT_SOURCES, lambda s: call(ctrl.set_input_source, s))
-        self.cpl = _Combo(tables.COUPLINGS, lambda s: call(ctrl.set_input_coupling, s))
-        self.gnd = _Combo(tables.GROUNDS, lambda s: call(ctrl.set_input_ground, s))
-        self.line = _Combo(tables.LINE_FILTERS, lambda s: call(ctrl.set_line_filter, s))
-        lay.addLayout(_row("Source", self.src, _cap("Cpl"), self.cpl))
-        lay.addLayout(_row("Shield", self.gnd, _cap("Notch"), self.line))
+        card, lay = _card("Reference")
+        self.btn_1f = QtWidgets.QPushButton("1f")
+        self.btn_2f = QtWidgets.QPushButton("2f")
+        for b, ref in ((self.btn_1f, "1f"), (self.btn_2f, "2f")):
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, r=ref: call(ctrl.set_reference, r))
+        self.ref_badge = QtWidgets.QLabel("")
+        self.ref_badge.setMinimumWidth(90); self.ref_badge.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addLayout(_row("Detect", self.btn_1f, self.btn_2f, self.ref_badge,
+                           stretch_first=False))
+        self.phase_spin = QtWidgets.QDoubleSpinBox(); self.phase_spin.setRange(-180, 180)
+        self.phase_spin.setDecimals(2); self.phase_spin.setSuffix(" deg")
+        self.phase_spin.setSingleStep(1.0)
+        phase_set = QtWidgets.QPushButton("Set"); phase_set.setObjectName("primary")
+        phase_set.clicked.connect(lambda: call(ctrl.set_phase, self.phase_spin.value()))
+        lay.addLayout(_row("Phase", self.phase_spin, phase_set))
+        row = QtWidgets.QHBoxLayout(); row.setSpacing(6)
+        self.action_btns = []
+        for text, fn, tip in (("Autophase", ctrl.autophase,
+                               "Shift the phase so the signal lies on +X (Y -> 0), "
+                               "wait for the filter and check"),
+                              ("Calibrate", ctrl.calibrate,
+                               "The Signaloc's own calibration (about 0.5 s)")):
+            b = QtWidgets.QPushButton(text); b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, f=fn: call(f))
+            row.addWidget(b)
+            self.action_btns.append(b)
+        lay.addLayout(row)
+        self.note = QtWidgets.QLabel(""); self.note.setObjectName("hint")
+        self.note.setWordWrap(True)
+        lay.addWidget(self.note)
         v.addWidget(card)
 
+        hint = QtWidgets.QLabel("The Signaloc cannot report its gain, time constant or "
+                                "reference: they read 'unknown' until set here. Until the "
+                                "time constant is known, Acquire waits as if it were "
+                                "the longest one.")
+        hint.setObjectName("hint"); hint.setWordWrap(True)
+        v.addWidget(hint)
         v.addStretch(1)
-
-        self._last_mode = None
-        self._last_unit = None
-        self._synced = {}
-
-    def _freq_unit_changed(self, unit):
-        hz = self.freq_spin.value() * self._freq_scale
-        self._freq_scale = _FREQ_UNITS[unit]
-        self.freq_spin.setValue(hz / self._freq_scale)
-
-    def _follow_spin(self, key, spin, value, scale=1.0):
-        """Copy a setpoint changed ELSEWHERE into a box -- only when it really
-        moved since we last copied it, and never into a box being typed in."""
-        if value is None or not _finite(value):
-            return
-        if self._synced.get(key) != value and not spin.hasFocus():
-            self._synced[key] = value
-            spin.setValue(value / scale)
+        self._last_ref = "?"
+        self._synced_phase = None
 
     def refresh(self, s):
-        mode = s.reference_source
-        if mode != self._last_mode:
-            self._last_mode = mode
-            self.btn_int.setChecked(mode == "internal")
-            self.btn_ext.setChecked(mode == "external")
-            for b in (self.btn_int, self.btn_ext):
+        self.gain.follow(s.gain)
+        self.tc.follow(s.time_constant)
+        if s.reference != self._last_ref:
+            self._last_ref = s.reference
+            self.btn_1f.setChecked(s.reference == "1f")
+            self.btn_2f.setChecked(s.reference == "2f")
+            for b in (self.btn_1f, self.btn_2f):
                 b.setObjectName("primary" if b.isChecked() else "")
                 b.style().unpolish(b); b.style().polish(b)
-            ext = mode == "external"
-            for wdg in (self.freq_spin, self.freq_unit, self.freq_set):
-                wdg.setEnabled(not ext)
-        if mode == "external":
-            ok = not s.unlocked
-            self.lock_badge.setText("LOCKED" if ok else "UNLOCKED")
-            self.lock_badge.setStyleSheet(
-                f"color:{COLORS['ok'] if ok else COLORS['danger']}; font-weight:800; font-size:11px;")
+        if s.reference is None:
+            self.ref_badge.setText("unknown")
+            self.ref_badge.setStyleSheet(f"color:{COLORS['muted']}; font-size:11px;")
         else:
-            self.lock_badge.setText("")
-        f = s.ref_freq_Hz if mode == "external" else s.freq_set_Hz
-        self._follow_spin("freq", self.freq_spin, f, self._freq_scale)
-        self._follow_spin("harm", self.harm_spin, s.harmonic)
-        self._follow_spin("phase", self.phase_spin, s.phase_deg)
-        self._follow_spin("sine", self.sine_spin, s.sine_out_V)
-        self.trigger.follow(s.trigger)
-
-        if s.unit != self._last_unit:          # current input: the ranges read in A
-            self._last_unit = s.unit
-            self.sens.set_items(tables.SENS_LABELS_A if s.unit == "A" else tables.SENS_LABELS_V)
-        self.sens.follow(s.sensitivity)
-        self.reserve.follow(s.reserve)
-        self.tc.follow(s.time_constant)
-        self.slope.follow(s.slope)
-        if self.sync.isChecked() != bool(s.sync_filter):
-            self.sync.blockSignals(True); self.sync.setChecked(bool(s.sync_filter))
-            self.sync.blockSignals(False)
-        self.src.follow(s.input_source)
-        self.cpl.follow(s.input_coupling)
-        self.gnd.follow(s.input_ground)
-        self.line.follow(s.line_filter)
+            self.ref_badge.setText(fmt_hz(s.detect_freq_Hz) if s.ref_ok else "NO REF")
+            self.ref_badge.setStyleSheet(
+                f"color:{COLORS['ok'] if s.ref_ok else COLORS['danger']}; "
+                f"font-weight:700; font-size:11px;")
+        ph = s.phase_deg
+        if _finite(ph) and ph != self._synced_phase and not self.phase_spin.hasFocus():
+            self._synced_phase = ph
+            self.phase_spin.setValue(ph)
 
         tc, order = s.tc_s, s.order
         bw = filters.enbw_Hz(tc, order) if _finite(tc) and tc > 0 else float("nan")
         pct = self.win.cfg.acquisition.settle_percent
-        self.applied.setText(
-            f"settles {pct:g} % in {fmt_seconds(s.settle_s)}  -  ENBW {bw:.3g} Hz  -  "
-            f"detecting {fmt_hz(s.detect_freq_Hz)}")
-        for b in self.auto_btns:
-            b.setEnabled(bool(s.connected) and not s.auto_busy)
+        assumed = "" if s.tc_known else " (time constant ASSUMED)"
+        self.applied.setText(f"settles {pct:g} % in {fmt_seconds(s.settle_s)}{assumed}  -  "
+                             f"ENBW {bw:.3g} Hz, order {order}")
+        for b in self.action_btns:
+            b.setEnabled(bool(s.connected) and not s.auto_busy and not s.acquiring)
         if s.auto_busy:
-            self.auto_note.setText(f"auto {s.auto_name} running ...")
+            self.note.setText(f"{s.auto_name} running ...")
         elif s.auto_note:
-            self.auto_note.setText(f"last: {s.auto_note}")
+            self.note.setText(f"last: {s.auto_note}")
 
 
 # ------------------------------------------------------------- live history + plots
@@ -494,14 +397,11 @@ _WINDOWS = {"10 s": 10.0, "30 s": 30.0, "1 min": 60.0, "5 min": 300.0}
 
 
 class History:
-    """A rolling record of every live value, shared by all plots.
-
-    Filled once per refresh (~60 ms), so 6000 points hold a bit over 5 minutes.
-    One store instead of one per plot: a tab opened later already has its past.
-    """
+    """A rolling record of every live value, shared by the plot.
+    Filled once per refresh (~60 ms), so 6000 points hold a bit over 5 minutes."""
 
     MAX = 6000
-    KEYS = ("x", "y", "r", "theta", "aux1", "aux2", "aux3", "aux4")
+    KEYS = ("x", "y", "r", "theta", "dc")
 
     def __init__(self):
         self.t = deque(maxlen=self.MAX)
@@ -511,13 +411,9 @@ class History:
         def val(x):
             return float(x) if _finite(x) else float("nan")
         self.t.append(t)
-        self.v["x"].append(val(live.get("x")))
-        self.v["y"].append(val(live.get("y")))
-        self.v["r"].append(val(live.get("r")))
-        self.v["theta"].append(val(live.get("theta_deg")))
-        aux = live.get("aux_in") or [None] * 4
-        for k in range(4):
-            self.v[f"aux{k + 1}"].append(val(aux[k] if k < len(aux) else None))
+        for k, src in (("x", "x"), ("y", "y"), ("r", "r"), ("theta", "theta_deg"),
+                       ("dc", "dc")):
+            self.v[k].append(val(live.get(src)))
 
     def clear(self) -> None:
         self.t.clear()
@@ -525,7 +421,7 @@ class History:
             d.clear()
 
     def window(self, keys, seconds: float):
-        """(t relative to now, {key: values}) for the last `seconds`, as numpy arrays."""
+        """(t relative to now, {key: values}) for the last `seconds`."""
         import numpy as np
         if not self.t:
             return np.array([]), {k: np.array([]) for k in keys}
@@ -551,32 +447,12 @@ def _make_plot(y_label: str, units: str):
     return w
 
 
-class PlotControls:
-    """Window length + Pause, shared shape for every live plot card."""
-
-    def __init__(self):
-        self.window = QtWidgets.QComboBox()
-        self.window.addItems(list(_WINDOWS))
-        self.window.setCurrentText("30 s")
-        self.pause = QtWidgets.QCheckBox("Pause")
-        self.pause.setToolTip("Freeze the plot. Data keeps being recorded.")
-
-    def add_to(self, lay):
-        lay.addWidget(_cap("Window"))
-        lay.addWidget(self.window)
-        lay.addWidget(self.pause)
-
-    @property
-    def seconds(self) -> float:
-        return _WINDOWS[self.window.currentText()]
-
-
 # ------------------------------------------------------------- the tabs
 
 class LockInTab(QtWidgets.QWidget):
     """Settings on the left; readouts, range meter and live plot on the right."""
 
-    QUANTITIES = {"R": ("r",), "X and Y": ("x", "y"), "Theta": ("theta",)}
+    QUANTITIES = {"R": ("r",), "X and Y": ("x", "y"), "Theta": ("theta",), "DC": ("dc",)}
 
     def __init__(self, win: "MainWindow"):
         super().__init__()
@@ -590,17 +466,15 @@ class LockInTab(QtWidgets.QWidget):
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         scroll.setWidget(self.controls)
-        scroll.setFixedWidth(380)
+        scroll.setFixedWidth(360)
         grid.addWidget(scroll, 0, 0, 2, 1)
 
-        # live readouts
         card, lay = _card("Live")
         big = QtWidgets.QHBoxLayout(); big.setSpacing(20)
         r_box = QtWidgets.QVBoxLayout(); r_box.setSpacing(0)
         r_box.addWidget(_cap("R"))
         r_line = QtWidgets.QHBoxLayout()
         self.r_val = QtWidgets.QLabel("--"); self.r_val.setObjectName("bigValue")
-        # fixed width, right-aligned: the unit stays put while the digits change
         self.r_val.setMinimumWidth(150)
         self.r_val.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignBottom)
         self.r_unit = QtWidgets.QLabel("V"); self.r_unit.setObjectName("unit")
@@ -616,10 +490,10 @@ class LockInTab(QtWidgets.QWidget):
         lay.addLayout(big)
         self.xy = QtWidgets.QLabel("--"); self.xy.setObjectName("mono")
         lay.addWidget(self.xy)
+        self.dc = QtWidgets.QLabel("--"); self.dc.setObjectName("mono")
+        lay.addWidget(self.dc)
         self.freq = QtWidgets.QLabel("--"); self.freq.setObjectName("mono")
         lay.addWidget(self.freq)
-        self.aux = QtWidgets.QLabel("--"); self.aux.setObjectName("mono")
-        lay.addWidget(self.aux)
         self.sample = QtWidgets.QLabel("no settled sample yet"); self.sample.setObjectName("hint")
         self.sample.setWordWrap(True)
         lay.addWidget(self.sample)
@@ -631,7 +505,6 @@ class LockInTab(QtWidgets.QWidget):
         mlay.addWidget(self.meter, 1)
         grid.addWidget(mcard, 0, 2)
 
-        # live plot
         plot_card, plot_lay = _card()
         head = QtWidgets.QHBoxLayout(); head.setSpacing(8)
         title = QtWidgets.QLabel("LIVE PLOT"); title.setObjectName("cardTitle")
@@ -640,7 +513,18 @@ class LockInTab(QtWidgets.QWidget):
         self.quantity = QtWidgets.QComboBox(); self.quantity.addItems(list(self.QUANTITIES))
         self.quantity.currentTextChanged.connect(self._quantity_changed)
         head.addWidget(self.quantity)
-        self.pc = PlotControls(); self.pc.add_to(head)
+        head.addWidget(_cap("Window"))
+        self.window_box = QtWidgets.QComboBox(); self.window_box.addItems(list(_WINDOWS))
+        self.window_box.setCurrentText("30 s")
+        head.addWidget(self.window_box)
+        self.pause = QtWidgets.QCheckBox("Pause")
+        self.pause.setToolTip("Freeze the plot. Data keeps being recorded.")
+        head.addWidget(self.pause)
+        clear = QtWidgets.QPushButton("Clear")
+        clear.setToolTip("Forget the recorded history of the plot")
+        clear.clicked.connect(win.history.clear)
+        mark_always(clear)       # only clears this window's plot: fine for a viewer
+        head.addWidget(clear)
         plot_lay.addLayout(head)
         self.plot = _make_plot("R", "V")
         self.legend = self.plot.addLegend(offset=(10, 10), labelTextColor=COLORS["text"])
@@ -651,18 +535,17 @@ class LockInTab(QtWidgets.QWidget):
             "x": self.plot.plot([], [], pen=pg.mkPen(acc, width=2), name="X"),
             "y": self.plot.plot([], [], pen=pg.mkPen(COLORS["quad"], width=2), name="Y"),
             "theta": self.plot.plot([], [], pen=pg.mkPen(acc, width=2), name="theta"),
+            "dc": self.plot.plot([], [], pen=pg.mkPen(COLORS["ok"], width=2), name="DC"),
         }
         plot_lay.addWidget(self.plot, 1)
         grid.addWidget(plot_card, 1, 1, 1, 2)
 
         grid.setColumnStretch(1, 1)
         grid.setRowStretch(1, 1)
-        self._unit = "V"
         self._quantity_changed(self.quantity.currentText())
 
     def _quantity_changed(self, name: str):
         shown = self.QUANTITIES[name]
-        # the legend lists every curve ever added -- rebuild it with the visible ones
         self.legend.clear()
         for key, curve in self.curves.items():
             curve.setVisible(key in shown)
@@ -671,140 +554,40 @@ class LockInTab(QtWidgets.QWidget):
         if name == "Theta":
             self.plot.setLabel("left", "theta", units="deg")
         else:
-            self.plot.setLabel("left", name, units=self._unit)
+            self.plot.setLabel("left", name, units="V")
         self.redraw()
 
     def refresh(self, s):
         self.controls.refresh(s)
-        if s.unit != self._unit:
-            self._unit = s.unit
-            self._quantity_changed(self.quantity.currentText())
-        live, u = s.live, s.unit
-        v, unit = si(live.get("r"), u)
+        live = s.live
+        v, unit = si(live.get("r"))
         self.r_val.setText(v); self.r_unit.setText(unit)
         th = live.get("theta_deg")
         self.th_val.setText(f"{th:+.2f} deg" if _finite(th) else "--")
-        xv, xu = si(live.get("x"), u); yv, yu = si(live.get("y"), u)
+        xv, xu = si(live.get("x")); yv, yu = si(live.get("y"))
         self.xy.setText(f"X {xv} {xu}    Y {yv} {yu}")
-        self.freq.setText(f"f ref {fmt_hz(s.ref_freq_Hz)}   harm {s.harmonic}   "
-                          f"phase {s.phase_deg:+.2f} deg")
-        aux = live.get("aux_in") or []
-        self.aux.setText("aux in  " + "  ".join(
-            f"{a:+.3f}" if _finite(a) else "--" for a in aux) + " V")
+        dv, du = si(live.get("dc"))
+        self.dc.setText(f"DC {dv} {du}")
+        self.freq.setText(f"f ref {fmt_hz(s.ref_freq_Hz)}   detect "
+                          f"{s.reference or 'unknown'}   phase {s.phase_deg:+.2f} deg"
+                          if _finite(s.phase_deg) else f"f ref {fmt_hz(s.ref_freq_Hz)}")
         smp = s.sample
         if smp.get("acq_id"):
-            rv, ru = si(smp.get("r"), smp.get("unit", u))
+            rv, ru = si(smp.get("r"))
             ovl = "  OVERLOAD" if smp.get("overload") else ""
             self.sample.setText(f"last settled sample #{smp['acq_id']}: R {rv} {ru}, "
                                 f"theta {smp.get('theta_deg', float('nan')):+.2f} deg{ovl}")
-        self.meter.set_state(live.get("x"), live.get("y"), s.full_scale, s.sensitivity,
-                             s.overload or {}, s.unlocked, s.acquiring)
+        self.meter.set_state(live.get("x"), live.get("y"), bool(s.overload),
+                             bool(s.connected) and not s.ref_ok, s.acquiring)
 
     def redraw(self):
-        if self.pc.pause.isChecked():
+        if self.pause.isChecked():
             return
-        keys = ("r", "x", "y", "theta")
-        t, vals = self.win.history.window(keys, self.pc.seconds)
+        keys = tuple(self.curves)
+        t, vals = self.win.history.window(keys, _WINDOWS[self.window_box.currentText()])
         for q in keys:
             if self.curves[q].isVisible():
                 self.curves[q].setData(t, vals[q], connect="finite")
-
-
-class AuxTab(QtWidgets.QWidget):
-    """AUX IN 1..4 readouts + plot, AUX OUT 1..4 setpoints."""
-
-    def __init__(self, win: "MainWindow"):
-        super().__init__()
-        self.win = win
-        import pyqtgraph as pg
-        v = QtWidgets.QVBoxLayout(self)
-        v.setContentsMargins(0, 8, 0, 0); v.setSpacing(10)
-
-        row = QtWidgets.QHBoxLayout(); row.setSpacing(10)
-        self.vals, self.stats = [], []
-        for k in range(4):
-            card, lay = _card(f"AUX IN {k + 1}")
-            val = QtWidgets.QLabel("--"); val.setObjectName("midValue")
-            lay.addWidget(val)
-            stat = QtWidgets.QLabel("--"); stat.setObjectName("hint"); stat.setWordWrap(True)
-            lay.addWidget(stat)
-            row.addWidget(card, 1)
-            self.vals.append(val); self.stats.append(stat)
-        v.addLayout(row)
-
-        mid = QtWidgets.QHBoxLayout(); mid.setSpacing(10)
-        card, lay = _card()
-        head = QtWidgets.QHBoxLayout(); head.setSpacing(8)
-        title = QtWidgets.QLabel("AUX INPUTS  -  LIVE PLOT"); title.setObjectName("cardTitle")
-        head.addWidget(title); head.addStretch(1)
-        self.pc = PlotControls(); self.pc.add_to(head)
-        clear = QtWidgets.QPushButton("Clear")
-        clear.setToolTip("Forget the recorded history of every plot")
-        clear.clicked.connect(win.history.clear)
-        mark_always(clear)       # only clears this window's plot: fine for a viewer
-        head.addWidget(clear)
-        lay.addLayout(head)
-        self.plot = _make_plot("AUX IN", "V")
-        self.plot.addLegend(offset=(10, 10), labelTextColor=COLORS["text"])
-        colours = (COLORS["accent"], COLORS["quad"], COLORS["ok"], COLORS["muted"])
-        self.curves = [self.plot.plot([], [], pen=pg.mkPen(colours[k], width=2),
-                                      name=f"AUX IN {k + 1}") for k in range(4)]
-        lay.addWidget(self.plot, 1)
-        mid.addWidget(card, 1)
-
-        ocard, olay = _card("Aux out")
-        lim = win.cfg.limits
-        self.out_spins = []
-        for k in range(4):
-            sp = QtWidgets.QDoubleSpinBox()
-            sp.setRange(lim.aux_out_min_V, lim.aux_out_max_V)
-            sp.setDecimals(3); sp.setSingleStep(0.01); sp.setSuffix(" V")
-            sp.setValue(win.cfg.aux_out.get(k))
-            b = QtWidgets.QPushButton("Set"); b.setObjectName("primary")
-            b.clicked.connect(lambda _=False, kk=k, spin=sp: win.call(
-                win.ctrl.set_aux_out, kk + 1, spin.value()))
-            olay.addLayout(_row(f"Out {k + 1}", sp, b))
-            self.out_spins.append(sp)
-        note = QtWidgets.QLabel("Rear-panel DC outputs, 1 mV resolution. Set to 0 V when "
-                                "the service stops (Settings > Safety).")
-        note.setObjectName("hint"); note.setWordWrap(True)
-        olay.addWidget(note)
-        olay.addStretch(1)
-        ocard.setFixedWidth(320)
-        mid.addWidget(ocard)
-        v.addLayout(mid, 1)
-        self._synced = [None] * 4
-
-    def refresh(self, s):
-        import numpy as np
-        aux = s.live.get("aux_in") or [None] * 4
-        smp = s.sample
-        _, vals = self.win.history.window([f"aux{k + 1}" for k in range(4)], self.pc.seconds)
-        for k in range(4):
-            a = aux[k] if k < len(aux) else None
-            self.vals[k].setText(f"{a:+.4f} V" if _finite(a) else "--")
-            arr = vals[f"aux{k + 1}"]
-            finite = arr[np.isfinite(arr)] if arr.size else arr
-            parts = []
-            if finite.size:
-                parts.append(f"window {finite.min():+.3f} .. {finite.max():+.3f}, "
-                             f"mean {finite.mean():+.4f} V")
-            if smp.get("acq_id") and smp.get("aux_in"):
-                parts.append(f"sample #{smp['acq_id']}: {smp['aux_in'][k]:+.4f} V")
-            self.stats[k].setText("\n".join(parts) or "--")
-            want = s.aux_out_set_V[k] if k < len(s.aux_out_set_V) else None
-            sp = self.out_spins[k]
-            if _finite(want) and want != self._synced[k] and not sp.hasFocus():
-                self._synced[k] = want
-                sp.setValue(want)
-
-    def redraw(self):
-        if self.pc.pause.isChecked():
-            return
-        keys = [f"aux{k + 1}" for k in range(4)]
-        t, vals = self.win.history.window(keys, self.pc.seconds)
-        for k in range(4):
-            self.curves[k].setData(t, vals[keys[k]], connect="finite")
 
 
 class InstrumentTab(QtWidgets.QWidget):
@@ -821,18 +604,16 @@ class InstrumentTab(QtWidgets.QWidget):
         self.f_conn = QtWidgets.QLabel("--")
         self.f_idn = QtWidgets.QLabel("--"); self.f_idn.setWordWrap(True)
         self.f_res = QtWidgets.QLabel("--")
-        self.f_input = QtWidgets.QLabel("--")
         self.f_error = QtWidgets.QLabel("none"); self.f_error.setWordWrap(True)
         for label, w in (("connection", self.f_conn), ("instrument", self.f_idn),
-                         ("address", self.f_res), ("input", self.f_input),
-                         ("hardware error", self.f_error)):
+                         ("port", self.f_res), ("hardware error", self.f_error)):
             form.addRow(_cap(label), w)
         lay.addLayout(form)
         lay.addStretch(1)
         grid.addWidget(card, 0, 0)
 
         scard, slay = _card("Settings")
-        self.settings = SettingsPanel(win.ctrl, win.cfg, win._on_settings_applied, self)
+        self.settings = SettingsPanel(win.ctrl, win.cfg, lambda: None, self)
         self.settings.add_apply_button("Apply")
         slay.addWidget(self.settings, 1)
         grid.addWidget(scard, 0, 1, 2, 1)
@@ -852,9 +633,7 @@ class InstrumentTab(QtWidgets.QWidget):
         self.f_conn.setStyleSheet(f"color:{COLORS['ok'] if s.connected else COLORS['danger']};"
                                   f" font-weight:700;")
         self.f_idn.setText(s.idn or "--")
-        self.f_res.setText("remote service" if self.win._remote else cfg.hardware.resource)
-        self.f_input.setText(f"{s.input_source}, {s.input_coupling}, shield {s.input_ground}, "
-                             f"notch {s.line_filter}")
+        self.f_res.setText("remote service" if self.win._remote else cfg.hardware.port)
         self.f_error.setText(s.hw_error or "none")
         self.f_error.setStyleSheet(f"color:{COLORS['danger'] if s.hw_error else COLORS['muted']};")
 
@@ -862,7 +641,7 @@ class InstrumentTab(QtWidgets.QWidget):
 # ------------------------------------------------------------- main window
 
 class MainWindow(QtWidgets.QMainWindow):
-    TAB_INSTRUMENT = 2
+    TAB_INSTRUMENT = 1
 
     def __init__(self, ctrl, cfg: Config, remote: bool = False):
         super().__init__()
@@ -870,17 +649,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg = cfg
         self._remote = remote
         self.history = History()
-        self.setWindowTitle("SR830 - Lock-in Amplifier" + ("  (remote)" if remote else ""))
+        self.setWindowTitle("Signaloc 2100 - Lock-in Amplifier" + ("  (remote)" if remote else ""))
         self.resize(1280, 860)
 
         root = QtWidgets.QWidget(); root.setObjectName("root")
         self.setCentralWidget(root)
         outer = QtWidgets.QVBoxLayout(root)
         outer.setContentsMargins(14, 10, 14, 14); outer.setSpacing(8)
-        # Control or viewer (control_bar.py): a bar across the top, only for a
-        # GUI on a service whose client knows about control -- a local GUI
-        # owns its lock-in and has nobody to share it with. The bar's log is
-        # a lambda because _on_event needs self.log, which exists only below.
+        # Control or viewer (control_bar.py): only for a GUI on a service.
         self._control_bar = None
         if remote and hasattr(ctrl, "take_control"):
             self._control_bar = ControlBar(ctrl, self,
@@ -890,18 +666,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.tabs = QtWidgets.QTabWidget()
         self.main_tab = LockInTab(self)
-        self.aux_tab = AuxTab(self)
         self.inst_tab = InstrumentTab(self)
         self.tabs.addTab(self.main_tab, "Lock-in")
-        self.tabs.addTab(self.aux_tab, "Aux I/O")
         self.tabs.addTab(self.inst_tab, "Instrument")
         self.tabs.currentChanged.connect(self._tab_changed)
         outer.addWidget(self.tabs, 1)
 
         self.controls = self.main_tab.controls
         self.log = self.inst_tab.log
-        # a viewer may save the settings form to a file or re-read the
-        # settings in use; Apply / Load change the instrument and stay guarded
         mark_always(self.inst_tab.settings.save_btn, self.inst_tab.settings.revert_btn)
 
         self.bridge = Bridge()
@@ -915,18 +687,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer.timeout.connect(self._refresh)
         self.timer.start()
 
-        # The first GUI to connect gets control; a later one opens as a viewer
-        # (control_bar.py). Only once the log exists, so the bar can say so.
         if self._control_bar is not None:
             self._control_bar.claim_if_free()
-
-    # ---- the shared strip -------------------------------------------------------
 
     def _build_strip(self):
         card = QtWidgets.QFrame(); card.setObjectName("card")
         h = QtWidgets.QHBoxLayout(card)
         h.setContentsMargins(14, 8, 14, 8); h.setSpacing(14)
-        title = QtWidgets.QLabel("SR830")
+        title = QtWidgets.QLabel("SIGNALOC")
         title.setStyleSheet(f"color:{COLORS['accent']}; font-size:20px; font-weight:800; "
                             f"letter-spacing:2px;")
         h.addWidget(title)
@@ -943,36 +711,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.acq_bar = QtWidgets.QProgressBar(); self.acq_bar.setRange(0, 1000)
         self.acq_bar.setTextVisible(False); self.acq_bar.setFixedSize(100, 10)
         h.addWidget(self.acq_bar)
-        # the SAFETY verb (net/service.py): takes the outputs off the sample;
-        # works for a viewer too, so it is exempt from the viewer guard
-        self.off_btn = QtWidgets.QPushButton("Outputs off"); self.off_btn.setObjectName("danger")
-        self.off_btn.setToolTip("SINE OUT to its 4 mV minimum and every AUX OUT to 0 V. "
-                                "Works also for a viewer.")
-        self.off_btn.clicked.connect(lambda: self.call(self.ctrl.output_off))
-        mark_always(self.off_btn)
-        h.addWidget(self.off_btn)
         self.sample_label = QtWidgets.QLabel("no sample yet"); self.sample_label.setObjectName("mono")
-        # Ignored: a long sample line must be cut off, not widen the whole window
         self.sample_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
                                         QtWidgets.QSizePolicy.Preferred)
         h.addWidget(self.sample_label, 1)
         self.last_msg = QtWidgets.QLabel("")
         self.last_msg.setStyleSheet(f"color:{COLORS['muted']}; font-size:11px;")
-        # 356, not 420: room for "Outputs off" without widening the window
-        self.last_msg.setMaximumWidth(356)
+        self.last_msg.setMaximumWidth(420)
         h.addWidget(self.last_msg)
         return card
 
-    # ---- actions ------------------------------------------------------------------
-
     def call(self, fn, *args):
-        """Run a command and surface a refusal.
-
-        A local brain raises ValueError; a remote client returns
-        {"ok": false, "error": ...} (or raises -- ControlRefused when another
-        PC holds control; normally the viewer guard stops the click first).
-        All of them end up in the log.
-        """
+        """Run a command and surface a refusal in the log (a local brain
+        raises, a remote client returns ok:false or raises ControlRefused)."""
         try:
             r = fn(*args)
         except Exception as exc:
@@ -984,20 +735,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _tab_changed(self, index: int):
         if index == self.TAB_INSTRUMENT:
-            # show the settings actually in use (a scan or console may have
-            # changed them since this tab was last open)
             self.inst_tab.settings.reload()
         self._redraw_visible()
-
-    def _on_settings_applied(self):
-        c = self.controls
-        lim = self.cfg.limits
-        c.sine_spin.setRange(lim.sine_min_V, lim.sine_max_V)
-        for sp in self.aux_tab.out_spins:
-            sp.setRange(lim.aux_out_min_V, lim.aux_out_max_V)
-        c._last_mode = None            # force the reference buttons to re-sync
-
-    # ---- refresh & events -----------------------------------------------------------
 
     def _on_event(self, level: str, msg: str):
         color = COLORS["danger"] if level == "error" else (
@@ -1015,7 +754,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._control_bar is not None:
             self._control_bar.refresh()
         s = self.ctrl.status()
-
         if s.hw_error:
             self.conn_dot.setText("hardware error")
             self.conn_dot.setStyleSheet(f"color:{COLORS['danger']}; font-weight:700;")
@@ -1032,7 +770,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.acq_btn.setEnabled(bool(s.connected) and not s.acquiring and not s.auto_busy)
         smp = s.sample
         if smp.get("acq_id"):
-            rv, ru = si(smp.get("r"), smp.get("unit", s.unit))
+            rv, ru = si(smp.get("r"))
             ovl = "  OVERLOAD" if smp.get("overload") else ""
             self.sample_label.setText(
                 f"#{smp['acq_id']}  settle {fmt_seconds(smp.get('settle_s'))}, "
@@ -1040,16 +778,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"theta {smp.get('theta_deg', float('nan')):+.2f} deg{ovl}")
 
         self.history.add(time.monotonic() - self._t0, s.live)
-        self.main_tab.refresh(s)        # settings must stay in sync even when hidden
-        self.aux_tab.refresh(s)
+        self.main_tab.refresh(s)
         self.inst_tab.refresh(s)
         self._redraw_visible()
 
     def _redraw_visible(self):
-        """Only the visible tab's plots are redrawn -- the rest record silently."""
-        current = self.tabs.currentWidget()
-        if current is self.main_tab or current is self.aux_tab:
-            current.redraw()
+        if self.tabs.currentWidget() is self.main_tab:
+            self.main_tab.redraw()
 
     def closeEvent(self, ev: QtGui.QCloseEvent):
         self.timer.stop()
@@ -1060,8 +795,7 @@ class MainWindow(QtWidgets.QMainWindow):
 def run_app(ctrl, cfg, remote: bool = False) -> int:
     """Start the Qt app. The theme is chosen ONCE here, before any widget."""
     set_theme(getattr(cfg.ui, "theme", "dark"))
-    # Numbers with a '.' decimal point and no thousands separator, whatever the
-    # Windows locale (gotcha #18).
+    # '.' decimal point and no thousands separator, whatever the locale (gotcha #18)
     loc = QtCore.QLocale.c()
     loc.setNumberOptions(QtCore.QLocale.OmitGroupSeparator)
     QtCore.QLocale.setDefault(loc)

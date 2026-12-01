@@ -1,2 +1,2 @@
-"""Hardware backends: the interface (base), a simulated SR830 (sim), and the
-real instrument over GPIB through pyvisa (visa_sr830)."""
+"""Hardware backends: the interface (base), a simulated Signaloc 2100 behind a
+PEM (sim), and the real instrument over its serial port (serial_signaloc)."""

@@ -1,4 +1,4 @@
-"""A tiny external console for the SR830 lock-in service.
+"""A tiny external console for the Signaloc 2100 lock-in service.
 
 It speaks the raw wire protocol -- only `pyzmq` and `json`, NO `signaloc` import --
 so this one file can be copied to any machine with pyzmq.
@@ -7,39 +7,28 @@ Start the service first:
     uv run scripts/run_service.py
 
 Then:
-    uv run scripts/sr830_console.py                      # interactive, localhost
-    uv run scripts/sr830_console.py --connect 192.168.1.42
-        signaloc> tc 30 ms
-        signaloc> sens 10 mV
-        signaloc> ref int
-        signaloc> freq 1.2345 kHz
-        signaloc> autogain
+    uv run scripts/signaloc_console.py                      # interactive, localhost
+    uv run scripts/signaloc_console.py --connect 192.168.1.42
+        signaloc> tc 64 ms
+        signaloc> gain 6
+        signaloc> ref 2f
+        signaloc> autophase
         signaloc> acquire
         signaloc> quit
 
 or one command and exit:
-    uv run scripts/sr830_console.py acquire
+    uv run scripts/signaloc_console.py acquire
 
 Commands
-    ref int|ext                    reference source
-    freq <value> [Hz|kHz]          internal frequency
-    harm <n>                       detection harmonic
-    phase <deg>                    reference phase
-    sine <volts>                   SINE OUT amplitude (Vrms, 0.004 .. 5)
-    tc <value> [us|ms|s|ks]        time constant (snapped to the SR830's steps)
-    sens <label>                   sensitivity, e.g. 10 mV, 500 uV, 2 nA
-    slope 6|12|18|24               filter slope in dB/oct
-    reserve high|normal|low_noise  dynamic reserve
-    input A|A-B|I1M|I100M          input source
-    sync on|off                    synchronous filter
-    aux <1..4> <volts>             AUX OUT voltage
-    off                            SINE OUT to minimum, every AUX OUT to 0 V (the
-                                   safety verb output_off: works also while a
-                                   GUI has control)
-    autogain | autophase | autoreserve   run an auto function and wait for it
+    gain <dB>                      AC gain: 0, 3, 6, 9, 12 or 15 dB
+    tc <value> [ms|s]              time constant (snapped to 2 .. 516 ms)
+    ref 1f|2f                      detect the PEM's 1st or 2nd harmonic
+    phase <deg>                    reference phase (read back and checked)
+    autophase                      shift the phase so the signal is on +X (waits)
+    calibrate                      the Signaloc's own calibration (waits)
     acquire                        settle, latch and print one sample (waits)
     status                         print one status snapshot
-    info                           static info (limits, the discrete steps)
+    info                           static info (the discrete steps)
     watch [seconds]                stream the live status broadcast (default 5 s)
     help                           show this list
     quit / exit                    leave
@@ -49,8 +38,8 @@ Control (who may change things -- docs/DEVELOPER_NOTES.md, "Control"):
     take!                  take it over from whoever has it (they become a viewer)
     release                give it back
     clients                who holds control, who is connected
-  While a GUI on another PC holds control, this console can read and take the
-  outputs off ('off') but change nothing else until it takes control.
+  While a GUI on another PC holds control, this console can read but change
+  nothing until it takes control.
 """
 
 from __future__ import annotations
@@ -78,7 +67,7 @@ def _load_secure():
     path = Path(__file__).resolve().parents[1] / "src" / "signaloc" / "secure.py"
     if not path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("sr830_console_secure", path)
+    spec = importlib.util.spec_from_file_location("signaloc_console_secure", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod          # its dataclasses look themselves up there
     spec.loader.exec_module(mod)
@@ -104,8 +93,7 @@ IDENTITY = {"id": uuid.uuid4().hex, "kind": "script", "name": "signaloc console"
             "host": f"{getpass.getuser()}@{socket.gethostname()}"}
 HEARTBEAT_S = 2.0          # control.py: a holder silent for 10 s loses control
 
-_TC = {"us": 1e-6, "ms": 1e-3, "s": 1.0, "ks": 1e3}
-_HZ = {"hz": 1.0, "khz": 1e3}
+_TC = {"ms": 1e-3, "s": 1.0}
 
 
 def _value(tokens, units, default_unit):
@@ -163,26 +151,17 @@ class Console:
     @staticmethod
     def show_status(s: dict):
         live = s.get("live") or {}
-        u = s.get("unit", "V")
-        ovl = s.get("overload") or {}
-        flags = [k.upper() for k, v in ovl.items() if v]
-        if s.get("unlocked"):
-            flags.append("UNLOCK")
         th = live.get("theta_deg")
-        print(f"  ref {s.get('reference_source')}  f={s.get('ref_freq_Hz')} Hz"
-              f"  harm {s.get('harmonic')}  phase {s.get('phase_deg')} deg"
-              f"  sine {s.get('sine_out_V')} V")
-        print(f"  sens {s.get('sensitivity')}  tc {s.get('time_constant')}"
-              f"  {s.get('slope')}  reserve {s.get('reserve')}"
-              f"  input {s.get('input_source')}")
-        print(f"  X={_eng(live.get('x'), u)}  Y={_eng(live.get('y'), u)}"
-              f"  R={_eng(live.get('r'), u)}"
+        f = live.get("freq_Hz")
+        print(f"  gain {s.get('gain') or 'unknown'}  tc {s.get('time_constant') or 'unknown'}"
+              f"  ref {s.get('reference') or 'unknown'}  phase {s.get('phase_deg')} deg"
+              f"  f_ref {'NO REFERENCE' if f is None else format(f, '.1f') + ' Hz'}")
+        print(f"  X={_eng(live.get('x'), 'V')}  Y={_eng(live.get('y'), 'V')}"
+              f"  R={_eng(live.get('r'), 'V')}  DC={_eng(live.get('dc'), 'V')}"
               f"  theta={'--' if th is None else format(th, '+7.2f')} deg"
-              f"  {'OVERLOAD ' + ','.join(flags) if flags else ''}")
-        aux = live.get("aux_in") or [None] * 4
-        print("  aux in " + "  ".join(f"{k + 1}:{'--' if v is None else format(v, '+.4f')}"
-                                      for k, v in enumerate(aux))
-              + f"   acq #{s.get('acq_id')}{' (acquiring)' if s.get('acquiring') else ''}"
+              f"{'  OVERLOAD' if s.get('overload') else ''}")
+        print(f"  settle {s.get('settle_s')} s{'' if s.get('tc_known') else ' (tc assumed)'}"
+              f"   acq #{s.get('acq_id')}{' (acquiring)' if s.get('acquiring') else ''}"
               + (f"  HW ERROR: {s['hw_error']}" if s.get("hw_error") else ""))
 
     def _wait_status(self, pred, timeout):
@@ -210,12 +189,11 @@ class Console:
             print(f"  acquisition #{n} timed out after {timeout} s")
             return
         smp = st.get("sample") or {}
-        u = smp.get("unit", "V")
-        print(f"  sample #{n}: settle {smp.get('settle_s', 0) * 1e3:.2f} ms, "
+        print(f"  sample #{n}: settle {smp.get('settle_s', 0) * 1e3:.1f} ms, "
               f"{smp.get('n_avg')} pts, overload {smp.get('overload')}")
-        print(f"    X={_eng(smp['x'], u)} Y={_eng(smp['y'], u)} R={_eng(smp['r'], u)} "
-              f"theta={smp['theta_deg']:+7.2f} deg  f={smp.get('freq_Hz')} Hz")
-        print("    aux " + "  ".join(f"{v:+.4f}" for v in smp.get("aux_in", [])))
+        print(f"    X={_eng(smp['x'], 'V')} Y={_eng(smp['y'], 'V')} R={_eng(smp['r'], 'V')} "
+              f"theta={smp['theta_deg']:+7.2f} deg  DC={_eng(smp['dc'], 'V')}  "
+              f"f={smp.get('freq_Hz')} Hz")
 
     def auto(self, verb):
         r = self.send({"cmd": verb})
@@ -258,18 +236,10 @@ class Console:
             print(__doc__.split("Commands")[1])
             return True
         simple = {  # console word -> (verb, argument key, converter)
-            "ref": ("set_reference_source", "source",
-                    lambda a: {"int": "internal", "ext": "external"}.get(a[0], a[0])),
-            "harm": ("set_harmonic", "harmonic", lambda a: int(a[0])),
+            "gain": ("set_gain", "gain", lambda a: " ".join(a)),
+            "ref": ("set_reference", "reference", lambda a: a[0]),
             "phase": ("set_phase", "phase_deg", lambda a: float(a[0])),
-            "sine": ("set_sine_out", "sine_out_V", lambda a: float(a[0])),
-            "sens": ("set_sensitivity", "sensitivity", lambda a: " ".join(a)),
-            "slope": ("set_slope", "slope", lambda a: f"{int(a[0])} dB/oct"),
-            "reserve": ("set_reserve", "reserve", lambda a: a[0]),
-            "input": ("set_input_source", "source", lambda a: a[0]),
-            "sync": ("set_sync_filter", "enabled", lambda a: a[0].lower() in ("on", "1", "true")),
-            "freq": ("set_frequency", "frequency_Hz", lambda a: _value(a, _HZ, "hz")),
-            "tc": ("set_time_constant", "time_constant", lambda a: _value(a, _TC, "s")),
+            "tc": ("set_time_constant", "time_constant", lambda a: _value(a, _TC, "ms")),
         }
         try:
             if cmd in ("take", "take!"):
@@ -281,14 +251,8 @@ class Console:
             elif cmd in simple:
                 verb, key, conv = simple[cmd]
                 print(self.send({"cmd": verb, key: conv(args)}))
-            elif cmd == "off":
-                # the safety verb, allowed also while a GUI has control
-                print(self.send({"cmd": "output_off"}))
-            elif cmd == "aux":
-                print(self.send({"cmd": "set_aux_out", "channel": int(args[0]),
-                                 "volts": float(args[1])}))
-            elif cmd in ("autogain", "autophase", "autoreserve"):
-                self.auto("auto_" + cmd[4:])
+            elif cmd in ("autophase", "calibrate"):
+                self.auto(cmd)
             elif cmd == "acquire":
                 self.acquire()
             elif cmd == "status":
@@ -337,7 +301,7 @@ class Console:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="External console for the SR830 lock-in service")
+    ap = argparse.ArgumentParser(description="External console for the Signaloc 2100 lock-in service")
     ap.add_argument("--connect", default="localhost", help="service host (default: localhost)")
     ap.add_argument("--cmd-port", type=int, default=CMD_PORT)
     ap.add_argument("--pub-port", type=int, default=PUB_PORT)

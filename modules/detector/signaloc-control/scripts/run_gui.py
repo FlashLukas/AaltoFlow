@@ -1,4 +1,4 @@
-"""Launch the SR830 lock-in GUI.
+"""Launch the Signaloc 2100 lock-in GUI.
 
 Local simulator (default):
     uv sync --extra gui
@@ -23,7 +23,7 @@ from signaloc.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="SR830 lock-in GUI")
+    ap = argparse.ArgumentParser(description="Signaloc 2100 lock-in GUI")
     ap.add_argument("--connect", metavar="HOST", default=None,
                     help="connect to a service at HOST instead of the local simulator")
     ap.add_argument("--cmd-port", type=int, default=DEFAULT_CMD_PORT)
@@ -43,7 +43,7 @@ def main() -> int:
     info = client.start()          # also pulls the service's config into client.cfg
     if args.theme:
         client.cfg.ui.theme = args.theme
-    print(f"connected to {args.connect}: {info.get('idn', 'SR830')}")
+    print(f"connected to {args.connect}: {info.get('idn', 'Signaloc')}")
     return run_app(client, client.cfg, remote=True)
 
 

@@ -22,7 +22,7 @@ TOPIC_EVENT = b"event"
 
 
 def status_to_dict(status) -> dict:
-    """DspLockIn Status dataclass -> plain dict for the wire.
+    """SignalocLockIn Status dataclass -> plain dict for the wire.
 
     NaN is not valid JSON (Python writes the token `NaN`, which strict parsers
     reject), so readings that do not exist yet travel as null.

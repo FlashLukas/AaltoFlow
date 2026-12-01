@@ -1,12 +1,12 @@
-"""The client: talk to an SignalocService, present a DspLockIn-compatible facade.
+"""The client: talk to an SignalocService, present a SignalocLockIn-compatible facade.
 
 A GUI or a script can hold an SignalocClient exactly where it would hold a
-DspLockIn: same setters, same status() attribute names, same
+SignalocLockIn: same setters, same status() attribute names, same
 get_config()/apply_config(), same `_on_event` hook. Only the address changes.
 
 It adds two things a local brain does not need: `acquire_blocking()` and
 `wait_auto()`, the trigger-then-wait-for-MY-id loops, so a plain script gets a
-settled sample (or a finished Auto Gain) in one line without re-implementing
+settled sample (or a finished autophase) in one line without re-implementing
 the stale-status guard (gotcha #17).
 """
 
@@ -50,7 +50,7 @@ class RemoteStatus:
         for f in fields(Status):
             default = getattr(blank, f.name)
             value = d.get(f.name, default)
-            if f.name in ("live", "sample", "overload"):
+            if f.name in ("live", "sample"):
                 value = _nan(value or {})
             elif value is None and isinstance(default, float):
                 value = float("nan")
@@ -59,8 +59,8 @@ class RemoteStatus:
             setattr(self, f.name, value)
         if not self.live:
             self.live = {"x": float("nan"), "y": float("nan"), "r": float("nan"),
-                         "theta_deg": float("nan"), "freq_Hz": float("nan"),
-                         "aux_in": [float("nan")] * 4}
+                         "theta_deg": float("nan"), "dc": float("nan"),
+                         "freq_Hz": float("nan"), "overload": False}
         self.describe_rev = d.get("describe_rev")
 
 
@@ -126,69 +126,24 @@ class SignalocClient(ControlClient):
     def status(self) -> RemoteStatus:
         return RemoteStatus(self._status_dict())
 
-    # one-argument setters: same names and meaning as DspLockIn's
-    def set_reference_source(self, source):
-        return self._cmd({"cmd": "set_reference_source", "source": source})
-
-    def set_frequency(self, hz):
-        return self._cmd({"cmd": "set_frequency", "frequency_Hz": float(hz)})
-
-    def set_harmonic(self, n):
-        return self._cmd({"cmd": "set_harmonic", "harmonic": int(n)})
-
-    def set_phase(self, deg):
-        return self._cmd({"cmd": "set_phase", "phase_deg": float(deg)})
-
-    def set_trigger(self, trigger):
-        return self._cmd({"cmd": "set_trigger", "trigger": trigger})
-
-    def set_sine_out(self, volts):
-        return self._cmd({"cmd": "set_sine_out", "sine_out_V": float(volts)})
-
-    def set_input_source(self, source):
-        return self._cmd({"cmd": "set_input_source", "source": source})
-
-    def set_input_ground(self, ground):
-        return self._cmd({"cmd": "set_input_ground", "ground": ground})
-
-    def set_input_coupling(self, coupling):
-        return self._cmd({"cmd": "set_input_coupling", "coupling": coupling})
-
-    def set_line_filter(self, line):
-        return self._cmd({"cmd": "set_line_filter", "line_filter": line})
-
-    def set_sensitivity(self, value):
-        return self._cmd({"cmd": "set_sensitivity", "sensitivity": value})
-
-    def set_reserve(self, reserve):
-        return self._cmd({"cmd": "set_reserve", "reserve": reserve})
+    # setters: same names and meaning as SignalocLockIn's
+    def set_gain(self, gain):
+        return self._cmd({"cmd": "set_gain", "gain": gain})
 
     def set_time_constant(self, value):
         return self._cmd({"cmd": "set_time_constant", "time_constant": value})
 
-    def set_slope(self, slope):
-        return self._cmd({"cmd": "set_slope", "slope": slope})
+    def set_reference(self, reference):
+        return self._cmd({"cmd": "set_reference", "reference": reference})
 
-    def set_sync_filter(self, on):
-        return self._cmd({"cmd": "set_sync_filter", "enabled": bool(on)})
+    def set_phase(self, deg):
+        return self._cmd({"cmd": "set_phase", "phase_deg": float(deg)})
 
-    def set_aux_out(self, channel, volts):
-        return self._cmd({"cmd": "set_aux_out", "channel": int(channel),
-                          "volts": float(volts)})
+    def autophase(self) -> int:
+        return self._run_id("autophase", "auto_id")
 
-    def output_off(self):
-        """SINE OUT to minimum, every AUX OUT to 0 V -- the safety verb,
-        allowed also while viewing."""
-        return self._cmd({"cmd": "output_off"})
-
-    def auto_gain(self) -> int:
-        return self._run_id("auto_gain", "auto_id")
-
-    def auto_reserve(self) -> int:
-        return self._run_id("auto_reserve", "auto_id")
-
-    def auto_phase(self) -> int:
-        return self._run_id("auto_phase", "auto_id")
+    def calibrate(self) -> int:
+        return self._run_id("calibrate", "auto_id")
 
     def acquire(self) -> int:
         """Start an acquisition; returns its id (or raises if refused)."""
@@ -218,14 +173,14 @@ class SignalocClient(ControlClient):
         raise TimeoutError(f"acquisition {n} did not finish within {limit:g} s")
 
     def wait_auto(self, n: int, timeout_s: float = 60.0, poll_s: float = 0.02) -> dict:
-        """Wait until auto function run `n` has finished; return the status."""
+        """Wait until action run `n` (autophase / calibrate) has finished; return the status."""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             st = self._status_dict()
             if st.get("auto_id") == n and not st.get("auto_busy", True):
                 return st
             time.sleep(poll_s)
-        raise TimeoutError(f"auto function #{n} did not finish within {timeout_s:g} s")
+        raise TimeoutError(f"action #{n} did not finish within {timeout_s:g} s")
 
     def shutdown(self):
         """Close the client. Does NOT stop the remote service."""

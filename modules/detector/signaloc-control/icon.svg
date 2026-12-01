@@ -1,8 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
-  <!-- placeholder icon: replace with a glyph that reads as your instrument.
-       Draw in #ff9e2c (accent), #ffb454 (accent_hi), #e8eaed (text) and
-       #5a626e (metal); the launcher swaps the first three for the active theme. -->
-  <rect x="7" y="7" width="26" height="26" rx="6" fill="none" stroke="#5a626e" stroke-width="2.4"/>
-  <circle cx="20" cy="20" r="6" fill="none" stroke="#ff9e2c" stroke-width="2.4"/>
-  <circle cx="20" cy="20" r="2" fill="#ffb454"/>
+  <!-- Signaloc 2100: a lock-in behind a PEM. The chassis (#5a626e) holds a
+       phasor dial (X/Y axes, the signal arrow on +X after autophase) and,
+       underneath, the PEM's modulated signal at f and 2f. Accent (#ff9e2c /
+       #ffb454) and text (#e8eaed) are theme-swapped by the launcher. -->
+  <rect x="3" y="5" width="34" height="30" rx="5" fill="none" stroke="#5a626e" stroke-width="2.2"/>
+  <circle cx="20" cy="17" r="8" fill="none" stroke="#e8eaed" stroke-width="1.6"/>
+  <line x1="11" y1="17" x2="29" y2="17" stroke="#e8eaed" stroke-width="1" stroke-opacity="0.6"/>
+  <line x1="20" y1="8" x2="20" y2="26" stroke="#e8eaed" stroke-width="1" stroke-opacity="0.6"/>
+  <line x1="20" y1="17" x2="26.5" y2="12.5" stroke="#ff9e2c" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="20" cy="17" r="1.8" fill="#ffb454"/>
+  <path d="M8 30.5 q1.5 -3 3 0 t3 0 q1.5 -1.6 3 0 t3 0 q1.5 -3 3 0 t3 0 q1.5 -1.6 3 0 t3 0" fill="none" stroke="#ff9e2c" stroke-width="1.6" stroke-linecap="round"/>
 </svg>

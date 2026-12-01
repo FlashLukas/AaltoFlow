@@ -1,8 +1,10 @@
 """Low-pass filter arithmetic for a lock-in demodulator. Pure maths, no hardware.
 
-The SR830's output filter is 1 to 4 identical first-order RC stages in a row
-(6 dB/oct each: 6, 12, 18 or 24 dB/oct), all with time constant tau. Two numbers follow from that and both matter
-in the lab:
+A lock-in's output filter is n identical first-order RC stages in a row
+(6 dB/oct each), all with time constant tau. The Signaloc's order is not
+documented: config demod.filter_order is what we ASSUME (default 2). Copied
+from sr830-control, where the order is the slope setting. Two numbers follow
+from that and both matter in the lab:
 
 SETTLING TIME. Feed the filter a step. One stage reaches 1 - exp(-t/tau). The
 cascade's step response is the CDF of a gamma (Erlang) distribution with shape n
