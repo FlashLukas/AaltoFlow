@@ -353,6 +353,8 @@ sends heartbeats while it is open.
 | pm16 | `cancel_zero` | `stream_read` |
 | pm400 | `cancel_zero` | |
 | hf2 | -- (drives no output) | `stream_read` |
+| signaloc | -- (drives no output) | `stream_read` |
+| pem100 | -- (inhibit both stops and starts modulation, so it needs control) | |
 | ls455 | -- (a gaussmeter: nothing to switch off) | `reread_probe` |
 | ppms | -- (every verb is a setpoint or a rate) | |
 | usb6001 | -- (an output value that is safe depends on the setup) | |
@@ -759,6 +761,8 @@ Each instrument has its own panel, shown in its own README:
 [hp8648](modules/source/hp8648-control/README.md) ·
 [sr7230](modules/detector/sr7230-control/README.md) ·
 [k2450](modules/source/k2450-control/README.md) ·
+[pem100](modules/source/pem100-control/README.md) ·
+[signaloc](modules/detector/signaloc-control/README.md) ·
 [zpiezo](modules/motion/zpiezo-control/README.md) (headless -- a console, not a window).
 
 They are rendered offscreen and reproducibly, so they do not go stale:
@@ -811,6 +815,8 @@ python tools/render_all.py clMag       # or just one
 | 39 | `scope-control` | `scope` | 5633/5634 | Two-channel oscilloscope (Siglent SDS1000CML+ / RS PRO RSDS1102CML+, on the instrument since 2026-10-07; or a Digilent Analog Discovery 2/3 with its W1/W2 generator and V+/V- supplies, simulation + fake-dwf tested): averaged triggered traces in physical units, zero-phase filter, XY view |
 | 41 | `kim001-control` | `kim001` | 5637/5638 | Thorlabs KIM001 + PIA13 single-axis piezo-inertia actuator (objective focus Z), speaking kim's language for its one axis (simulation; untested on the instrument) |
 | 40 | `alr3203-control` | `alr3203` | 5635/5636 | ELC ALR3203 32 V / 6 A / 96 W supply driving a magnet, bipolar through a polarity relay on a usb6001 line: voltage or current mode (bumpless switch), relay flipped only at zero current (simulation; untested on the instrument) |
+| 42 | `pem100-control` | `pem100` | 5639/5640 | Hinds Instruments PEM-100 photoelastic modulator controller (RS-232): wavelength, retardation, inhibit; two run as instances (Kerr and Faraday arms) (simulation; untested on the instrument) |
+| 43 | `signaloc-control` | `signaloc` | 5641/5642 | Hinds Instruments Signaloc 2100 lock-in (RS-232): X, Y, R, theta, DC, reference frequency, 1f/2f of a PEM, settle-aware acquire (simulation; untested on the instrument) |
 
 Each project folder lives in `modules/<category>/` (the links above go there).
 Instrument *n* gets `cmd = 5555 + 2n` and `pub = cmd + 1` by default, declared in
@@ -924,7 +930,7 @@ uv run pytest -q
 | zpiezo-control | 14 | | suite-common | 45 |
 | kim-control | 87 | | mag2d-control | 46 |
 | ppms-control | 43 | | mag2dcal-control | 96 |
-| kepco-control | 50 | | windfreak-control | 58 |
+| kepco-control | 119 | | windfreak-control | 58 |
 | k2450-control | 65 | | gsp818-control | 60 |
 | signalhound-control | 77 | | dsphase-control | 96 |
 | dssg-control | 62 | | dsamp-control | 56 |
@@ -935,7 +941,8 @@ uv run pytest -q
 | chopper-control | 55 | | superk-control | 54 |
 | tc200-control | 66 | | ls455-control | 71 |
 | pm400-control | 77 | | hp8648-control | 54 |
-| | | | **total** | **2536** |
+| pem100-control | 87 | | signaloc-control | 121 |
+| | | | **total** | **2813** |
 
 Beyond unit tests, `python tools/check_modules.py --live` starts every module's
 service on scratch ports and checks it against the module contract. The data

@@ -975,6 +975,49 @@
       "start_after": [
         "usb6001"
       ]
+    },
+    {
+      "key": "pem100",
+      "name": "Photoelastic modulator (PEM-100)",
+      "description": "Hinds Instruments PEM-100 controller: wavelength, retardation, inhibit (RS-232)",
+      "category": "source",
+      "category_label": "Signal sources",
+      "tags": [
+        "PEM",
+        "photoelastic modulator",
+        "polarization",
+        "Hinds",
+        "serial"
+      ],
+      "folder": "pem100-control",
+      "version": "0.3.0",
+      "ports": {
+        "cmd": 5639,
+        "pub": 5640
+      },
+      "gui": true,
+      "start_after": []
+    },
+    {
+      "key": "signaloc",
+      "name": "Lock-in (Signaloc 2100)",
+      "description": "Hinds Instruments Signaloc 2100 lock-in: X, Y, R, theta, DC, reference frequency (RS-232)",
+      "category": "detector",
+      "category_label": "Detectors & analyzers",
+      "tags": [
+        "lock-in",
+        "Hinds",
+        "PEM",
+        "serial"
+      ],
+      "folder": "signaloc-control",
+      "version": "0.3.0",
+      "ports": {
+        "cmd": 5641,
+        "pub": 5642
+      },
+      "gui": true,
+      "start_after": []
     }
   ]
 }
