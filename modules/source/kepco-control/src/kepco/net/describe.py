@@ -130,6 +130,19 @@ def build_manifest(supply) -> dict:
     limits applied at once (echoes), and ACQUIRED measurements for a scan."""
     cfg = supply.cfg
     mode = supply.mode
+    # The ANALOG interface (bop_analog.py) cannot do everything the GPIB card
+    # can; describe says so instead of offering knobs that do nothing:
+    # one mode only, no limit control, no output switch, and readings only
+    # where a monitor input is wired.
+    analog = getattr(supply, "interface", "gpib") == "analog"
+    fixed = getattr(supply, "_fixed_mode", None)
+    limit_prog = bool(getattr(supply, "_limit_prog", True))
+    rb = getattr(supply, "readback", {"current": True, "voltage": True})
+
+    def _unmeasured(q: str) -> str:
+        return (f" NOT MEASURED on this setup: no {q} monitor input is wired "
+                f"(hardware.analog_ai_{q}), so this stays null. The commanded "
+                f"value is `Programmed now`.") if not rb.get(q, True) else ""
     ilo, ihi = supply.current_range()
     vlo, vhi = supply.voltage_range()
     lim = cfg.limits
@@ -146,16 +159,25 @@ def build_manifest(supply) -> dict:
     params = [
         _p("mode", "Mode", "control", "enum", group="Output", order=5,
            # the supply's own MODES tuple: open() refuses any other mode
-           options=list(MODES), read_path=["mode"],
+           options=[fixed] if fixed else list(MODES), read_path=["mode"],
            set={"verb": "set_mode", "arg": "mode"},
            settle={"policy": "echoes", "key": "mode"},
-           help="Refused while the output is on: switch it off first."),
+           help=(f"What the supply regulates. Analog programming: fixed at "
+                 f"{fixed}, set by the supply's own mode switch "
+                 f"(hardware.analog_mode); the other mode is refused."
+                 if fixed else
+                 "What the supply regulates (current or voltage). Refused "
+                 "while the output is on: switch it off first.")),
         _p("output", "Output", "control", "bool", group="Output", order=10,
            read_path=["output_request"],
            set={"verb": "set_output", "arg": "on"},
            settle=_ramped("output_request"),
-           help="On: ramps from 0 to the setpoint. Off: ramps to 0, THEN "
-                "switches the output off."),
+           help=("Analog programming has no output switch. On: the service "
+                 "drives the programming input, ramping from 0 to the "
+                 "setpoint. Off: ramps to 0 and leaves 0 V on the input."
+                 if analog else
+                 "On: ramps from 0 to the setpoint. Off: ramps to 0, THEN "
+                 "switches the output off.")),
     ]
     if mode == "current":
         params += [
@@ -166,18 +188,25 @@ def build_manifest(supply) -> dict:
                settle=_ramped("current_set_A"),
                # a CONTINUOUS SWEEP for fly scans (2026-10-10), current mode only
                ramp=_current_ramp(lim),
-               help="Ramped at the current ramp rate. Settled = ramp finished; "
-                    "a coil may still be catching up if the supply sat at its "
-                    "voltage limit (see `at_limit`)."),
+               help="Output current, A. Ramped at the current ramp rate. "
+                    "Settled = ramp finished; a coil may still be catching up "
+                    "if the supply sat at its voltage limit (see `at_limit`)."
+                    + (f" Analog programming: range = AO clamp "
+                       f"+-{cfg.hardware.analog_ao_limit_V:g} V x "
+                       f"{cfg.hardware.analog_amps_per_volt:g} A/V (and cfg.limits)."
+                       if analog else "")),
+        ]
+        if limit_prog:
+            params += [
             _p("voltage_limit", "Voltage limit", "control", "float", unit="V",
                group="Output", order=30, decimals=3, step=0.1,
                min=0.0, max=supply.voltage_limit_max(),
                read_path=["voltage_limit_V"],
                set={"verb": "set_voltage_limit", "arg": "voltage_V"},
                settle={"policy": "echoes", "key": "voltage_limit_V", "tol": 1e-9},
-               help="Compliance: the most voltage (either polarity) used to "
-                    "drive the current. Applied at once, not ramped."),
-        ]
+               help="Compliance, V: the most voltage (either polarity) used "
+                    "to drive the current. Applied at once, not ramped."),
+            ]
     else:
         params += [
             _p("voltage", "Voltage setpoint", "control", "float", unit="V",
@@ -185,15 +214,23 @@ def build_manifest(supply) -> dict:
                min=vlo, max=vhi, read_path=["voltage_set_V"],
                set={"verb": "set_voltage", "arg": "voltage_V"},
                settle=_ramped("voltage_set_V"),
-               help="Ramped at the voltage ramp rate."),
+               help="Output voltage, V. Ramped at the voltage ramp rate."
+                    + (f" Analog programming: range = AO clamp "
+                       f"+-{cfg.hardware.analog_ao_limit_V:g} V x "
+                       f"{cfg.hardware.analog_volts_per_volt:g} V/V (and cfg.limits)."
+                       if analog else "")),
+        ]
+        if limit_prog:
+            params += [
             _p("current_limit", "Current limit", "control", "float", unit="A",
                group="Output", order=30, decimals=4, step=0.01,
                min=0.0, max=supply.current_limit_max(),
                read_path=["current_limit_A"],
                set={"verb": "set_current_limit", "arg": "current_A"},
                settle={"policy": "echoes", "key": "current_limit_A", "tol": 1e-9},
-               help="The most current (either polarity). Applied at once."),
-        ]
+               help="Current limit, A: the most current (either polarity). "
+                    "Applied at once."),
+            ]
 
     params += [
         # ---- ramp -------------------------------------------------------------
@@ -219,7 +256,8 @@ def build_manifest(supply) -> dict:
         _p("programmed", "Programmed now", "indicator", "float",
            unit="A" if mode == "current" else "V", group="Ramp", order=40,
            decimals=4, plottable=True, read_path=["programmed"],
-           help="Where the ramp is: the value on the main channel right now."),
+           help="Where the ramp is: the value COMMANDED on the main channel "
+                "right now (A or V; not a measurement)."),
         _p("ramping", "Ramping", "indicator", "bool", group="Ramp", order=50,
            read_path=["ramping"],
            help="True while the setpoint is still being walked to its target "
@@ -229,11 +267,13 @@ def build_manifest(supply) -> dict:
         _p("measured_voltage", "Measured voltage", "indicator", "float", unit="V",
            group="Measurement", order=10, decimals=4,
            read_path=["sample", "voltage_V"], acquire=acquire,
-           help="Mean of fresh readings latched by `acquire`: safe in a scan."),
+           help="Output voltage, V: mean of fresh readings latched by "
+                "`acquire` (safe in a scan)." + _unmeasured("voltage")),
         _p("measured_current", "Measured current", "indicator", "float", unit="A",
            group="Measurement", order=11, decimals=5,
            read_path=["sample", "current_A"], acquire=acquire,
-           help="Mean of fresh readings latched by `acquire`: safe in a scan."),
+           help="Output current, A: mean of fresh readings latched by "
+                "`acquire` (safe in a scan)." + _unmeasured("current")),
         _p("measured_voltage_std", "Measured voltage std. dev.", "indicator",
            "float", unit="V", group="Measurement", order=12, decimals=5,
            read_path=["sample", "voltage_std_V"], acquire=acquire,
@@ -268,14 +308,16 @@ def build_manifest(supply) -> dict:
            read_path=["voltage_V"],
            # every measurement, for fly scans (one group: one start/read/stop)
            stream={"group": "measure", "channel": "voltage"},
-           help="Last status value, for panels and fly scans, not for scan "
-                "points (use Measured voltage for a fresh reading)."),
+           help="Measured output voltage, V: last status value, for panels "
+                "and fly scans, not for scan points (use Measured voltage for "
+                "a fresh reading)." + _unmeasured("voltage")),
         _p("live_current", "Current (live)", "indicator", "float", unit="A",
            group="Live", order=11, decimals=5, plottable=True,
            read_path=["current_A"],
            stream={"group": "measure", "channel": "current"},
-           help="Last status value, for panels and fly scans, not for scan "
-                "points (use Measured current for a fresh reading)."),
+           help="Measured output current, A: last status value, for panels "
+                "and fly scans, not for scan points (use Measured current for "
+                "a fresh reading)." + _unmeasured("current")),
         _p("sweeping", "Sweeping", "indicator", "bool", group="Ramp", order=55,
            read_path=["sweeping"],
            help="True while a current sweep (ramp_current) walks the setpoint."),
@@ -284,7 +326,9 @@ def build_manifest(supply) -> dict:
            help="V*I. Negative = the supply is SINKING power (quadrants II/IV)."),
         _p("at_limit", "At limit", "indicator", "bool", group="Live", order=13,
            read_path=["at_limit"],
-           help="The limit channel has taken over: the setpoint is not reached."),
+           help="The limit channel has taken over: the setpoint is not reached."
+                + (" Analog programming: the limit is the front panel's and "
+                   "unknown here, so this stays False." if not limit_prog else "")),
 
         # ---- safety -------------------------------------------------------------
         # the SAFETY verbs as buttons (control.py: a viewer may always send
@@ -303,8 +347,17 @@ def build_manifest(supply) -> dict:
                 "anyone, also a viewer: it only stops something moving."),
         _p("output_state", "Output switch", "indicator", "bool", group="Safety",
            order=2, read_path=["output"],
-           help="The output switch as the supply reports it (the Output control "
-                "is the request; this is the actual state)."),
+           help=("Analog programming: True while the service drives the "
+                 "programming input; False = 0 V on it (there is no switch)."
+                 if analog else
+                 "The output switch as the supply reports it (the Output "
+                 "control is the request; this is the actual state).")),
+        _p("output_unknown", "Output unknown", "indicator", "bool",
+           group="Safety", order=4, read_path=["output_unknown"],
+           help="True after start on the analog interface: an NI analog "
+                "output cannot be read back, so the value on the programming "
+                "input is ASSUMED 0 until the service writes its first "
+                "setpoint. Always False on GPIB."),
 
         # ---- status ---------------------------------------------------------------
         _p("connected", "Connected", "indicator", "bool", group="Status",

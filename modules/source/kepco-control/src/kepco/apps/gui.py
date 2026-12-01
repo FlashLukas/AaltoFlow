@@ -178,9 +178,11 @@ class QuadrantIndicator(QtWidgets.QWidget):
         lim_pen = QPen(c_hi if on else c_muted, 1.4, Qt.DashLine)
         tgt_pen = QPen(c_acc if on else c_muted, 1.4, Qt.DotLine)
         if st.mode == "current":
+            # an UNKNOWN limit (analog programming: the front panel's) is
+            # not drawn -- a line at 0 or full scale would be a made-up value
             vl = min(abs(st.voltage_limit_V or 0.0), self._vmax)
             p.setPen(lim_pen)
-            for s in (-1, 1):
+            for s in ((-1, 1) if _finite(vl) else ()):
                 p.drawLine(QPointF(X(s * vl), top), QPointF(X(s * vl), top + ph))
             p.setPen(tgt_pen)
             p.drawLine(QPointF(left, Y(st.current_set_A)), QPointF(left + pw, Y(st.current_set_A)))
@@ -188,7 +190,7 @@ class QuadrantIndicator(QtWidgets.QWidget):
         else:
             il = min(abs(st.current_limit_A or 0.0), self._imax)
             p.setPen(lim_pen)
-            for s in (-1, 1):
+            for s in ((-1, 1) if _finite(il) else ()):
                 p.drawLine(QPointF(left, Y(s * il)), QPointF(left + pw, Y(s * il)))
             p.setPen(tgt_pen)
             p.drawLine(QPointF(X(st.voltage_set_V), top), QPointF(X(st.voltage_set_V), top + ph))
@@ -363,6 +365,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mlay.addLayout(mrow)
         self.mode_hint = QtWidgets.QLabel("Change the mode with the output off.")
         self.mode_hint.setObjectName("hint")
+        self.mode_hint.setWordWrap(True)
         mlay.addWidget(self.mode_hint)
         col.addWidget(mcard)
 
@@ -397,6 +400,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # limit channel
         lcard, llay, self.lim_title = _card("Limit")
+        self.lim_card = lcard          # greyed out as a whole on the analog interface
         self.lim_spin = self._spin()
         self._row(llay, self.lim_spin, self._apply_limit)
         col.addWidget(lcard)
@@ -495,7 +499,29 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lim_title.setText(("Voltage limit (compliance)" if cur else "Current limit").upper())
         self.lim_spin.setRange(0.0, lmax)
         self.lim_spin.setSuffix("  V" if cur else "  A")
-        self.lim_spin.setValue(s.voltage_limit_V if cur else s.current_limit_A)
+        lim_now = s.voltage_limit_V if cur else s.current_limit_A
+        # ANALOG programming (bop_analog.py): the mode is the supply's own
+        # switch and the limit its front panel -- the controls that cannot act
+        # are greyed out and say why, instead of failing on click.
+        analog = getattr(s, "interface", "gpib") == "analog"
+        self.lim_card.setEnabled(not analog)
+        self.lim_card.setToolTip("Set with the supply's front-panel limit control: "
+                                 "the analog programming input cannot set it."
+                                 if analog else "")
+        if _finite(lim_now):
+            self.lim_spin.setValue(lim_now)
+        self.lim_spin.setSpecialValueText("front panel" if analog else "")
+        if analog:
+            self.lim_spin.setValue(0.0)     # shows the special text, not a number
+        self.btn_cur.setEnabled(cur or not analog)
+        self.btn_volt.setEnabled((not cur) or not analog)
+        self.mode_hint.setText("Analog: set by the supply's own switch."
+                               if analog else "Change the mode with the output off.")
+        self.mode_hint.setToolTip(
+            "Analog programming (NI AO on the programming input): the mode is "
+            "the supply's own switch, the limit its front panel, and there is "
+            "no output switch -- OFF = 0 V on the programming input."
+            if analog else "")
 
         lim = self.cfg.limits
         self.rate_spin.setRange(0.001, lim.rate_max_A_per_s if cur else lim.rate_max_V_per_s)
@@ -580,7 +606,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.prog_value.setText(fmt(s.programmed, "+.4f"))
 
         # badge + output button (restyle only when the state flips)
-        if not s.output and not s.output_request:
+        if getattr(s, "output_unknown", False):
+            # analog: the AO cannot be read back; nothing written yet
+            badge = ("OUTPUT UNKNOWN", COLORS["accent"])
+        elif not s.output and not s.output_request:
             badge = ("OUTPUT OFF", COLORS["muted"])
         elif s.at_limit:
             badge = ("AT LIMIT", COLORS["danger"])

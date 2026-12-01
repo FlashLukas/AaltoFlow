@@ -11,13 +11,18 @@ dependencies = [
 ]
 
 # Optional extras. Name EVERY extra you want on each sync (gotcha #29):
-#   uv sync --extra gui --extra real
+#   uv sync --extra gui --extra real --extra analog
 [project.optional-dependencies]
 gui = [
     "PySide6>=6.7",
 ]
 real = [
     "pyvisa>=1.13",  # GPIB via a VISA runtime (NI-VISA / Keysight IO Libraries)
+]
+# The ANALOG programming interface (hardware.driver = "analog"): one NI DAQ
+# analog output drives the BOP's programming input. Needs the NI-DAQmx runtime.
+analog = [
+    "nidaqmx>=0.9",
 ]
 
 # Importable code lives under src/ -- the "src layout".

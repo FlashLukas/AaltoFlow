@@ -35,6 +35,23 @@ only change brain attributes (under `_lock`); the worker reads them, acts, and
 REBUILDS the status snapshot. `status()` returns that snapshot and never talks
 to the instrument, so a slow GPIB bus can never block a status request.
 
+TWO REAL INTERFACES, ONE BRAIN (2026-12-01). The backend is either the GPIB
+card (bop_gpib.py) or the ANALOG programming input driven by an NI AO
+(bop_analog.py). The analog path cannot do everything, and the backend says
+what it cannot through a few attributes the brain reads with getattr (the GPIB
+backend and the plain simulator have none of them, so their behaviour is
+unchanged):
+    fixed_mode           the mode is the supply's own switch: set_mode refuses
+                         any other mode
+    limit_programmable   False: the limit (compliance) is the front panel's;
+                         the limit setters are refused, the limit is unknown
+    output_envelope()    the largest |output| the chain can program
+                         (ao_limit_V x gain) -- intersected with cfg.limits
+    readback             which quantities are really measured; the others
+                         stay NaN (null on the wire), never faked
+and read_state() may say "known": False -- the AO cannot be read back, so the
+brain shows `output_unknown` until its first write.
+
 Mode rule: the mode (current/voltage) can only be changed with the output OFF.
 Switching mode with the output live would make the supply jump from regulating
 one quantity to the other -- with a coil attached, exactly the step the ramp
@@ -92,6 +109,11 @@ class Status:
     ramp_id: int = 0
     sweep_target_A: float = _NAN
     sweep_rate_A_per_s: float = _NAN
+    # The analog interface (bop_analog.py): the programming input cannot be
+    # read back, so after start the brain does not KNOW what the output is
+    # (it assumes 0) until it has written the first value itself.
+    output_unknown: bool = False
+    interface: str = "gpib"          # "gpib" or "analog" (sim: what it simulates)
 
 
 def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
@@ -115,6 +137,16 @@ class BipolarSupply:
                  clock=time.monotonic):
         self.backend = backend
         self.cfg = cfg or Config()
+        # what this backend can do (see the module docstring); GPIB defaults
+        self._fixed_mode = getattr(backend, "fixed_mode", None)
+        self._limit_prog = bool(getattr(backend, "limit_programmable", True))
+        env = getattr(backend, "output_envelope", None)
+        self._envelope = dict(env()) if callable(env) else {}
+        rb = getattr(backend, "readback", None)
+        self.readback = dict(rb) if isinstance(rb, dict) else {"current": True,
+                                                               "voltage": True}
+        self.interface = "analog" if self._fixed_mode is not None else "gpib"
+        self._out_unknown = False
         self._clock = clock
         self._hw = threading.RLock()       # serialises EVERY backend call
         self._lock = threading.Lock()      # guards the attributes below + snapshot
@@ -122,6 +154,8 @@ class BipolarSupply:
         o = self.cfg.output
         # ---- what the user asked for (setters write these) -------------------
         self._mode = o.mode if o.mode in MODES else "current"
+        if self._fixed_mode is not None:
+            self._mode = self._fixed_mode  # the supply's switch, not the .ini
         self._out_req = False              # replaced by what start() finds
         self._kill = False                 # output_off_now() pending
         # The lost-client watchdog guards an output that a client of THIS
@@ -231,6 +265,13 @@ class BipolarSupply:
         unit = "A" if self._mode == "current" else "V"
         lim_txt = (f"voltage limit {self._v_lim:g} V" if self._mode == "current"
                    else f"current limit {self._i_lim:g} A")
+        if not self._limit_prog:
+            lim_txt = "limit on the supply's front panel (not known here)"
+        if self._out_unknown:
+            # say it in words: an analog output that cannot be read back
+            self._emit("warn", f"the {self._mode} on the programming input cannot "
+                               f"be read back: assumed 0 until the first setpoint "
+                               f"is written (output_unknown)")
         self._emit("info", f"connected: {self._idn or 'Kepco BOP'}; found {self._mode} "
                            f"mode, output {'ON' if self._out_hw else 'OFF'}, "
                            f"setpoint {main:g} {unit}, {lim_txt} -- adopted, "
@@ -257,12 +298,19 @@ class BipolarSupply:
         out = bool(found.get("output", False))
         prog_v = float(found.get("voltage_V", 0.0))
         prog_i = float(found.get("current_A", 0.0))
-        if not (math.isfinite(prog_v) and math.isfinite(prog_i)):
-            raise RuntimeError(f"the supply reported non-finite setpoints "
-                               f"(VOLT {prog_v!r}, CURR {prog_i!r})")
         # 4.1.1.1: the mode's own quantity is the main channel; the other one
         # is the limit, used as an ABSOLUTE value
         main, limit = (prog_i, abs(prog_v)) if mode == "current" else (prog_v, abs(prog_i))
+        # the limit may be UNKNOWN (NaN) when software cannot set or read it
+        # (analog programming: the front panel's limit controls)
+        if not math.isfinite(main) or (self._limit_prog and not math.isfinite(limit)):
+            raise RuntimeError(f"the supply reported non-finite setpoints "
+                               f"(VOLT {prog_v!r}, CURR {prog_i!r})")
+        if not math.isfinite(limit):
+            limit = _NAN
+        # "known": False = the main value is an ASSUMPTION (analog: an NI AO
+        # cannot be read back); shown as output_unknown until the first write
+        self._out_unknown = not bool(found.get("known", True))
         o = self.cfg.output
         with self._lock:
             self._mode = mode
@@ -271,6 +319,9 @@ class BipolarSupply:
                 self._i_set, self._v_lim = main, limit
             else:
                 self._v_set, self._i_lim = main, limit
+            if not self._limit_prog:
+                # neither limit is ours to know (front panel): null, not a guess
+                self._v_lim = self._i_lim = _NAN
         # what is ON the instrument (worker-only attributes; no worker yet)
         self._mode_hw = mode
         self._out_hw = out
@@ -282,9 +333,13 @@ class BipolarSupply:
         # mirror into the config, so get_config / Save config show the truth
         o.mode = mode
         if mode == "current":
-            o.current_A, o.voltage_limit_V = main, limit
+            o.current_A = main
+            if math.isfinite(limit):       # an unknown limit is not saved as nan
+                o.voltage_limit_V = limit
         else:
-            o.voltage_V, o.current_limit_A = main, limit
+            o.voltage_V = main
+            if math.isfinite(limit):
+                o.current_limit_A = limit
         # say so if the found state sits outside our safety envelope
         if mode == "current":
             checks = [("current", main, "A", *self.current_range()),
@@ -345,11 +400,25 @@ class BipolarSupply:
 
     def current_range(self) -> tuple[float, float]:
         lim = self.cfg.limits
-        return float(lim.current_min_A), float(lim.current_max_A)
+        return self._in_envelope("current", float(lim.current_min_A),
+                                 float(lim.current_max_A))
 
     def voltage_range(self) -> tuple[float, float]:
         lim = self.cfg.limits
-        return float(lim.voltage_min_V), float(lim.voltage_max_V)
+        return self._in_envelope("voltage", float(lim.voltage_min_V),
+                                 float(lim.voltage_max_V))
+
+    def _in_envelope(self, quantity: str, lo: float, hi: float) -> tuple[float, float]:
+        """cfg.limits narrowed to what the interface can program at all
+        (analog: +-ao_limit_V x gain), i.e. min(supply limit, chain limit)."""
+        span = self._envelope.get(quantity)
+        if span is None:
+            return lo, hi
+        span = abs(float(span))
+        lo, hi = max(lo, -span), min(hi, span)
+        if lo > hi:                        # cfg.limits entirely outside the chain
+            lo = hi = max(-span, min(span, 0.0))
+        return lo, hi
 
     def current_limit_max(self) -> float:
         lo, hi = self.current_range()
@@ -369,6 +438,10 @@ class BipolarSupply:
             mode = "voltage"
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+        if self._fixed_mode is not None and mode != self._fixed_mode:
+            # analog programming: the mode is the supply's own switch
+            from .backends.bop_analog import _mode_refusal
+            raise ValueError(_mode_refusal(self._fixed_mode))
         if mode != self._mode:
             self._stop_sweep("a mode change")
         with self._lock:
@@ -450,6 +523,7 @@ class BipolarSupply:
     def set_voltage_limit(self, volts: float) -> None:
         """Compliance in current mode: the most voltage the supply may apply to
         push the current (absolute value, both polarities)."""
+        self._refuse_limit("voltage")
         value, clamped = self._clamp_vlim(_finite(volts, "voltage limit"))
         with self._lock:
             self._v_lim = value
@@ -458,11 +532,18 @@ class BipolarSupply:
 
     def set_current_limit(self, amps: float) -> None:
         """Current limit in voltage mode (absolute value, both polarities)."""
+        self._refuse_limit("current")
         value, clamped = self._clamp_ilim(_finite(amps, "current limit"))
         with self._lock:
             self._i_lim = value
         self.cfg.output.current_limit_A = value
         self._report("current limit", value, "A", clamped, 0.0, self.current_limit_max())
+
+    def _refuse_limit(self, quantity: str) -> None:
+        if not self._limit_prog:
+            raise ValueError(f"the {quantity} limit is set with the supply's front-"
+                             f"panel limit control: the analog programming input "
+                             f"cannot set it")
 
     def set_ramp(self, rate_A_per_s: float | None = None,
                  rate_V_per_s: float | None = None,
@@ -663,8 +744,9 @@ class BipolarSupply:
                 self._v_set = self._clamp_v(o.voltage_V)[0]
             else:
                 self._i_set = self._clamp_i(o.current_A)[0]
-        self.set_voltage_limit(o.voltage_limit_V)
-        self.set_current_limit(o.current_limit_A)
+        if self._limit_prog:               # analog: the front panel's, not ours
+            self.set_voltage_limit(o.voltage_limit_V)
+            self.set_current_limit(o.current_limit_A)
 
     # ---- the worker ------------------------------------------------------------
 
@@ -713,7 +795,7 @@ class BipolarSupply:
                     self._zero_hold = 0.0   # a later switch-off starts its hold afresh
                 if mode != self._mode_hw and not self._out_hw:
                     self._apply_mode_locked(mode)
-                if limit != self._lim_hw:
+                if self._limit_prog and limit != self._lim_hw:
                     self._program_limit(limit)
                 if out_req and not self._out_hw:
                     # program 0 first: OUTP ON restores the saved programmed
@@ -805,6 +887,7 @@ class BipolarSupply:
         else:
             self.backend.program_current(value)
         self._prog = float(value)
+        self._out_unknown = False          # from now on we know what is programmed
 
     def _program_limit(self, value: float) -> None:
         if self._mode_hw == "voltage":
@@ -900,6 +983,7 @@ class BipolarSupply:
             acq_readings=int(self.cfg.acquisition.readings),
             sample=dict(self._sample),
             connected=self._connected, idn=self._idn, hw_error=self._hw_error,
+            output_unknown=bool(self._out_unknown), interface=self.interface,
         )
 
     def _clamp_i(self, v):

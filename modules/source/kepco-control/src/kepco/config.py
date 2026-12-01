@@ -26,6 +26,7 @@ import configparser
 from dataclasses import dataclass, asdict, fields
 
 MODES = ("current", "voltage")
+DRIVERS = ("gpib", "analog")
 
 
 @dataclass
@@ -138,6 +139,47 @@ class Hardware:
     # than ~20 ms apart are not independent anyway).
     stream_poll_hz: float = 10.0
     full_range: bool = True          # pin range 1 on a mode change -- no transient at 1/4 scale
+
+    # ---- WHICH real interface (2026-12-01) ---------------------------------
+    # "gpib":   the BOP's BIT 4886 card, SCPI over GPIB (backends/bop_gpib.py).
+    # "analog": the BOP's ANALOG PROGRAMMING input, driven by one NI DAQ
+    #           analog output (backends/bop_analog.py) -- the magneto-optical
+    #           spectrometer setup. No GPIB at all there: the supply only sees a
+    #           voltage on its programming input.
+    # The simulator follows the same choice, so `driver = analog` without
+    # --real shows what the analog chain can and cannot do.
+    driver: str = "gpib"
+
+    # ---- the ANALOG chain (driver = "analog" only) -------------------------
+    # These live in [hardware], not in a group of their own, on purpose: the
+    # hardware group is a PROTECTED group (control.py) -- only this PC may
+    # change it over set_config -- and the AO channel and its clamp are safety
+    # settings for a magnet.
+    #
+    # analog_mode: what the supply REGULATES. On the analog setup that is set
+    #   on the BOP itself (front-panel / rear mode switch), not by software, so
+    #   the service cannot change it: it only accepts this mode and refuses the
+    #   other one. Set it to what the supply is really switched to.
+    analog_mode: str = "current"
+    # The NI DAQ analog output wired to the programming input. The part before
+    # "/" (Dev1) is the card; that is what the service claims (hwlock).
+    analog_ao_channel: str = "Dev1/ao0"
+    # The output is never driven beyond +-this many volts (the old program's
+    # clamp, +-4.9 V). With the gain below, it IS the output envelope.
+    analog_ao_limit_V: float = 4.9
+    # Programming gain: supply output per programming volt. A BOP 20-10 takes
+    # +-10 V for full scale, i.e. 1 A/V in current mode and 2 V/V in voltage
+    # mode. VERIFY on the unit (manual, rear switch, a multimeter).
+    analog_amps_per_volt: float = 1.0
+    analog_volts_per_volt: float = 2.0
+    # Optional READBACK: NI analog INPUTS wired to the BOP's current / voltage
+    # monitor outputs. Empty = not wired = the service has NO measurement and
+    # says so (measured values are null, not invented). Gains = output per
+    # monitor volt (BOP: +-10 V monitor for full scale -- VERIFY).
+    analog_ai_current: str = ""
+    analog_ai_voltage: str = ""
+    analog_monitor_amps_per_volt: float = 1.0
+    analog_monitor_volts_per_volt: float = 2.0
 
 
 @dataclass
