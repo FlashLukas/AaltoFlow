@@ -1,0 +1,2985 @@
+{
+ "kepco": {
+  "label": "Bipolar power supply",
+  "module": "kepco",
+  "parameters": [
+   {
+    "group": "Output",
+    "help": "What the supply regulates. Analog programming: fixed at current, set by the supply's own mode switch (hardware.analog_mode); the other mode is refused.",
+    "id": "mode",
+    "kind": "control",
+    "label": "Mode",
+    "options": [
+     "current"
+    ],
+    "order": 5,
+    "plottable": false,
+    "read_path": [
+     "mode"
+    ],
+    "set": {
+     "arg": "mode",
+     "verb": "set_mode"
+    },
+    "settle": {
+     "key": "mode",
+     "policy": "echoes"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Output",
+    "help": "Analog programming has no output switch. On: the service drives the programming input, ramping from 0 to the setpoint. Off: ramps to 0 and leaves 0 V on the input.",
+    "id": "output",
+    "kind": "control",
+    "label": "Output",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "output_request"
+    ],
+    "set": {
+     "arg": "on",
+     "verb": "set_output"
+    },
+    "settle": {
+     "flag_key": "ramping",
+     "invert": true,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "output_request"
+    },
+    "type": "bool",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 4,
+    "group": "Output",
+    "help": "Output current, A. Ramped at the current ramp rate. Settled = ramp finished; a coil may still be catching up if the supply sat at its voltage limit (see `at_limit`). Analog programming: range = AO clamp +-4.9 V x 1 A/V (and cfg.limits).",
+    "id": "current",
+    "kind": "control",
+    "label": "Current setpoint",
+    "max": 4.9,
+    "min": -4.9,
+    "order": 20,
+    "plottable": true,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 0.1,
+      "max": 10.0,
+      "min": 0.0001,
+      "unit": "A/s"
+     },
+     "readback": {
+      "measured": true,
+      "stream": {
+       "channel": "current",
+       "group": "measure"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_A_per_s",
+       "to": "current_A"
+      },
+      "verb": "ramp_current"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "current_set_A"
+    ],
+    "set": {
+     "arg": "current_A",
+     "verb": "set_current"
+    },
+    "settle": {
+     "flag_key": "ramping",
+     "invert": true,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "current_set_A"
+    },
+    "step": 0.01,
+    "type": "float",
+    "unit": "A",
+    "writable": true
+   },
+   {
+    "decimals": 4,
+    "group": "Ramp",
+    "help": "How fast the current setpoint (and the output on/off) is walked to its new value, in current mode.",
+    "id": "ramp_rate_current",
+    "kind": "control",
+    "label": "Ramp rate (current mode)",
+    "max": 10.0,
+    "min": 1e-06,
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "ramp_rate_A_per_s"
+    ],
+    "set": {
+     "arg": "rate_A_per_s",
+     "verb": "set_ramp"
+    },
+    "settle": {
+     "key": "ramp_rate_A_per_s",
+     "policy": "echoes",
+     "tol": 1e-09
+    },
+    "step": 0.01,
+    "type": "float",
+    "unit": "A/s",
+    "writable": true
+   },
+   {
+    "decimals": 4,
+    "group": "Ramp",
+    "help": "How fast the voltage setpoint (and the output on/off) is walked to its new value, in voltage mode.",
+    "id": "ramp_rate_voltage",
+    "kind": "control",
+    "label": "Ramp rate (voltage mode)",
+    "max": 40.0,
+    "min": 1e-06,
+    "order": 20,
+    "plottable": false,
+    "read_path": [
+     "ramp_rate_V_per_s"
+    ],
+    "set": {
+     "arg": "rate_V_per_s",
+     "verb": "set_ramp"
+    },
+    "settle": {
+     "key": "ramp_rate_V_per_s",
+     "policy": "echoes",
+     "tol": 1e-09
+    },
+    "step": 0.1,
+    "type": "float",
+    "unit": "V/s",
+    "writable": true
+   },
+   {
+    "danger": true,
+    "group": "Ramp",
+    "help": "Off = setpoints are applied as STEPS. Never with a coil.",
+    "id": "ramp_enabled",
+    "kind": "control",
+    "label": "Ramp enabled",
+    "order": 30,
+    "plottable": false,
+    "read_path": [
+     "ramp_enabled"
+    ],
+    "set": {
+     "arg": "enabled",
+     "verb": "set_ramp"
+    },
+    "settle": {
+     "key": "ramp_enabled",
+     "policy": "echoes"
+    },
+    "type": "bool",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 4,
+    "group": "Ramp",
+    "help": "Where the ramp is: the value COMMANDED on the main channel right now (A or V; not a measurement).",
+    "id": "programmed",
+    "kind": "indicator",
+    "label": "Programmed now",
+    "order": 40,
+    "plottable": true,
+    "read_path": [
+     "programmed"
+    ],
+    "type": "float",
+    "unit": "A",
+    "writable": false
+   },
+   {
+    "group": "Ramp",
+    "help": "True while the setpoint is still being walked to its target (a scan waits for this to end).",
+    "id": "ramping",
+    "kind": "indicator",
+    "label": "Ramping",
+    "order": 50,
+    "plottable": false,
+    "read_path": [
+     "ramping"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 30.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 4,
+    "group": "Measurement",
+    "help": "Output voltage, V: mean of fresh readings latched by `acquire` (safe in a scan). NOT MEASURED on this setup: no voltage monitor input is wired (hardware.analog_ai_voltage), so this stays null. The commanded value is `Programmed now`.",
+    "id": "measured_voltage",
+    "kind": "indicator",
+    "label": "Measured voltage",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "voltage_V"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 30.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 5,
+    "group": "Measurement",
+    "help": "Output current, A: mean of fresh readings latched by `acquire` (safe in a scan). NOT MEASURED on this setup: no current monitor input is wired (hardware.analog_ai_current), so this stays null. The commanded value is `Programmed now`.",
+    "id": "measured_current",
+    "kind": "indicator",
+    "label": "Measured current",
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "current_A"
+    ],
+    "type": "float",
+    "unit": "A",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 30.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 5,
+    "group": "Measurement",
+    "help": "Standard deviation of the readings behind Measured voltage (fresh, same acquisition).",
+    "id": "measured_voltage_std",
+    "kind": "indicator",
+    "label": "Measured voltage std. dev.",
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "voltage_std_V"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 30.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "Standard deviation of the readings behind Measured current (fresh, same acquisition).",
+    "id": "measured_current_std",
+    "kind": "indicator",
+    "label": "Measured current std. dev.",
+    "order": 13,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "current_std_A"
+    ],
+    "type": "float",
+    "unit": "A",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "How many fresh readings one Acquire averages.",
+    "id": "acq_readings",
+    "kind": "control",
+    "label": "Readings per acquisition",
+    "max": 1000,
+    "min": 1,
+    "order": 5,
+    "plottable": false,
+    "read_path": [
+     "acq_readings"
+    ],
+    "set": {
+     "arg": "readings",
+     "verb": "set_acquisition"
+    },
+    "settle": {
+     "key": "acq_readings",
+     "policy": "echoes",
+     "tol": 0.5
+    },
+    "step": 1,
+    "type": "int",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Measurement",
+    "help": "Wait the settle time, average fresh readings, latch them.",
+    "id": "acquire",
+    "kind": "action",
+    "label": "Acquire sample",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 30.0
+    },
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "True while an acquisition is still collecting readings.",
+    "id": "acquiring",
+    "kind": "indicator",
+    "label": "Acquiring",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "acquiring"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Number of the latest acquisition; a scan waits for its own number.",
+    "id": "acq_id",
+    "kind": "indicator",
+    "label": "Acquisition #",
+    "min": 0,
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "acq_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 4,
+    "group": "Live",
+    "help": "Measured output voltage, V: last status value, for panels and fly scans, not for scan points (use Measured voltage for a fresh reading). NOT MEASURED on this setup: no voltage monitor input is wired (hardware.analog_ai_voltage), so this stays null. The commanded value is `Programmed now`.",
+    "id": "live_voltage",
+    "kind": "indicator",
+    "label": "Voltage (live)",
+    "order": 10,
+    "plottable": true,
+    "read_path": [
+     "voltage_V"
+    ],
+    "stream": {
+     "channel": "voltage",
+     "group": "measure"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 5,
+    "group": "Live",
+    "help": "Measured output current, A: last status value, for panels and fly scans, not for scan points (use Measured current for a fresh reading). NOT MEASURED on this setup: no current monitor input is wired (hardware.analog_ai_current), so this stays null. The commanded value is `Programmed now`.",
+    "id": "live_current",
+    "kind": "indicator",
+    "label": "Current (live)",
+    "order": 11,
+    "plottable": true,
+    "read_path": [
+     "current_A"
+    ],
+    "stream": {
+     "channel": "current",
+     "group": "measure"
+    },
+    "type": "float",
+    "unit": "A",
+    "writable": false
+   },
+   {
+    "group": "Ramp",
+    "help": "True while a current sweep (ramp_current) walks the setpoint.",
+    "id": "sweeping",
+    "kind": "indicator",
+    "label": "Sweeping",
+    "order": 55,
+    "plottable": false,
+    "read_path": [
+     "sweeping"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 3,
+    "group": "Live",
+    "help": "V*I. Negative = the supply is SINKING power (quadrants II/IV).",
+    "id": "power",
+    "kind": "indicator",
+    "label": "Power",
+    "order": 12,
+    "plottable": true,
+    "read_path": [
+     "power_W"
+    ],
+    "type": "float",
+    "unit": "W",
+    "writable": false
+   },
+   {
+    "group": "Live",
+    "help": "The limit channel has taken over: the setpoint is not reached. Analog programming: the limit is the front panel's and unknown here, so this stays False.",
+    "id": "at_limit",
+    "kind": "indicator",
+    "label": "At limit",
+    "order": 13,
+    "plottable": false,
+    "read_path": [
+     "at_limit"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Safety",
+    "help": "Ramp to zero, then switch the output off (the normal way, right for a coil). Allowed for anyone, also a viewer.",
+    "id": "output_off",
+    "kind": "action",
+    "label": "Output off (ramp down)",
+    "order": 0,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "danger": true,
+    "group": "Safety",
+    "help": "Emergency only: switches off without ramping. With a coil attached the supply must absorb its stored energy.",
+    "id": "output_off_now",
+    "kind": "action",
+    "label": "Output off NOW (no ramp)",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Safety",
+    "help": "End a current sweep (ramp_current) where it is. Allowed for anyone, also a viewer: it only stops something moving.",
+    "id": "ramp_stop",
+    "kind": "action",
+    "label": "Stop the sweep",
+    "order": 3,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Safety",
+    "help": "Analog programming: True while the service drives the programming input; False = 0 V on it (there is no switch).",
+    "id": "output_state",
+    "kind": "indicator",
+    "label": "Output switch",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "output"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Safety",
+    "help": "True after start on the analog interface: an NI analog output cannot be read back, so the value on the programming input is ASSUMED 0 until the service writes its first setpoint. Always False on GPIB.",
+    "id": "output_unknown",
+    "kind": "indicator",
+    "label": "Output unknown",
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "output_unknown"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True while the service has a working link to the supply.",
+    "id": "connected",
+    "kind": "indicator",
+    "label": "Connected",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "connected"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Identification string the instrument reports.",
+    "id": "idn",
+    "kind": "indicator",
+    "label": "Instrument",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "idn"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Last hardware error text; empty when all is well.",
+    "id": "hw_error",
+    "kind": "indicator",
+    "label": "Hardware error",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "hw_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   }
+  ],
+  "revision": 386112347,
+  "schema": 1
+ },
+ "pem100": {
+  "label": "Photoelastic modulator",
+  "module": "pem100",
+  "parameters": [
+   {
+    "decimals": 1,
+    "group": "Modulator",
+    "help": "Optical wavelength the controller computes the retardation for, in nm (0.1 nm steps). Set it to the wavelength of the light going through the PEM; in a wavelength scan zip it with the laser. The reading is the controller's setting read back over RS-232 (refreshed about once a second), not a measurement of the light.",
+    "id": "wavelength",
+    "kind": "control",
+    "label": "Wavelength",
+    "max": 19999.9,
+    "min": 0.0,
+    "order": 10,
+    "plottable": true,
+    "read_path": [
+     "wavelength_nm"
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "busy",
+     "invert": true,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_target_nm",
+     "tol": 0.051
+    },
+    "step": 0.1,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Modulator",
+    "help": "Peak retardation amplitude of the modulation, in waves (0.25 = quarter wave, 0.5 = half wave; 0.001 steps). For MOKE the lab uses 0.383 waves (2.405 rad), where the Bessel function J0 is zero, so the DC signal carries no modulation-dependent offset. Read back from the controller.",
+    "id": "retardation",
+    "kind": "control",
+    "label": "Retardation",
+    "max": 1.0,
+    "min": 0.0,
+    "order": 20,
+    "plottable": true,
+    "read_path": [
+     "retardation_waves"
+    ],
+    "set": {
+     "arg": "retardation_waves",
+     "verb": "set_retardation"
+    },
+    "settle": {
+     "flag_key": "busy",
+     "invert": true,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "retardation_target_waves",
+     "tol": 0.00051
+    },
+    "step": 0.001,
+    "type": "float",
+    "unit": "waves",
+    "writable": true
+   },
+   {
+    "group": "Modulator",
+    "help": "True = modulation stopped (the controller's INHIBIT), False = the PEM modulates. Read back from the controller where it can report it; otherwise the state last set from here (see 'Inhibit read back').",
+    "id": "inhibit",
+    "kind": "control",
+    "label": "Inhibit",
+    "order": 30,
+    "plottable": false,
+    "read_path": [
+     "inhibited"
+    ],
+    "set": {
+     "arg": "inhibited",
+     "verb": "set_inhibit"
+    },
+    "settle": {
+     "key": "inhibited",
+     "policy": "echoes"
+    },
+    "type": "bool",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Follow",
+    "help": "True = this PEM sets its own wavelength to the laser's: it listens to superk.wavelength_nm.0 (formula x) and follows every change larger than 0.05 nm; it is there and settled about 1-1.5 s after the laser. A wavelength set here by hand stays until the laser changes again. For the panel and manual use: a SCAN does not wait for following -- in a scan put the PEM wavelength in a zip axis with the laser, so the scan waits for the PEM's own settle at every point",
+    "id": "follow",
+    "kind": "control",
+    "label": "Follow the laser",
+    "order": 40,
+    "plottable": false,
+    "read_path": [
+     "follow_enabled"
+    ],
+    "set": {
+     "arg": "on",
+     "verb": "set_follow"
+    },
+    "settle": {
+     "key": "follow_enabled",
+     "policy": "echoes"
+    },
+    "type": "bool",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Follow",
+    "help": "The wavelength the PEM follows, in nm: the followed laser line's value as its status reports it (the RF driver's read-back), through the follow formula. Not a measurement of the light. NaN when not following or not heard yet.",
+    "id": "follow_laser_nm",
+    "kind": "indicator",
+    "label": "Laser wavelength heard",
+    "order": 41,
+    "plottable": false,
+    "read_path": [
+     "follow_laser_nm"
+    ],
+    "type": "float",
+    "unit": "nm",
+    "writable": false
+   },
+   {
+    "group": "Follow",
+    "help": "Empty while following works. Otherwise why not: the laser service cannot be found (start this service from Mission Control, or give follow.endpoint), the status has no such value, or the formula failed.",
+    "id": "follow_error",
+    "kind": "indicator",
+    "label": "Follow problem",
+    "order": 43,
+    "plottable": false,
+    "read_path": [
+     "follow_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Follow",
+    "help": "True when following is on, the laser was heard lately, and the PEM is set to the laser's wavelength, confirmed and settled. False while the PEM is still getting there, or when the laser is silent or at a wavelength outside this PEM's limits.",
+    "id": "follow_ok",
+    "kind": "indicator",
+    "label": "Following: PEM there",
+    "order": 42,
+    "plottable": false,
+    "read_path": [
+     "follow_ok"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 3,
+    "group": "Modulator",
+    "help": "The same retardation amplitude in radians (2 pi x waves): the argument of the Bessel functions J0, J1, J2 that weight the DC, 1f and 2f signals. 2.405 rad is the first zero of J0. Derived from the read-back value.",
+    "id": "retardation_rad",
+    "kind": "indicator",
+    "label": "Retardation (rad)",
+    "order": 25,
+    "plottable": false,
+    "read_path": [
+     "retardation_rad"
+    ],
+    "type": "float",
+    "unit": "rad",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True while a new setting is queued, being written to the controller, read back, or settling (about 0.5 s after the read-back). A scan waits for it to be False.",
+    "id": "busy",
+    "kind": "indicator",
+    "label": "Settling",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "busy"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True while the service has the controller's serial port open.",
+    "id": "connected",
+    "kind": "indicator",
+    "label": "Connected",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "connected"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True when the controller reports its inhibit state; False when 'Inhibit' shows the state last set from this service.",
+    "id": "inhibit_readable",
+    "kind": "indicator",
+    "label": "Inhibit read back",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "inhibit_readable"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Empty when the last serial read worked. Otherwise what failed (timeout, garbled reply): the values shown are the last good ones, not fresh. A scan pauses while this is set.",
+    "id": "hw_error",
+    "kind": "indicator",
+    "label": "Hardware error",
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "hw_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Empty when every setting was confirmed. Otherwise a set the controller did not confirm after several tries: the PEM is not where it was asked to be. Cleared by the next confirmed set.",
+    "id": "fault",
+    "kind": "indicator",
+    "label": "Fault",
+    "order": 5,
+    "plottable": false,
+    "read_path": [
+     "fault"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Which controller this is and on which serial port.",
+    "id": "idn",
+    "kind": "indicator",
+    "label": "Instrument",
+    "order": 6,
+    "plottable": false,
+    "read_path": [
+     "idn"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   }
+  ],
+  "revision": 2682801477,
+  "schema": 1
+ },
+ "signaloc": {
+  "label": "Lock-in amplifier (Signaloc 2100)",
+  "module": "signaloc",
+  "parameters": [
+   {
+    "group": "Settings",
+    "help": "Gain of the AC input stage, 0..15 dB. Too much overloads (the overload lamp); X, Y, R are reported as the instrument outputs them, i.e. they scale with this gain. The Signaloc cannot report this setting: it reads empty (unknown) until it is set from here after the service started.",
+    "id": "gain",
+    "kind": "control",
+    "label": "AC gain",
+    "options": [
+     "0 dB",
+     "3 dB",
+     "6 dB",
+     "9 dB",
+     "12 dB",
+     "15 dB"
+    ],
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "gain"
+    ],
+    "set": {
+     "arg": "gain",
+     "verb": "set_gain"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Settings",
+    "help": "Output filter time constant. A scan point waits several of these (see Settle time). The Signaloc cannot report this setting: it reads empty (unknown) until it is set from here after the service started.",
+    "id": "time_constant",
+    "kind": "control",
+    "label": "Time constant",
+    "options": [
+     "2 ms",
+     "10 ms",
+     "18 ms",
+     "32 ms",
+     "64 ms",
+     "132 ms",
+     "260 ms",
+     "516 ms"
+    ],
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "time_constant"
+    ],
+    "set": {
+     "arg": "time_constant",
+     "verb": "set_time_constant"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Settings",
+    "help": "Which harmonic of the PEM reference is detected: 1f (~50 kHz) or 2f (~100 kHz). The Signaloc cannot report this setting: it reads empty (unknown) until it is set from here after the service started.",
+    "id": "reference",
+    "kind": "control",
+    "label": "Reference",
+    "options": [
+     "1f",
+     "2f"
+    ],
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "reference"
+    ],
+    "set": {
+     "arg": "reference",
+     "verb": "set_reference"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 2,
+    "group": "Settings",
+    "help": "Phase of the reference, degrees, read back from the instrument (4096 steps per turn, 0.088 deg). X and Y rotate with it; Autophase sets it so the signal lies on +X.",
+    "id": "phase",
+    "kind": "control",
+    "label": "Reference phase",
+    "max": 180.0,
+    "min": -180.0,
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "phase_deg"
+    ],
+    "set": {
+     "arg": "phase_deg",
+     "verb": "set_phase"
+    },
+    "settle": {
+     "key": "phase_set_deg",
+     "policy": "echoes",
+     "tol": 0.01
+    },
+    "step": 0.087890625,
+    "type": "float",
+    "unit": "deg",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Settings",
+    "help": "The time constant the settle wait is computed from, s: the one set, or acquisition.assumed_time_constant while it is unknown.",
+    "id": "tc_s",
+    "kind": "indicator",
+    "label": "Time constant used (s)",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "tc_s"
+    ],
+    "type": "float",
+    "unit": "s",
+    "writable": false
+   },
+   {
+    "group": "Settings",
+    "help": "True once the time constant has been set from here; False = the settle wait uses the configured assumption.",
+    "id": "tc_known",
+    "kind": "indicator",
+    "label": "Time constant known",
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "tc_known"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Settings",
+    "help": "Time to reach 99 % of a step with this time constant and an assumed filter of order 2: what `acquire` waits before it reads.",
+    "id": "settle",
+    "kind": "indicator",
+    "label": "Settle time",
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "settle_s"
+    ],
+    "scale": 0.001,
+    "type": "float",
+    "unit": "ms",
+    "writable": false
+   },
+   {
+    "group": "Settings",
+    "help": "1 or 2: the reference setting as a number; empty while unknown.",
+    "id": "harmonic",
+    "kind": "indicator",
+    "label": "Detected harmonic",
+    "max": 2,
+    "min": 1,
+    "order": 13,
+    "plottable": false,
+    "read_path": [
+     "harmonic"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Reference input",
+    "help": "LIVE frequency at the reference input (the PEM frequency), Hz. Empty when there is no reference signal.",
+    "id": "live_freq",
+    "kind": "indicator",
+    "label": "Reference frequency (live)",
+    "order": 1,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "freq_Hz"
+    ],
+    "type": "float",
+    "unit": "Hz",
+    "writable": false
+   },
+   {
+    "group": "Reference input",
+    "help": "True while the instrument counts a reference frequency; False = no reference at its input (the PEM is off or unplugged).",
+    "id": "ref_ok",
+    "kind": "indicator",
+    "label": "Reference present",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "ref_ok"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Reference input",
+    "help": "Reference frequency x the detected harmonic, Hz: what is demodulated. Empty while the reference setting is unknown.",
+    "id": "detect_freq",
+    "kind": "indicator",
+    "label": "Detection frequency",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "detect_freq_Hz"
+    ],
+    "type": "float",
+    "unit": "Hz",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "X: in-phase output, V (RMS for X, Y, R). A FRESH reading: settled and latched by `acquire`, safe to record in a scan (streamed continuously in a fly scan).",
+    "id": "x",
+    "kind": "indicator",
+    "label": "X",
+    "order": 100,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "x"
+    ],
+    "stream": {
+     "channel": "x",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "LIVE X: in-phase output, V, as the lock-in shows it now -- not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_x",
+    "kind": "indicator",
+    "label": "X (live, unsettled)",
+    "order": 200,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "x"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "Y: quadrature output, V (RMS for X, Y, R). A FRESH reading: settled and latched by `acquire`, safe to record in a scan (streamed continuously in a fly scan).",
+    "id": "y",
+    "kind": "indicator",
+    "label": "Y",
+    "order": 101,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "y"
+    ],
+    "stream": {
+     "channel": "y",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "LIVE Y: quadrature output, V, as the lock-in shows it now -- not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_y",
+    "kind": "indicator",
+    "label": "Y (live, unsettled)",
+    "order": 201,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "y"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "R: magnitude sqrt(X^2 + Y^2), V (RMS for X, Y, R). A FRESH reading: settled and latched by `acquire`, safe to record in a scan (streamed continuously in a fly scan).",
+    "id": "r",
+    "kind": "indicator",
+    "label": "R",
+    "order": 102,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "r"
+    ],
+    "stream": {
+     "channel": "r",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "LIVE R: magnitude sqrt(X^2 + Y^2), V, as the lock-in shows it now -- not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_r",
+    "kind": "indicator",
+    "label": "R (live, unsettled)",
+    "order": 202,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "r"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 2,
+    "group": "Measurement",
+    "help": "Theta: phase atan2(Y, X), -180..180 deg, deg (RMS for X, Y, R). A FRESH reading: settled and latched by `acquire`, safe to record in a scan (streamed continuously in a fly scan).",
+    "id": "theta",
+    "kind": "indicator",
+    "label": "Theta",
+    "order": 103,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "theta_deg"
+    ],
+    "stream": {
+     "channel": "theta",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "deg",
+    "writable": false
+   },
+   {
+    "decimals": 2,
+    "group": "Live",
+    "help": "LIVE Theta: phase atan2(Y, X), -180..180 deg, deg, as the lock-in shows it now -- not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_theta",
+    "kind": "indicator",
+    "label": "Theta (live, unsettled)",
+    "order": 203,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "theta_deg"
+    ],
+    "type": "float",
+    "unit": "deg",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 5,
+    "group": "Measurement",
+    "help": "DC: DC level of the detector signal (the average intensity a PEM signal rides on), V (RMS for X, Y, R). A FRESH reading: settled and latched by `acquire`, safe to record in a scan (streamed continuously in a fly scan).",
+    "id": "dc",
+    "kind": "indicator",
+    "label": "DC",
+    "order": 104,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "dc"
+    ],
+    "stream": {
+     "channel": "dc",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 5,
+    "group": "Live",
+    "help": "LIVE DC: DC level of the detector signal (the average intensity a PEM signal rides on), V, as the lock-in shows it now -- not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_dc",
+    "kind": "indicator",
+    "label": "DC (live, unsettled)",
+    "order": 204,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "dc"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 1,
+    "group": "Measurement",
+    "help": "Reference (PEM) frequency averaged over the sample, Hz. A fresh reading; empty if there was no reference during the sample.",
+    "id": "frequency",
+    "kind": "indicator",
+    "label": "Reference frequency (sample)",
+    "order": 110,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "freq_Hz"
+    ],
+    "type": "float",
+    "unit": "Hz",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 60.0,
+     "trigger_verb": "acquire"
+    },
+    "group": "Measurement",
+    "help": "True if the instrument flagged an overload at any time while the sample settled or averaged: that point is not to be trusted.",
+    "id": "overload",
+    "kind": "indicator",
+    "label": "Overload during sample",
+    "order": 111,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "overload"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Live",
+    "help": "LIVE overload flag of the last reading (the '!' reply): the signal is too large for the gain.",
+    "id": "live_overload",
+    "kind": "indicator",
+    "label": "Overload (live)",
+    "order": 210,
+    "plottable": false,
+    "read_path": [
+     "overload"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Wait the settle time, average, and latch one sample.",
+    "id": "acquire",
+    "kind": "action",
+    "label": "Acquire sample",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "True while an acquisition (settle + averaging) is running.",
+    "id": "acquiring",
+    "kind": "indicator",
+    "label": "Acquiring",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "acquiring"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Running number of the latest acquisition; a scan waits for the number it triggered.",
+    "id": "acq_id",
+    "kind": "indicator",
+    "label": "Acquisition #",
+    "min": 0,
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "acq_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Actions",
+    "help": "Measure theta, shift the reference phase so the signal lies on +X (Y -> 0, X > 0), wait for the filter and check. Finished once checked; the result is in Last action result.",
+    "id": "autophase",
+    "kind": "action",
+    "label": "Autophase",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "flag_key": "auto_busy",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "auto_id"
+     },
+     "target_key": "auto_id",
+     "timeout_s": 30.0
+    },
+    "writable": false
+   },
+   {
+    "group": "Actions",
+    "help": "The Signaloc's own calibration (command m, ~0.5 s). Never sent at start; the phase is read back afterwards.",
+    "id": "calibrate",
+    "kind": "action",
+    "label": "Calibrate",
+    "order": 2,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "flag_key": "auto_busy",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "auto_id"
+     },
+     "target_key": "auto_id",
+     "timeout_s": 30.0
+    },
+    "writable": false
+   },
+   {
+    "group": "Actions",
+    "help": "True while autophase or calibrate is running.",
+    "id": "auto_busy",
+    "kind": "indicator",
+    "label": "Action running",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "auto_busy"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Actions",
+    "help": "Running number of the latest action; a scan waits for the number it triggered.",
+    "id": "auto_id",
+    "kind": "indicator",
+    "label": "Action run #",
+    "min": 0,
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "auto_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Actions",
+    "help": "Text result of the last autophase / calibrate (or why it failed).",
+    "id": "auto_note",
+    "kind": "indicator",
+    "label": "Last action result",
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "auto_note"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True if the lock-in is open and answering.",
+    "id": "connected",
+    "kind": "indicator",
+    "label": "Connected",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "connected"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Which instrument and port this service drives.",
+    "id": "idn",
+    "kind": "indicator",
+    "label": "Instrument",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "idn"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Last hardware error (no reply, malformed reply); empty when the last reading succeeded.",
+    "id": "hw_error",
+    "kind": "indicator",
+    "label": "Hardware error",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "hw_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   }
+  ],
+  "revision": 2218441311,
+  "schema": 1
+ },
+ "superk": {
+  "label": "Supercontinuum laser",
+  "module": "superk",
+  "parameters": [
+   {
+    "danger": true,
+    "group": "Laser",
+    "help": "CLASS 4 LASER. Refused while the interlock is not OK. Finished when the laser reports emission.",
+    "id": "emission_on",
+    "kind": "action",
+    "label": "Emission ON",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "key": "emission_on",
+      "policy": "flag_only"
+     },
+     "timeout_s": 60
+    },
+    "writable": false
+   },
+   {
+    "group": "Laser",
+    "help": "Switch the laser emission off. Finished when the laser reports emission off.",
+    "id": "emission_off",
+    "kind": "action",
+    "label": "Emission OFF",
+    "order": 2,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "invert": true,
+      "key": "emission_on",
+      "policy": "flag_only"
+     },
+     "timeout_s": 30
+    },
+    "writable": false
+   },
+   {
+    "group": "Laser",
+    "help": "Acknowledge a closed interlock. Does not switch emission on.",
+    "id": "reset_interlock",
+    "kind": "action",
+    "label": "Reset interlock",
+    "order": 3,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "policy": "immediate"
+     }
+    },
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Laser",
+    "help": "EXTREME power level. The ceiling is limits.power_max_pct in the .ini, deliberately below 100 %.",
+    "id": "power",
+    "kind": "control",
+    "label": "Power level",
+    "max": 50.0,
+    "min": 0.0,
+    "order": 10,
+    "plottable": true,
+    "read_path": [
+     "power_pct"
+    ],
+    "set": {
+     "arg": "power_pct",
+     "verb": "set_power"
+    },
+    "settle": {
+     "key": "power_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "group": "Laser",
+    "help": "True while the laser is emitting light (as reported by the laser).",
+    "id": "emission",
+    "kind": "indicator",
+    "label": "Emission",
+    "order": 20,
+    "plottable": false,
+    "read_path": [
+     "emission_on"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Laser",
+    "help": "Emission state as the laser reports it: off, starting, on, interlock or error.",
+    "id": "emission_state",
+    "kind": "indicator",
+    "label": "Emission state",
+    "options": [
+     "off",
+     "starting",
+     "on",
+     "interlock",
+     "error"
+    ],
+    "order": 21,
+    "plottable": false,
+    "read_path": [
+     "emission_state"
+    ],
+    "type": "enum",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Laser",
+    "help": "True while a remote GUI owns the emission: if it falls silent for hardware.client_timeout_s the service switches emission off. Emission switched on by a scan routine is not guarded.",
+    "id": "emission_guarded",
+    "kind": "indicator",
+    "label": "Lost-client guard",
+    "order": 22,
+    "plottable": false,
+    "read_path": [
+     "emission_guarded"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Laser",
+    "help": "True when the interlock circuit is closed and emission is allowed.",
+    "id": "interlock_ok",
+    "kind": "indicator",
+    "label": "Interlock OK",
+    "order": 22,
+    "plottable": false,
+    "read_path": [
+     "interlock_ok"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Laser",
+    "help": "Interlock state as text, for the log and panels (see Interlock OK).",
+    "id": "interlock",
+    "kind": "indicator",
+    "label": "Interlock",
+    "order": 23,
+    "plottable": false,
+    "read_path": [
+     "interlock"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Laser",
+    "help": "Inlet temperature reported by the laser, in deg C. Live status value.",
+    "id": "inlet_temp",
+    "kind": "indicator",
+    "label": "Inlet temperature",
+    "order": 24,
+    "plottable": true,
+    "read_path": [
+     "inlet_temp_C"
+    ],
+    "type": "float",
+    "unit": "C",
+    "writable": false
+   },
+   {
+    "group": "Filter",
+    "help": "RF drive of the active crystal. Off = no line comes out.",
+    "id": "rf",
+    "kind": "control",
+    "label": "AOTF RF",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "rf_on"
+    ],
+    "set": {
+     "arg": "on",
+     "verb": "set_rf"
+    },
+    "settle": {
+     "key": "rf_on",
+     "policy": "echoes"
+    },
+    "type": "bool",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Filter",
+    "help": "Which AOTF crystal the single RF driver drives. Changes the wavelength limits of every line. A crystal in the other SELECT housing needs the RF cable moved by hand (refused otherwise). With auto crystal on, a line wavelength outside it selects another crystal by itself. A plain choice here does NOT pin the crystal (auto crystal keeps working) and ends a crystal_index pin; to hold a crystal through a scan use Crystal index.",
+    "id": "filter",
+    "kind": "control",
+    "label": "Crystal",
+    "options": [
+     "VIS-nIR",
+     "nIR2",
+     "IR"
+    ],
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "filter"
+    ],
+    "set": {
+     "arg": "filter",
+     "verb": "set_filter"
+    },
+    "settle": {
+     "flag_key": "crystal_settled",
+     "policy": "adopt_then_flag",
+     "setpoint_key": "filter"
+    },
+    "timeout_s": 60.0,
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Filter",
+    "help": "Active AOTF crystal as a number in the filter table (0 = VIS-nIR 500-900 nm, 1 = nIR2 800-1400 nm, 2 = IR 1100-2000 nm). SETTING it selects that crystal and PINS it: auto crystal is suspended, a line wavelength the crystal covers (overlap included) is set on it and one it does not cover is REFUSED, until Release crystal. Use it to measure each crystal's full range, e.g. a zip axis crystal_index 0,0,..,1,1 with wavelength 500..900, 800..1300.",
+    "id": "crystal_index",
+    "kind": "control",
+    "label": "Crystal index",
+    "max": 2,
+    "min": 0,
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "crystal_index"
+    ],
+    "set": {
+     "arg": "index",
+     "verb": "set_crystal_index"
+    },
+    "settle": {
+     "flag_key": "crystal_settled",
+     "policy": "adopt_then_flag",
+     "setpoint_key": "crystal_index"
+    },
+    "step": 1,
+    "timeout_s": 60.0,
+    "type": "int",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Filter",
+    "help": "True while the crystal is pinned by a Crystal index set: auto crystal is suspended and wavelengths outside the crystal are refused. A state of the service, not a reading of the laser.",
+    "id": "crystal_pinned",
+    "kind": "indicator",
+    "label": "Crystal pinned",
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "crystal_pinned"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Filter",
+    "help": "End a Crystal index pin: the crystal stays as it is and auto crystal works again. Writes nothing to the laser. Put it in an after_scan routine of a scan that set Crystal index.",
+    "id": "release_crystal",
+    "kind": "action",
+    "label": "Release crystal",
+    "order": 13,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "policy": "immediate"
+     }
+    },
+    "writable": false
+   },
+   {
+    "group": "Filter",
+    "help": "Which crystal auto crystal uses where two crystals overlap: 'keep' = the active crystal stays while it covers the wavelength (fewest switches); 'switch_at' = a fixed crossover at Switch wavelength (below it the lower crystal, at or above it the upper one), for a pair whose overlap does not contain it the middle of their overlap. Applies to the next set; suspended while the crystal is pinned.",
+    "id": "crystal_overlap",
+    "kind": "control",
+    "label": "Overlap rule",
+    "options": [
+     "keep",
+     "switch_at"
+    ],
+    "order": 14,
+    "plottable": false,
+    "read_path": [
+     "overlap"
+    ],
+    "set": {
+     "arg": "overlap",
+     "verb": "set_overlap"
+    },
+    "settle": {
+     "key": "overlap",
+     "policy": "echoes"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Filter",
+    "help": "Crossover wavelength in nm of the 'switch_at' overlap rule (default 828 nm, the old MO program's): a line set below it uses the lower crystal, at or above it the upper one. Only used with Overlap rule = switch_at.",
+    "id": "switch_wavelength",
+    "kind": "control",
+    "label": "Switch wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 15,
+    "plottable": false,
+    "read_path": [
+     "switch_nm"
+    ],
+    "set": {
+     "arg": "switch_nm",
+     "verb": "set_overlap"
+    },
+    "settle": {
+     "key": "switch_nm",
+     "policy": "echoes",
+     "tol": 1e-06
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "group": "Filter",
+    "help": "True when filters.auto_switch is on: a line wavelength outside the active crystal selects the crystal that covers it (set in Settings > Filters).",
+    "id": "auto_crystal",
+    "kind": "indicator",
+    "label": "Auto crystal",
+    "order": 8,
+    "plottable": false,
+    "read_path": [
+     "auto_crystal"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Filter",
+    "help": "False for filters.switch_settle_s after a crystal switch, while the light is not yet usable; True otherwise. A clock in the service, not a reading of the laser.",
+    "id": "crystal_settled",
+    "kind": "indicator",
+    "label": "Crystal settled",
+    "order": 9,
+    "plottable": false,
+    "read_path": [
+     "crystal_settled"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Filter",
+    "help": "Seconds left of the settle after the last crystal switch (0 = settled). Live status value.",
+    "id": "switch_remaining",
+    "kind": "indicator",
+    "label": "Settle remaining",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "switch_remaining_s"
+    ],
+    "type": "float",
+    "unit": "s",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Filter",
+    "help": "Shortest wavelength the active crystal can select.",
+    "id": "filter_min",
+    "kind": "indicator",
+    "label": "Crystal min",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "filter_min_nm"
+    ],
+    "type": "float",
+    "unit": "nm",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Filter",
+    "help": "Longest wavelength the active crystal can select.",
+    "id": "filter_max",
+    "kind": "indicator",
+    "label": "Crystal max",
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "filter_max_nm"
+    ],
+    "type": "float",
+    "unit": "nm",
+    "writable": false
+   },
+   {
+    "bits": 8,
+    "group": "Filter",
+    "help": "NKT's number of the crystal the RF driver reaches, READ from the driver (1, 2 = the SELECT with the lower bus address, 3, 4 = the other; 0 = none).",
+    "id": "crystal_no",
+    "kind": "indicator",
+    "label": "Connected crystal",
+    "order": 5,
+    "plottable": false,
+    "read_path": [
+     "crystal"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Filter",
+    "help": "End a wavelength sweep (ramp_wavelength) where it is. The verb returns once no further step will be written.",
+    "id": "ramp_stop",
+    "kind": "action",
+    "label": "Stop sweep",
+    "order": 7,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "policy": "immediate"
+     }
+    },
+    "writable": false
+   },
+   {
+    "group": "Filter",
+    "help": "True while a wavelength sweep (ramp_wavelength) walks a line.",
+    "id": "ramping",
+    "kind": "indicator",
+    "label": "Sweeping",
+    "order": 6,
+    "plottable": false,
+    "read_path": [
+     "ramping"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 1,
+    "group": "Filter",
+    "help": "Temperature of the active AOTF crystal, in deg C. Live status value.",
+    "id": "crystal_temp",
+    "kind": "indicator",
+    "label": "Crystal temperature",
+    "order": 5,
+    "plottable": true,
+    "read_path": [
+     "crystal_temp_C"
+    ],
+    "type": "float",
+    "unit": "C",
+    "writable": false
+   },
+   {
+    "decimals": 3,
+    "group": "Line 1 (scan)",
+    "help": "Wavelength of AOTF line 1 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_1",
+    "kind": "control",
+    "label": "Line 1 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 10,
+    "plottable": true,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_1",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 1
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     0
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 1
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 0,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 1 (scan)",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_1",
+    "kind": "control",
+    "label": "Line 1 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 11,
+    "plottable": true,
+    "read_path": [
+     "amplitude_pct",
+     0
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 1
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 0,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 2",
+    "help": "Wavelength of AOTF line 2 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_2",
+    "kind": "control",
+    "label": "Line 2 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 20,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_2",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 2
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     1
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 2
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 1,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 2",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_2",
+    "kind": "control",
+    "label": "Line 2 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 21,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     1
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 2
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 1,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 3",
+    "help": "Wavelength of AOTF line 3 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_3",
+    "kind": "control",
+    "label": "Line 3 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 30,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_3",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 3
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     2
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 3
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 2,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 3",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_3",
+    "kind": "control",
+    "label": "Line 3 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 31,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     2
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 3
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 2,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 4",
+    "help": "Wavelength of AOTF line 4 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_4",
+    "kind": "control",
+    "label": "Line 4 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 40,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_4",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 4
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     3
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 4
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 3,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 4",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_4",
+    "kind": "control",
+    "label": "Line 4 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 41,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     3
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 4
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 3,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 5",
+    "help": "Wavelength of AOTF line 5 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_5",
+    "kind": "control",
+    "label": "Line 5 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 50,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_5",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 5
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     4
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 5
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 4,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 5",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_5",
+    "kind": "control",
+    "label": "Line 5 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 51,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     4
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 5
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 4,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 6",
+    "help": "Wavelength of AOTF line 6 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_6",
+    "kind": "control",
+    "label": "Line 6 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 60,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_6",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 6
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     5
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 6
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 5,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 6",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_6",
+    "kind": "control",
+    "label": "Line 6 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 61,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     5
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 6
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 5,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 7",
+    "help": "Wavelength of AOTF line 7 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_7",
+    "kind": "control",
+    "label": "Line 7 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 70,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_7",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 7
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     6
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 7
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 6,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 7",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_7",
+    "kind": "control",
+    "label": "Line 7 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 71,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     6
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 7
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 6,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Line 8",
+    "help": "Wavelength of AOTF line 8 in nm, as the RF driver reads it back. Any wavelength of the crystal table (500..2000 nm): outside the active crystal (VIS-nIR, 500..900 nm) a set selects the crystal that covers it, and the light counts as settled 10 s later. Where two crystals overlap, the active one is kept. A gap between crystals is clamped.",
+    "id": "wavelength_8",
+    "kind": "control",
+    "label": "Line 8 wavelength",
+    "max": 2000.0,
+    "min": 500.0,
+    "order": 80,
+    "plottable": false,
+    "ramp": {
+     "done": {
+      "id_key": "ramp_id",
+      "key": "ramping"
+     },
+     "kind": "software",
+     "rate": {
+      "default": 5.0,
+      "max": 100.0,
+      "min": 0.01,
+      "unit": "nm/s"
+     },
+     "readback": {
+      "measured": false,
+      "stream": {
+       "channel": "wavelength_8",
+       "group": "ramp"
+      }
+     },
+     "start": {
+      "args": {
+       "rate": "rate_nm_per_s",
+       "to": "wavelength_nm"
+      },
+      "extra": {
+       "line": 8
+      },
+      "verb": "ramp_wavelength"
+     },
+     "stop": {
+      "verb": "ramp_stop"
+     }
+    },
+    "read_path": [
+     "wavelength_nm",
+     7
+    ],
+    "set": {
+     "arg": "wavelength_nm",
+     "extra": {
+      "line": 8
+     },
+     "verb": "set_wavelength"
+    },
+    "settle": {
+     "flag_key": "wavelength_settled",
+     "index": 7,
+     "policy": "adopt_then_flag",
+     "setpoint_key": "wavelength_nm",
+     "tol": 0.002
+    },
+    "step": 1.0,
+    "timeout_s": 60.0,
+    "type": "float",
+    "unit": "nm",
+    "writable": true
+   },
+   {
+    "decimals": 1,
+    "group": "Line 8",
+    "help": "RF amplitude of this AOTF channel; 0 % = line off. The diffraction efficiency saturates, so more is not always more light.",
+    "id": "amplitude_8",
+    "kind": "control",
+    "label": "Line 8 amplitude",
+    "max": 100.0,
+    "min": 0.0,
+    "order": 81,
+    "plottable": false,
+    "read_path": [
+     "amplitude_pct",
+     7
+    ],
+    "set": {
+     "arg": "amplitude_pct",
+     "extra": {
+      "line": 8
+     },
+     "verb": "set_amplitude"
+    },
+    "settle": {
+     "index": 7,
+     "key": "amplitude_pct",
+     "policy": "echoes",
+     "tol": 0.051
+    },
+    "step": 1.0,
+    "type": "float",
+    "unit": "%",
+    "writable": true
+   },
+   {
+    "group": "Status",
+    "help": "True while the service has a working link to the laser.",
+    "id": "connected",
+    "kind": "indicator",
+    "label": "Connected",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "connected"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Identification string the instrument reports.",
+    "id": "idn",
+    "kind": "indicator",
+    "label": "Instrument",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "idn"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Last hardware error text; empty when all is well.",
+    "id": "hw_error",
+    "kind": "indicator",
+    "label": "Hardware error",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "hw_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   }
+  ],
+  "revision": 2514024035,
+  "schema": 1
+ }
+}

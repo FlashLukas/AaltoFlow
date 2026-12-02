@@ -1,0 +1,108 @@
+# =============================================================================
+# MCD SPECTRUM -- magnetic circular dichroism spectrum (MO spectrometer)
+# =============================================================================
+# The AaltoFlow version of the old program's "MCD" measurement
+# (procedure/MCDWindow.py). It is mo_spectrum.yaml with three differences,
+# taken from the old code:
+#   * only PEM R (pem100, the Kerr arm's PEM) follows the wavelength -- the old
+#     MCD never set PEM T;
+#   * the field goes to the full +-4.9 (old: volts on the AO, the clamp; here
+#     A at 1 A/V = the kepco module's whole envelope), saturation above 3.9,
+#     with 21 points (not 3) through the middle: 121 points per loop;
+#   * 10 nm wavelength steps (old default).
+# The old MCD read all four lock-ins and the dark DC of both arms, so this one
+# records both Signalocs too (which arm carries the MCD signal: open question).
+#
+# Step by step:
+#   1. Conditions: RF on, PEM R at 0.383 waves, lock-ins on 1f with a known
+#      time constant, magnet ramp rate, magnet output on.
+#   2. before_scan: laser emission on, crystal pin released.
+#   3. For every wavelength (outer zip axis: laser line 1 + PEM R together;
+#      the scan waits for both to settle):
+#      a. dark current: RF off, 1 s, fresh DC of both lock-ins (*.dc_dark),
+#         RF on, 1 s;
+#      b. field loop +4.9 -> -4.9 -> +4.9 A, 121 points; fresh settled
+#         readings of both lock-ins at every point.
+#   4. after_scan: magnet to 0 A, output off. Laser emission left on.
+# Details, timing and open questions: docs/MO_SPECTROMETER_PROCEDURE.md.
+# =============================================================================
+name: mo_mcd_spectrum
+comment: >-
+  MCD spectrum (the old program's MCD measurement): laser line 1 + PEM R in 10 nm steps, dark DC
+  of both lock-ins with RF off, then a closed field loop +-4.9 A (121 points)
+  read on both Signalocs (1f). Raw data only; see
+  docs/MO_SPECTROMETER_PROCEDURE.md.
+
+fixed:
+  superk.rf: 1
+  pem100.retardation: 0.383
+  signaloc_kerr.reference: 1f
+  signaloc_far.reference: 1f
+  signaloc_kerr.time_constant: 64 ms    # ADJUST
+  signaloc_far.time_constant: 64 ms
+  kepco.ramp_rate_current: 2.0          # A/s, ADJUST
+  kepco.output: 1
+
+axes:
+  - type: zip
+    name: wavelength
+    members:                            # ADJUST: 500..800 nm, 10 nm steps
+      - {param: superk.wavelength_1, start: 500, stop: 800, num: 31}
+      - {param: pem100.wavelength,   start: 500, stop: 800, num: 31}
+  - type: linear
+    param: kepco.current
+    name: field
+    segments:                           # ADJUST Bmax / Bsat / points
+      - {start: 4.9,  stop: 3.9,  num: 11}   # +saturation
+      - {start: 3.9,  stop: 0.0,  num: 21}   # middle
+      - {start: 0.0,  stop: -3.9, num: 21}
+      - {start: -3.9, stop: -4.9, num: 11}   # -saturation
+      - {start: -4.9, stop: -3.9, num: 11}   # ...and back up
+      - {start: -3.9, stop: 0.0,  num: 21}
+      - {start: 0.0,  stop: 3.9,  num: 21}
+      - {start: 3.9,  stop: 4.9,  num: 11}
+
+detectors:
+  - signaloc_kerr.x
+  - signaloc_kerr.y
+  - signaloc_kerr.r
+  - signaloc_kerr.theta
+  - signaloc_kerr.dc
+  - signaloc_kerr.overload
+  - signaloc_far.x
+  - signaloc_far.y
+  - signaloc_far.r
+  - signaloc_far.theta
+  - signaloc_far.dc
+  - signaloc_far.overload
+
+hooks:
+  - when: before_scan
+    action: call
+    on_error: stop
+    args:
+      steps:
+        - action: superk.emission_on
+        - action: superk.release_crystal
+  - when: each_sweep                        # = once per wavelength
+    axis: field
+    edge: start
+    every: 1
+    on_error: stop
+    action: call
+    args:
+      steps:
+        - set: {superk.rf: 0}
+        - delay: {seconds: 1.0}
+        - record: {detectors: [signaloc_kerr.dc, signaloc_far.dc], name: dark}
+        - set: {superk.rf: 1}
+        - delay: {seconds: 1.0}
+  - when: after_scan
+    action: call
+    on_error: continue
+    args:
+      steps:
+        - set: {kepco.current: 0.0}
+        - set: {kepco.output: 0}
+
+output: {dir: ., basename: mo_mcd_spectrum, format: netcdf}

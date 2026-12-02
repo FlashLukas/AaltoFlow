@@ -1,0 +1,144 @@
+# =============================================================================
+# MO SPECTRUM -- magneto-optical Kerr + Faraday spectrum (MO spectrometer)
+# =============================================================================
+# The AaltoFlow version of the old PyQt5 program's "MO4" measurement
+# (procedure/MOWindow4.py). Full description, timing and open questions:
+# docs/MO_SPECTROMETER_PROCEDURE.md.
+#
+# Instruments (instance names as on the MO PC -- CHECK them in Mission Control):
+#   superk         NKT SuperK + SELECT, AOTF line 1 = the wavelength
+#   pem100         PEM R  (Kerr / reflection arm)
+#   pem100_T       PEM T  (Faraday / transmission arm)
+#   signaloc_kerr  Hinds Signaloc on the Kerr arm, 1f (~50 kHz)
+#   signaloc_far   Hinds Signaloc on the Faraday arm, 1f (~50 kHz)
+#   kepco          the magnet supply, analog programming (no Hall probe: the
+#                  "field" is the programmed current, A = the old volts at 1 A/V)
+#
+# What happens, step by step:
+#   ONCE, BEFORE THE SCAN
+#   1. Conditions (`fixed`): RF on, both PEMs at 0.383 waves (J0 = 0, the
+#      retardation the MO formula assumes), both lock-ins on 1f with a known
+#      time constant (the Signaloc cannot report its settings, so the scan sets
+#      them -- otherwise its settle wait is unknown), the magnet ramp rate, and
+#      the magnet output on.
+#   2. before_scan routine: laser emission on (makes the scan the owner, so
+#      closing a GUI cannot cut the beam mid-scan) and release any crystal pin
+#      (so the wavelength list may cross from VIS/nIR to nIR/IR).
+#   FOR EVERY WAVELENGTH (outer axis "wavelength", a STEP TOGETHER / zip axis)
+#   3. The laser line 1 AND both PEMs are set to the same wavelength. The scan
+#      waits for each one's own settle: laser read back (after a crystal
+#      switch, 10 s more), each PEM read back + 0.5 s. (Why a zip and not the
+#      PEMs' "follow the laser": a scan does not wait for following.)
+#   4. Dark current (each_sweep of "field", at its start): RF off, wait 1 s,
+#      take a FRESH settled reading of both lock-ins' DC, RF on, wait 1 s.
+#      Stored as signaloc_kerr.dc_dark / signaloc_far.dc_dark, one value per
+#      wavelength. NOT subtracted: raw data only (the analysis does
+#      MO ~ (sat+ - sat-)/2 / (DC - dark)).
+#   5. Field loop (inner axis "field", segments): +Bmax -> +Bsat in 11 points,
+#      +Bsat -> 0 -> -Bsat coarse, -Bsat -> -Bmax in 11, and the same way back
+#      to +Bmax: 49 points, dense where the sample is saturated (the branches
+#      the analysis fits). The data file marks every point's run and direction
+#      (field_segment, field_direction), so the up and down branches are
+#      separate. At every point: the current ramps to the setpoint, then both
+#      lock-ins take a fresh reading that waits for their filter (several time
+#      constants, computed by the module) -- no fixed 0.2 s guess.
+#   6. The field is NOT taken back to 0 between wavelengths (the old program
+#      did): the loop ends at +Bmax, where the next one starts, so the sample
+#      stays saturated and nothing jumps. See the open questions.
+#   ONCE, AFTER THE SCAN (also after an Abort or an error)
+#   7. Magnet current to 0, then output off (0 V on the programming input).
+#      The laser emission is LEFT ON (the old program never switched it; a
+#      queued next scan needs it); RF stays on.
+#
+# Wavelengths 811-829 nm lie between the two crystals: the laser refuses them
+# and the scan leaves that wavelength NOT MEASURED (skipped_points) and goes
+# on. So the default list stops at 800 nm (the old default 500..820 step 20
+# would have hit 820).
+#
+# Values to adjust (marked ADJUST): wavelength list, Bmax / Bsat and the
+# point counts, time constant, ramp rate.
+# =============================================================================
+name: mo_spectrum
+comment: >-
+  MO spectrum (old MO4): for every wavelength, laser line 1 + PEM R + PEM T set
+  together, dark DC of both lock-ins recorded with RF off, then a closed field
+  loop +Bmax -> -Bmax -> +Bmax read on the Kerr and Faraday Signalocs (1f).
+  Raw data only; see docs/MO_SPECTROMETER_PROCEDURE.md.
+
+fixed:
+  superk.rf: 1                          # AOTF RF on (light out)
+  pem100.retardation: 0.383             # waves; J0(2 pi 0.383) = 0
+  pem100_T.retardation: 0.383
+  signaloc_kerr.reference: 1f           # 50 kHz = the old "Kerr 50k" channel
+  signaloc_far.reference: 1f            # 50 kHz = the old "Faraday 50k" channel
+  signaloc_kerr.time_constant: 64 ms    # ADJUST; settle = 6.6 tau = 0.42 s/point
+  signaloc_far.time_constant: 64 ms
+  kepco.ramp_rate_current: 2.0          # A/s, ADJUST to what the coil takes
+  kepco.output: 1                       # drive the programming input
+
+axes:
+  # OUTER: the wavelength, laser and both PEMs in lockstep (one dimension)
+  - type: zip
+    name: wavelength
+    members:                            # ADJUST: 500..800 nm, 20 nm steps
+      - {param: superk.wavelength_1, start: 500, stop: 800, num: 16}
+      - {param: pem100.wavelength,   start: 500, stop: 800, num: 16}
+      - {param: pem100_T.wavelength, start: 500, stop: 800, num: 16}
+  # INNER: one closed hysteresis loop, Bmax = 2 A, Bsat = 1 A (old 2 V / 1 V)
+  - type: linear
+    param: kepco.current
+    name: field
+    segments:                           # ADJUST Bmax / Bsat / points
+      - {start: 2.0,  stop: 1.0,  num: 11}   # +saturation, dense
+      - {start: 1.0,  stop: 0.0,  num: 3}    # middle, coarse
+      - {start: 0.0,  stop: -1.0, num: 3}
+      - {start: -1.0, stop: -2.0, num: 11}   # -saturation, dense
+      - {start: -2.0, stop: -1.0, num: 11}   # ...and back up
+      - {start: -1.0, stop: 0.0,  num: 3}
+      - {start: 0.0,  stop: 1.0,  num: 3}
+      - {start: 1.0,  stop: 2.0,  num: 11}
+
+detectors:
+  - signaloc_kerr.x
+  - signaloc_kerr.y
+  - signaloc_kerr.r
+  - signaloc_kerr.theta
+  - signaloc_kerr.dc
+  - signaloc_kerr.overload
+  - signaloc_far.x
+  - signaloc_far.y
+  - signaloc_far.r
+  - signaloc_far.theta
+  - signaloc_far.dc
+  - signaloc_far.overload
+
+hooks:
+  - when: before_scan
+    action: call
+    on_error: stop
+    args:
+      steps:
+        - action: superk.emission_on        # waits until the laser emits
+        - action: superk.release_crystal    # auto crystal across 810/830 nm
+  - when: each_sweep                        # = once per wavelength
+    axis: field
+    edge: start
+    every: 1
+    on_error: stop
+    action: call
+    args:
+      steps:
+        - set: {superk.rf: 0}               # light off
+        - delay: {seconds: 1.0}
+        - record: {detectors: [signaloc_kerr.dc, signaloc_far.dc], name: dark}
+        - set: {superk.rf: 1}               # light on again
+        - delay: {seconds: 1.0}
+  - when: after_scan
+    action: call
+    on_error: continue
+    args:
+      steps:
+        - set: {kepco.current: 0.0}         # ramp the magnet down
+        - set: {kepco.output: 0}            # 0 V on the programming input
+
+output: {dir: ., basename: mo_spectrum, format: netcdf}
