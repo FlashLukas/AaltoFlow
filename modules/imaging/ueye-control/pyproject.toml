@@ -1,6 +1,6 @@
 [project]
 name = "ueye-control"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 description = "IDS uEye USB camera (UI-124x and similar, uEye API) or a simulator: image acquisition with exposure, gain and frame rate"
 requires-python = ">=3.11"

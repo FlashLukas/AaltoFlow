@@ -1,6 +1,6 @@
 [project]
 name = "ls331-control"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 description = "Lake Shore 331 cryogenic temperature controller (2 inputs, 2 loops) over GPIB or RS-232, or a simulated cryostat"
 requires-python = ">=3.11"
