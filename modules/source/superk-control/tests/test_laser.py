@@ -649,6 +649,70 @@ def test_real_backend_refuses_switch_under_rf_and_names_the_cable():
         b.select_crystal(4)                                   # cable is at SELECT #1
 
 
+def test_real_backend_checks_rf_only_after_the_wait():
+    # Found on the MO laser (2026-12-02, second retest): right after the RF
+    # off write the RF register can still read 1. The check used to come
+    # BEFORE the 1 s wait and refused a switch the brain had prepared
+    # correctly; now the wait comes first, then the check.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    bus.regs[(b.rf_addr, nktp.REG_RF_POWER)] = 1            # still running down
+
+    def sleep(s):                                            # ... and off once waited
+        bus.sleeps.append(s)
+        bus.regs[(b.rf_addr, nktp.REG_RF_POWER)] = 0
+    b._sleep = sleep
+    b.select_crystal(2)
+    assert b.read_crystal() == 2
+    assert bus.sleeps[0] == b.rf_off_settle_s
+
+
+def test_real_backend_waits_for_the_range_to_follow_the_switch():
+    # Found on the MO laser (2026-12-02): on a switch BACK from nIR/IR to
+    # VIS/nIR, 75h already said crystal 1 while 34h/35h still read 830..1400
+    # nm, and the brain clamped a 600 nm line to 830 nm on VIS/nIR.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    bus.regs[(17, nktp.REG_RF_SWITCH)] = 1                  # start on crystal 2
+    assert b.read_crystal() == 2
+    ranges = {1: (500000, 810000), 2: (830000, 1400000)}   # pm, as the driver reports
+    shown = {"xtal": 2, "lag": 6}                           # 34h/35h lag 75h by 6 reads
+    plain_r32 = b._r32
+
+    def r32(dev, reg):
+        if dev == b.rf_addr and reg in (nktp.REG_MIN_WL, nktp.REG_MAX_WL):
+            if shown["xtal"] != b.read_crystal():
+                if shown["lag"] > 0:
+                    shown["lag"] -= 1
+                else:
+                    shown["xtal"] = b.read_crystal()
+            lo, hi = ranges[shown["xtal"]]
+            return lo if reg == nktp.REG_MIN_WL else hi
+        return plain_r32(dev, reg)
+    b._r32 = r32
+    b.select_crystal(1)
+    assert b.read_crystal() == 1
+    assert b.read_crystal_range() == (500.0, 810.0)         # fresh, not 830..1400
+
+
+def test_real_backend_range_wait_gives_up_quietly():
+    # Two crystals with the same range (or a slow driver): the wait ends at
+    # range_readback_s without an error, and the switch still counts.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    b.range_readback_s = 0.0
+    bus.regs[(b.rf_addr, nktp.REG_MIN_WL)] = 500000
+    bus.regs[(b.rf_addr, nktp.REG_MAX_WL)] = 900000
+    b.select_crystal(2)
+    assert b.read_crystal() == 2
+
+
 def test_real_backend_start_is_read_only():
     """The REAL backend + brain start against a fake register map: no register
     is written at start when the watchdog already has the configured value."""
