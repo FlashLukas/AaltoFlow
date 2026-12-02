@@ -283,7 +283,7 @@ class SuperK:
         there selects the crystal that covers it). describe publishes this as
         the wavelength controls' min/max, so scan-core's validate lets a
         500 -> 1000 nm sweep through. A wavelength in a GAP between two
-        crystals is inside this span and is still clamped (and announced)."""
+        crystals is inside this span and is REFUSED (_refuse_if_in_gap)."""
         if not self.auto_crystal() or self._pinned:
             return self._range
         rngs = self._crystal_ranges()
@@ -375,6 +375,29 @@ class SuperK:
                 f"{self.active_filter()} ({lo:g}..{hi:g} nm) is PINNED by "
                 f"crystal_index; choose a wavelength inside it, or release the "
                 f"pin (release_crystal, or pick a crystal in the Crystal box)")
+
+    def _refuse_if_in_gap(self, i: int, nm: float, what: str = "set") -> None:
+        """Auto crystal: a wavelength INSIDE the table's span that NO crystal
+        covers is refused (Lukas, 2026-12-02). Found on the MO laser: VIS/nIR
+        ends at 810 nm and nIR/IR starts at 830 nm. The controls advertise
+        500..1400 nm, so a scan through 820 nm validates -- and clamping it to
+        810 would record 820 nm in the file where the laser gave 810. Refusing
+        stops the scan loudly instead. Nothing is written. (Outside the span,
+        the usual clamp-and-warn of a setpoint applies.)"""
+        if self._pinned or not self.auto_crystal():
+            return
+        rngs = self._crystal_ranges()
+        if any(a <= nm <= b for a, b in rngs):
+            return
+        lo, hi = self.table_span()
+        if lo <= nm <= hi:
+            names = self.filter_names()
+            below = max(((b, names[k]) for k, (a, b) in enumerate(rngs) if b < nm), default=None)
+            above = min(((a, names[k]) for k, (a, b) in enumerate(rngs) if a > nm), default=None)
+            gap = (f"between {below[1]} (up to {below[0]:g} nm) and {above[1]} "
+                   f"(from {above[0]:g} nm)") if below and above else "in no crystal"
+            raise ValueError(f"line {i + 1}: {what} {nm:g} nm refused -- it lies in a gap "
+                             f"{gap}; no crystal of the SELECT can give this wavelength")
 
     def crystal_pinned(self) -> bool:
         return self._pinned
@@ -712,6 +735,7 @@ class SuperK:
         if target != target or target in (float("inf"), float("-inf")):
             raise ValueError(f"wavelength must be a finite number, got {nm!r}")
         self._refuse_if_pinned(i, target)
+        self._refuse_if_in_gap(i, target)
         # AUTO CRYSTAL: the overlap rule names another crystal (rule "keep":
         # outside the active one but inside another; "switch_at": on the
         # other side of the crossover) -> select that one first. Decided before the lock, like set_filter: a
@@ -783,6 +807,7 @@ class SuperK:
         if target != target or target in (float("inf"), float("-inf")):
             raise ValueError(f"wavelength must be a finite number, got {nm!r}")
         self._refuse_if_pinned(i, target, what="a sweep to")
+        self._refuse_if_in_gap(i, target, what="a sweep to")
         lo, hi = self._range
         # A sweep stays on the ACTIVE crystal whatever the overlap rule says:
         # only a target the active crystal does not cover but another one does

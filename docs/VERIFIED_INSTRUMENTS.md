@@ -36,7 +36,7 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`vna`](../modules/detector/vna-control) `--driver s5085` | Copper Mountain S5085 (S2VNA 24.3.4) | **verified** (connect = look, the analyser's limits and state adopted, sweeps read, S11 and the switch to S21 equal point for point to S2VNA's own markers; S11 + S21 from ONE sweep, both equal to S2VNA's Tr1 / Tr2 markers; no transmission path on the rig yet) | 2026-11-10 |
 | [`kim001`](../modules/motion/kim001-control) | Thorlabs KIM001 + PIA13 (objective focus) | **partly verified** (opens by serial, adopts without writing, step moves both ways and seen to move; client status fix and the 74 prefix not yet re-run) | 2026-11-10 |
 | [`agilis`](../modules/motion/agilis-control) | Newport AG-UC2 + 2 x AG-LS25 | **partly verified** (start / adopt, step moves both axes with status polled during them, stop at rest -- after the rewrite to Newport's one-command-per-write rule; limit switch, step size, jog not yet) | 2026-11-10 |
-| [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart; not yet: a scan across the switch, an optical check of the wavelength) | 2026-12-02 |
+| [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-02 |
 | [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
 | scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
 | all others | -- | simulation only | -- |
@@ -746,7 +746,14 @@ nIR/IR, explicit (`filter`) and automatic (a wavelength outside the active
 crystal), reply in 1.6-1.9 s, then the 10 s settle; the pinned crystal
 (`crystal_index`) refusing a wavelength outside it; `shutdown` (emission and RF
 off, watchdog 0x36 = 10) and a keep-outputs restart that adopts emission and RF
-on. `check_modules --live` 30/0.
+on. `check_modules --live` 30/0. A scan-core scan of line 1 over 770..870 nm
+(6 points, the 811-829 nm gap left out, commit 5938ddb) switched crystal at
+830 nm and read that point only after the 10 s settle; `crystal_settled` was
+true at every recorded point. The beam was blocked for safety, so the scan
+proves the mechanics, not the optics.
+
+A wavelength in the 811-829 nm gap is REFUSED (stops a scan) since the
+following commit; before, it was clamped to 810 nm with a warning.
 
 **Tests:** [`tests/test_laser.py`](../modules/source/superk-control/tests/test_laser.py)
 (the register layer against a fake Interbus, incl. the NAK, the RF check after

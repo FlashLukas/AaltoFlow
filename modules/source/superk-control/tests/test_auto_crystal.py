@@ -257,3 +257,48 @@ def test_adopt_on_start_writes_nothing_and_is_settled():
         assert (st.limit_min_nm, st.limit_max_nm) == (500.0, 2000.0)
     finally:
         laser.shutdown()
+
+
+# ---- a GAP between two crystals (the MO laser, 2026-12-02) ----------------------
+
+@pytest.fixture
+def gap_rig():
+    # The MO setup's SELECT: VIS/nIR 500-810 nm, nIR/IR 830-1400 nm -- no overlap.
+    cfg = Config()
+    cfg.hardware.sim_warmup_s = 0.0
+    cfg.hardware.poll_hz = 20.0
+    cfg.filters.switch_settle_s = SETTLE_S
+    cfg.filters.names = "VIS-nIR,nIR-IR"
+    cfg.filters.min_nm = "500,830"
+    cfg.filters.max_nm = "810,1400"
+    cfg.filters.crystal = "1,2"
+    laser, backend = build_sim_system(cfg)
+    events = []
+    laser._on_event = lambda lvl, msg: events.append((lvl, msg))
+    laser.start()
+    yield laser, backend, events
+    laser.shutdown()
+
+
+def test_a_wavelength_in_the_gap_between_crystals_is_refused(gap_rig):
+    # Lukas: refuse, do not clamp -- 820 nm clamped to 810 would be filed as 820.
+    laser, backend, events = gap_rig
+    laser.set_wavelength(1, 700)
+    before = list(laser.status().wavelength_nm)
+    with pytest.raises(ValueError, match="gap between VIS-nIR .*810.* and nIR-IR .*830"):
+        laser.set_wavelength(1, 820)
+    assert list(laser.status().wavelength_nm) == before     # nothing written
+    assert laser.active_filter() == "VIS-nIR"
+    # the edges themselves are fine, and the switch across the gap still works
+    laser.set_wavelength(1, 810)
+    laser.set_wavelength(1, 830)
+    assert laser.active_filter() == "nIR-IR"
+    with pytest.raises(ValueError, match="gap"):
+        laser.ramp_wavelength(1, 815, 1.0)
+
+
+def test_outside_the_whole_table_is_still_clamped_not_refused(gap_rig):
+    laser, backend, events = gap_rig
+    laser.set_wavelength(1, 700)
+    laser.set_wavelength(1, 300)                              # below every crystal
+    assert any(lvl == "warn" and "clamped" in m for lvl, m in events)
