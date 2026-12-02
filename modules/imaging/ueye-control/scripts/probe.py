@@ -21,7 +21,8 @@ if os.path.isdir(_SRC):
 
 def probe() -> dict:
     try:
-        from pyueye import ueye                       # lazy: the vendor library
+        from ueye.backends.ueye import import_pyueye
+        ueye = import_pyueye()                        # lazy: the vendor library, quietly
     except ModuleNotFoundError:
         return {"devices": [], "note": "pyueye not installed: uv sync --extra gui "
                                        "--extra real, and install the IDS Software Suite"}

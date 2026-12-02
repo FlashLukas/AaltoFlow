@@ -61,13 +61,28 @@ def camera_address(serial) -> str:
     return f"CAMERA::{s}"
 
 
+def import_pyueye():
+    """`from pyueye import ueye`, without its import noise.
+
+    Found on the MO PC (2026-12-02, Python 3.14, pyueye 4.96.952): importing
+    pyueye prints dozens of SyntaxWarnings (invalid escape sequences in its
+    docstrings). They are harmless but land in the launcher log, so they are
+    silenced here -- for this import only."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        from pyueye import ueye
+    return ueye
+
+
 def list_cameras(ue=None) -> list[dict]:
     """Every uEye camera the driver sees, WITHOUT opening any (is_GetCameraList
     only reads the driver's list): [{"camera_id", "device_id", "serial",
     "model", "in_use"}]. `ue` = the pyueye.ueye module (imported here if None).
     Used by open() and by scripts/probe.py."""
     if ue is None:
-        from pyueye import ueye as ue                   # lazy, like open()
+        ue = import_pyueye()                            # lazy, like open()
     n = ue.INT()
     _check(ue.is_GetNumberOfCameras(n), "is_GetNumberOfCameras")               # VERIFY
     count = int(n.value)
@@ -80,6 +95,14 @@ def list_cameras(ue=None) -> list[dict]:
     lst = ue.UEYE_CAMERA_LIST(uci=(ue.UEYE_CAMERA_INFO * count))
     lst.dwCount = count
     _check(ue.is_GetCameraList(lst), "is_GetCameraList")                       # VERIFY
+    # pyueye's factory class deletes itself from ctypes' pointer-type cache in
+    # __del__, which Python 3.14 no longer allows ("Exception ignored ...
+    # AttributeError: __delitem__" at exit, seen on the MO PC). The class is
+    # made fresh for this call, so switching its __del__ off touches nothing else.
+    try:
+        type(lst).__del__ = lambda self: None
+    except Exception:
+        pass
     return [{"camera_id": int(c.dwCameraID), "device_id": int(c.dwDeviceID),
              "serial": _text(c.SerNo), "model": _text(c.Model),
              "in_use": bool(c.dwInUse)} for c in lst.uci[:min(int(lst.dwCount), count)]]
@@ -126,7 +149,7 @@ class UeyeCamera:
 
     # ---- lifecycle ---------------------------------------------------------
     def open(self) -> None:
-        from pyueye import ueye                    # lazy: only here, only for --real
+        ueye = import_pyueye()                     # lazy: only here, only for --real
         self._ue = ueye
         found = self._find()                       # reads the camera list: no session yet
         # 1. claim FIRST: a refused claim leaves the camera untouched (gotcha #37)
