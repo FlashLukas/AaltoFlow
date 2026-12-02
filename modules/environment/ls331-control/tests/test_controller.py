@@ -380,6 +380,33 @@ def test_invalid_reading_is_nan_never_a_stale_number():
         ctrl.shutdown()
 
 
+def test_an_unused_input_without_sensor_warns_once_then_stays_quiet():
+    # Found on the MO setup (2026-12-02): input B has no sensor, and its status
+    # flips between "units zero" (96) and "T over range" (32) every few
+    # seconds. The old code logged an ERROR at every flip.
+    ctrl, sim, clock, events = _make(start_K=20.0, setpoint_1_K=20.0, heater_range=2)
+    ctrl.start(poll=False)
+    try:
+        _run(ctrl, clock, 5)
+        events.clear()
+        for bits in (96, 32, 96, 32, 96, 1, 96):
+            sim.input_bits["B"] = bits
+            ctrl.poll_once()
+            assert math.isnan(ctrl.status().temperature_b_K)
+        about_b = [(lvl, m) for lvl, m in events if "input B" in m]
+        assert len(about_b) == 1                     # once, however often it flips
+        assert about_b[0][0] == "warn"               # no loop uses B: not an error
+        # valid again -> one info, and a NEW bad stretch is announced again
+        sim.input_bits["B"] = 0
+        ctrl.poll_once()
+        sim.input_bits["B"] = 32
+        ctrl.poll_once()
+        about_b = [(lvl, m) for lvl, m in events if "input B" in m]
+        assert [lvl for lvl, _ in about_b] == ["warn", "info", "warn"]
+    finally:
+        ctrl.shutdown()
+
+
 def test_heater_fault_is_loud_and_blocks_switching_on():
     cfg = Config()
     cfg.temperature.stable_time_s = 0.0

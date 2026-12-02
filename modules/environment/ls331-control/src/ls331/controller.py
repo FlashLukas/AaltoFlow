@@ -249,6 +249,9 @@ class Ls331Controller:
         self._temp = {i: _NAN for i in INPUTS}
         self._units = {i: _NAN for i in INPUTS}
         self._rdg = {i: -1 for i in INPUTS}  # -1 = not read yet
+        # True while an input's reading is invalid and that has been announced
+        # (one message per bad stretch, see poll_once)
+        self._rdg_bad = {i: False for i in INPUTS}
         self._loops = {n: _LoopState() for n in LOOPS}
         self._range = 0
         self._fault = 0
@@ -833,10 +836,29 @@ class Ls331Controller:
             if full:
                 for i in INPUTS:
                     bits = r["rdg"][i]
-                    if bits and bits != rdg_prev.get(i):
-                        events.append(("error", f"input {i}: {reading_state(bits)} "
-                                                f"(RDGST {bits}); its temperature is NaN"))
-                    elif not bits and rdg_prev.get(i, 0) > 0:
+                    # Report an invalid input ONCE per bad stretch, not at every
+                    # change of its status bits. An input with no sensor on it
+                    # (found on the MO setup, 2026-12-02: input B unused) flips
+                    # between "units zero" (96) and "T over range" (32) every
+                    # few seconds, and logging each flip buried the log. It is
+                    # announced once, then stays quiet until it reads valid
+                    # again. An ERROR only when a loop that is ON controls on
+                    # it (then the regulation is blind); otherwise a warning.
+                    if bits and not self._rdg_bad[i]:
+                        self._rdg_bad[i] = True
+                        used = any(lp.on and lp.setup is not None and lp.setup.input == i
+                                   for lp in self._loops.values())
+                        if used:
+                            events.append(("error", f"input {i}: {reading_state(bits)} "
+                                                    f"(RDGST {bits}); its temperature is NaN "
+                                                    f"and a loop that is ON controls on it"))
+                        else:
+                            events.append(("warn", f"input {i}: {reading_state(bits)} "
+                                                   f"(RDGST {bits}); its temperature is NaN. "
+                                                   f"No loop uses it -- no sensor connected? "
+                                                   f"Not reported again until it reads valid."))
+                    elif not bits and self._rdg_bad[i]:
+                        self._rdg_bad[i] = False
                         events.append(("info", f"input {i}: reading valid again"))
                     self._rdg[i] = bits
                     u = r["units"][i]
