@@ -46,7 +46,16 @@ _TABS = {
                          "takes effect the next time you launch the GUI."),
 }
 
-_CHOICES = {("output", "mode"): list(MODES), ("ui", "theme"): ["dark", "light"]}
+# Settings with a FIXED set of values get a drop-down list, not a text box:
+# a typo ("Current", "analogue") would otherwise only fail when the service
+# starts. Keep these lists in step with config.py.
+_CHOICES = {
+    ("output", "mode"): list(MODES),
+    ("hardware", "driver"): ["gpib", "analog"],
+    ("hardware", "analog_mode"): list(MODES),
+    ("sim", "found_mode"): list(MODES),
+    ("ui", "theme"): ["dark", "light"],
+}
 
 
 def _hint(text):
