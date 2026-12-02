@@ -80,6 +80,16 @@ class SafetyError(ValueError):
     A ValueError, so the service turns it into {"ok": false, "error": ...}."""
 
 
+class WavelengthInGap(ValueError):
+    """A wavelength in a gap between two crystals: no crystal can give it.
+
+    Still refused, and nothing is written, so the laser stays where it was.
+    The service marks the reply with "skip_point": true, and a scan then
+    leaves THAT point out (not measured, with a warning) and goes on, instead
+    of stopping (Lukas, MO PC, 2026-12-02: "change it so it warns and does
+    not measure"). A set from a GUI or a script is refused as before."""
+
+
 @dataclass
 class Status:
     """One snapshot of the laser, for status() and the wire.
@@ -381,9 +391,11 @@ class SuperK:
         covers is refused (Lukas, 2026-12-02). Found on the MO laser: VIS/nIR
         ends at 810 nm and nIR/IR starts at 830 nm. The controls advertise
         500..1400 nm, so a scan through 820 nm validates -- and clamping it to
-        810 would record 820 nm in the file where the laser gave 810. Refusing
-        stops the scan loudly instead. Nothing is written. (Outside the span,
-        the usual clamp-and-warn of a setpoint applies.)"""
+        810 would record 820 nm in the file where the laser gave 810. So it is
+        refused, and nothing is written. A scan leaves such a point out (not
+        measured, with a warning) and goes on: WavelengthInGap tells the
+        service to mark its reply "skip_point". (Outside the span, the usual
+        clamp-and-warn of a setpoint applies.)"""
         if self._pinned or not self.auto_crystal():
             return
         rngs = self._crystal_ranges()
@@ -396,8 +408,8 @@ class SuperK:
             above = min(((a, names[k]) for k, (a, b) in enumerate(rngs) if a > nm), default=None)
             gap = (f"between {below[1]} (up to {below[0]:g} nm) and {above[1]} "
                    f"(from {above[0]:g} nm)") if below and above else "in no crystal"
-            raise ValueError(f"line {i + 1}: {what} {nm:g} nm refused -- it lies in a gap "
-                             f"{gap}; no crystal of the SELECT can give this wavelength")
+            raise WavelengthInGap(f"line {i + 1}: {what} {nm:g} nm refused -- it lies in a gap "
+                                  f"{gap}; no crystal of the SELECT can give this wavelength")
 
     def crystal_pinned(self) -> bool:
         return self._pinned

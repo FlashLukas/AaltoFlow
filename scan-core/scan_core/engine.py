@@ -917,6 +917,18 @@ def _sweep(recipe, registry, compiled, dims, shape, total, dets, det_axes,
             except (ScanAborted, ScanFault):
                 raise
             except Exception as exc:
+                if getattr(exc, "skip_point", False):
+                    # A module refused a setpoint it cannot produce at all and
+                    # asked for the point to be left out (instrument.py; superk:
+                    # a wavelength between two crystals). Like a skip_if: NOT
+                    # measured, recorded in skipped_points, and the scan goes
+                    # on (Lukas, MO PC, 2026-12-02: "warns and does not
+                    # measure"). The other knobs of this point may already
+                    # have moved; the next point sets what it needs.
+                    ctx["log_fn"](f"warning: point {flat + 1} {tuple(int(i) for i in idx)} "
+                                  f"skipped, not measured: {exc}")
+                    ctx.pop("window_pending", None)
+                    break
                 # A settle timeout, a refused command, a dead service ... If an
                 # instrument the scan uses is ALSO reporting a fault, that fault
                 # is the likely cause (a camera that lost its pattern never

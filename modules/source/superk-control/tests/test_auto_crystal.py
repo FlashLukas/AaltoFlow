@@ -302,3 +302,23 @@ def test_outside_the_whole_table_is_still_clamped_not_refused(gap_rig):
     laser.set_wavelength(1, 700)
     laser.set_wavelength(1, 300)                              # below every crystal
     assert any(lvl == "warn" and "clamped" in m for lvl, m in events)
+
+
+def test_a_gap_wavelength_reply_asks_a_scan_to_skip_the_point(gap_rig):
+    # Lukas, MO PC 2026-12-02: a scan through the gap should warn and leave
+    # that point out, not stop. The laser still refuses (nothing written); the
+    # service marks the reply "skip_point" and scan-core skips just that point.
+    # Any other refusal carries no such mark.
+    from superk.laser import WavelengthInGap
+    from superk.net.service import SuperkService
+    laser, backend, events = gap_rig
+    laser.set_wavelength(1, 700)
+    with pytest.raises(WavelengthInGap):
+        laser.set_wavelength(1, 820)
+    before = list(laser.status().wavelength_set_nm)
+    svc = SuperkService(laser, host="127.0.0.1", cmd_port=29611, pub_port=29612)
+    r = svc._dispatch({"cmd": "set_wavelength", "line": 1, "wavelength_nm": 820})
+    assert r["ok"] is False and r["skip_point"] is True and "gap" in r["error"]
+    assert list(laser.status().wavelength_set_nm) == before     # nothing written
+    r = svc._dispatch({"cmd": "set_wavelength", "line": 9, "wavelength_nm": 700})
+    assert r["ok"] is False and "skip_point" not in r           # an ordinary refusal

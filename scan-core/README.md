@@ -652,6 +652,13 @@ after the scan and in a fly scan. The file lists the skipped grid indices in
 `skipped_points` (and `skipped_count`), so a skipped NaN is not mistaken for an
 unfinished scan.
 
+**A point an instrument cannot produce is skipped too** (2026-12-02): when a
+setter is refused with `"skip_point": true` (developer notes section 4; e.g.
+superk, a wavelength between two crystals), that point is left out the same
+way -- not measured, in `skipped_points`, with a warning in the scan log -- and
+the scan goes on. Any other refusal still ends the scan, keeping the points
+measured so far.
+
 ```yaml
   - {when: after_point, action: call, args: {steps: [
       {skip_if: {condition: "hf2.r1 < 1e-6"}}]}}

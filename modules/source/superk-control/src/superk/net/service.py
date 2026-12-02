@@ -41,7 +41,7 @@ import zmq
 
 from .. import secure
 from ..control import ControlLease, config_refusal
-from ..laser import SuperK
+from ..laser import SuperK, WavelengthInGap
 from .describe import build_manifest
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
                        TOPIC_EVENT, status_to_dict, config_to_dict,
@@ -347,6 +347,11 @@ class SuperkService:
                 # the wavelength range / pin / rule (all in describe) moved
                 self._rev_at = -1e9              # the wavelength range moved
             return {"ok": True}
+        except WavelengthInGap as exc:
+            # refused, nothing written -- and a scan should leave this one
+            # point out (not measured, with a warning) rather than stop
+            # (scan-core: instrument.py marks the error, engine.py skips)
+            return {"ok": False, "error": f"{cmd}: {exc}", "skip_point": True}
         except (KeyError, ValueError, TypeError) as exc:
             # SafetyError is a ValueError: a refused emission lands here too
             return {"ok": False, "error": f"{cmd}: {exc}"}

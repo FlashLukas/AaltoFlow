@@ -138,6 +138,15 @@ still assumes piezo/zpiezo.
 - **ZeroMQ**, services bind `tcp://0.0.0.0`.
 - **Commands:** REQ/REP, JSON. Every reply is `{"ok": true, ...}` or
   `{"ok": false, "error": "..."}`.
+- **`skip_point` (2026-12-02, Lukas on the MO PC):** a refusal may add
+  `"skip_point": true` = "this setpoint cannot be produced at all; nothing was
+  written". scan-core then leaves THAT point out, like a `skip_if`: not
+  measured (NaN), listed in `skipped_points` / `skipped_count`, a warning in the
+  scan log, and the scan goes on (instrument.py marks the InstrumentError,
+  engine.py skips). Only for a value that is physically impossible (superk: a
+  wavelength in the gap between two crystals), NEVER for a hardware problem:
+  that stays `hw_error` / `fault`, so a scan pauses on it. A refusal without
+  the field ends the scan as before.
 - **Fire-and-forget (by design):** a command reply `{"ok": true}` means
   *queued/accepted*, **not done**. Callers poll `status` for the effect (for
   example clMag `field_stable`, or a stage's `moving` going false).

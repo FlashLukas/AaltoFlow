@@ -139,6 +139,10 @@ class FakeService:
         if cmd == "aux_read_ai":
             ch = msg.get("channel", "")
             return {"ok": True, "volts": 0.1 * len(ch)}   # deterministic
+        if cmd == "set_impossible":
+            # a setpoint the instrument cannot produce at all (superk: a
+            # wavelength between two crystals): refused, skip the point
+            return {"ok": False, "error": "set_impossible: in a gap", "skip_point": True}
         return {"ok": False, "error": f"unknown command: {cmd!r}"}
 
     def _adopt(self, target: float):

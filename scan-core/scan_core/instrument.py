@@ -318,9 +318,16 @@ class Instrument:
                     # command on this socket.
                     self._req.setsockopt(zmq.RCVTIMEO, self._timeout_ms)
         if not reply.get("ok"):
-            raise InstrumentError(
+            err = InstrumentError(
                 f"{self.name}: {verb} refused: "
                 f"{reply.get('error', 'no reason given')}")
+            if reply.get("skip_point"):
+                # The module says: this setpoint cannot be produced at all
+                # (superk: a wavelength between two crystals), nothing was
+                # written. The engine then leaves THIS point out -- not
+                # measured, with a warning -- instead of ending the scan.
+                err.skip_point = True
+            raise err
         return reply
 
     def status(self) -> dict:

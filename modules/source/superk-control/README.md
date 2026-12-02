@@ -55,7 +55,11 @@ the VIS-nIR edge (900 nm) with a warning nobody sees during a scan.
 - Where two crystals overlap (800-900 nm) the **overlap rule** decides (next
   section); by default the **active one is kept**: no needless switch.
 - A wavelength **no crystal covers** is still clamped to the active crystal and
-  announced, as before.
+  announced, as before -- unless it lies in a **gap between two crystals**
+  (e.g. 811-829 nm on the MO laser: VIS/nIR ends at 810, nIR/IR starts at 830).
+  That one is refused and nothing is written. In a **scan** the refusal carries
+  `"skip_point": true`, so that point is **skipped with a warning** (not
+  measured, listed in the file's `skipped_points`) and the scan goes on.
 - The other lines are re-clamped into the new crystal (a lit one that moves is
   announced as a warning).
 - The wavelength controls in `describe` span the **whole table** (500-2000 nm)
