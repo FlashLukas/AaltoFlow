@@ -39,7 +39,7 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-02 |
 | [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
 | [`ueye`](../modules/imaging/ueye-control) | IDS uEye UI124xSE-C (colour, USB 2) | **partly verified** (camera list, open + adopt, colour mode, pixel clock set, exposure / gain / frame rate set and read back, live view, numbered snapshots, save picture, no shear, RGB channel order) | 2026-12-02 |
-| [`pem100`](../modules/source/pem100-control) | 2 x Hinds PEM-100 (RS-232) | **partly verified** (open, wavelength W and retardation R read on both units; not yet: setting them from a scan, inhibit) | 2026-12-02 |
+| [`pem100`](../modules/source/pem100-control) | 2 x Hinds PEM-100 (RS-232) | **partly verified** (open, wavelength W and retardation R read on both units, wavelength and retardation set + confirmed by read-back, following the laser's wavelength; not yet: a scan, inhibit) | 2026-12-02 |
 | scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
 | all others | -- | simulation only | -- |
 
@@ -818,5 +818,13 @@ retardation (`R`, 1/1000 wave: 0.383).
   `?` reply once.
 - `I` (inhibit) is not a query on these controllers: the module cannot read
   the inhibit state back.
-- Not yet tried: setting wavelength / retardation, inhibit, a scan.
+- An unreachable retardation is silently NOT applied (no `?`): at 1400 nm the
+  head took 0.383 wave but kept 0.383 when asked for 0.5 or 1.0; at 800 nm 0.3
+  and 0.4 were accepted. The head's maximum retardation falls with wavelength.
+  The module reads every set back, so this ends in a fault, not a wrong value.
+- Following the laser (commit f4b8aa7): PEM R followed SuperK line 1
+  (800 -> 750 -> 800 nm) within 1-1.5 s, the PEM's settle included. A scan does
+  NOT wait for following: in a scan put the PEM wavelengths in a zip axis with
+  the laser.
+- Not yet tried: inhibit, a scan.
 
