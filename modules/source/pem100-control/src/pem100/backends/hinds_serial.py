@@ -111,6 +111,15 @@ def reply_value(raw: bytes, command: bytes) -> int:
                            f"got {field!r} (raw {raw!r})") from None
 
 
+def _is_unknown(raw: bytes) -> bool:
+    """True for the controller's "I did not understand that" reply,
+    b"\\n\\r?\\n\\r*" (seen on the MO PC's PEM-100s, 2026-12-02)."""
+    if not raw.endswith(TERMINATOR):
+        return False
+    fields = raw.decode("ascii", errors="replace").split("\n\r")
+    return len(fields) >= 2 and fields[-2].strip() == "?"
+
+
 class HindsPEM100:
     """Drives a physical PEM-100 controller. Implements PEMController."""
 
@@ -163,6 +172,14 @@ class HindsPEM100:
             self._ser = factory(self.port, BAUD, self.timeout_s)
         except Exception as exc:
             raise RuntimeError(f"could not open {self.port}: {exc}") from exc
+        # Clear the controller's input line first. Found on the MO PC
+        # (2026-12-02): the FIRST command after the port opened was sometimes
+        # answered b"\n\r?\n\r*" -- stray characters were still in the
+        # controller's line, so it read "<junk>W" as an unknown command -- and
+        # the service refused to start, on both PEMs. An empty line is no
+        # command (the controller just answers its prompt), so it changes
+        # nothing and leaves the line clean for the first real query.
+        self._clear_line()
         # prove the link with a real reading before calling ourselves connected
         self.read_wavelength_nm()
         # Can the inhibit state be read back? The old driver never asked; "I"
@@ -215,8 +232,24 @@ class HindsPEM100:
                 f"{time.monotonic() - t0:.2f} s (got {raw!r})")
         return raw
 
+    def _clear_line(self) -> None:
+        """Send an empty line and wait for the prompt (b"\\n\\r*"), so stray
+        characters in the controller's input line cannot spoil the next
+        command. Best effort: a silent line is reported by the query after it."""
+        try:
+            self._transact(b"\r")
+        except Exception:
+            pass
+
     def _query(self, command: bytes) -> int:
-        return reply_value(self._transact(command), command)
+        """A read command's integer. A "?" answer (the controller did not
+        understand the line -- stray characters, MO PC 2026-12-02) is retried
+        ONCE after clearing the line; a second "?" is a real error."""
+        raw = self._transact(command)
+        if _is_unknown(raw):
+            self._clear_line()
+            raw = self._transact(command)
+        return reply_value(raw, command)
 
     # ---- wavelength ------------------------------------------------------
     def set_wavelength_nm(self, nm: float) -> None:

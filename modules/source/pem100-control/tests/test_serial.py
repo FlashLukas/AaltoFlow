@@ -25,7 +25,7 @@ class FakeSerial:
     """Records every write; answers from a tiny model of the controller."""
 
     def __init__(self, wl_tenths=6328, ret_milli=383, inhibit=0,
-                 inhibit_query=True, silent=False):
+                 inhibit_query=True, silent=False, junk=0):
         self.writes: list[bytes] = []
         self.wl, self.ret, self.inh = wl_tenths, ret_milli, inhibit
         self.inhibit_query = inhibit_query
@@ -33,6 +33,9 @@ class FakeSerial:
         self._out = b""
         self.closed = False
         self.resets = 0
+        # stray characters in the controller's input line: the next `junk`
+        # commands are answered "?" (MO PC, 2026-12-02); an empty line clears it
+        self.junk = junk
 
     def reset_input_buffer(self):
         self.resets += 1
@@ -41,7 +44,13 @@ class FakeSerial:
         self.writes.append(data)
         cmd = data.decode("ascii").rstrip("\r")
         echo = data.rstrip(b"\r")
-        if cmd == "W":
+        if cmd == "":
+            self.junk = 0                  # an empty line: just the prompt
+            self._out = END
+        elif self.junk > 0:
+            self.junk -= 1
+            self._out = b"?" + END
+        elif cmd == "W":
             self._out = b"W\n\r" + str(self.wl).encode() + END
         elif cmd == "R":
             self._out = b"R\n\r" + str(self.ret).encode() + END
@@ -137,7 +146,7 @@ def test_open_reads_only_and_learns_inhibit_readback():
     b = _backend(fake)
     b.open()
     assert b.opened == [("COM9", 2400, 0.5)]           # 2400 baud, fixed
-    assert fake.writes == [b"W\r", b"I\r"]            # queries only: nothing SET
+    assert fake.writes == [b"\r", b"W\r", b"I\r"]     # an empty line + queries: nothing SET
     assert b.inhibit_readable is True
     assert b.read_wavelength_nm() == 632.8
     assert b.read_retardation_waves() == 0.383
@@ -225,3 +234,35 @@ def test_modulator_on_the_real_backend_end_to_end():
     assert mod.status().wavelength_nm == 632.8
     mod.shutdown()
     assert hwlock.held() == []
+
+
+def test_stray_characters_at_open_do_not_stop_the_start():
+    # MO PC, 2026-12-02: the first command after the port opened was answered
+    # b"\n\r?\n\r*" and the service refused to start, on both PEMs. open()
+    # now sends an empty line first, which clears the controller's input line.
+    fake = FakeSerial(junk=1)
+    b = _backend(fake)
+    b.open()
+    assert fake.writes[0] == b"\r"
+    assert b.read_wavelength_nm() == 632.8
+    b.close()
+
+
+def test_a_question_mark_is_retried_once_then_an_error():
+    fake = FakeSerial()
+    b = _backend(fake)
+    b.open()
+    fake.junk = 1                          # one "?" -> cleared and asked again
+    fake.writes.clear()
+    assert b.read_retardation_waves() == 0.383
+    assert fake.writes == [b"R\r", b"\r", b"R\r"]
+    fake.writes.clear()
+
+    def always_unknown(data):
+        fake.writes.append(data)
+        fake._out = END if data == b"\r" else b"?" + END
+    fake.write = always_unknown            # a command it really does not know
+    with pytest.raises(RuntimeError, match=r"expected a number.*'\?'"):
+        b.read_wavelength_nm()
+    assert fake.writes == [b"W\r", b"\r", b"W\r"]      # one retry, no more
+    b.close()
