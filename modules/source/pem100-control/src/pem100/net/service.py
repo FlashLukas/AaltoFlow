@@ -251,6 +251,9 @@ class Pem100Service:
                 # _as_bool, not bool(): "false" typed in a console must mean
                 # False (gotcha #3)
                 self.mod.set_inhibit(_as_bool(msg["inhibited"]))
+            elif cmd == "set_follow":
+                # follow the laser's wavelength on / off (config.Follow)
+                self.mod.set_follow(_as_bool(msg["on"]))
             elif cmd == "status":
                 return {"ok": True, "status": self.status_payload()}
             elif cmd == "describe":

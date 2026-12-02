@@ -51,7 +51,7 @@ def _hint(text):
 def _copy_config_into(dst: Config, src: Config) -> None:
     """Copy every field from src into dst's existing sub-objects IN PLACE, so
     shared references stay valid."""
-    for group in ("sim", "limits", "hardware", "ui"):
+    for group in ("sim", "limits", "hardware", "follow", "ui"):
         d, s = getattr(dst, group), getattr(src, group)
         for f in dataclass_fields(d):
             setattr(d, f.name, getattr(s, f.name))
@@ -71,6 +71,7 @@ class SettingsDialog(QtWidgets.QDialog):
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._limits_tab(), "Limits")
         tabs.addTab(self._hardware_tab(), "Hardware")
+        tabs.addTab(self._follow_tab(), "Follow laser")
         tabs.addTab(self._sim_tab(), "Simulator")
         tabs.addTab(self._appearance_tab(), "Appearance")
 
@@ -129,6 +130,28 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow(_hint("RS-232 at 2400 baud, 8N1, no handshake (fixed in the PEM-100). "
                           "The port is used by the real backend; a change takes effect "
                           "at the next start of the service."))
+        return page
+
+    def _follow_tab(self):
+        page, form = self._form_widget()
+        f = self.cfg.follow
+        cb = QtWidgets.QCheckBox("set this PEM to the laser's wavelength")
+        cb.setChecked(bool(f.enabled))
+        self._add(form, "follow", "enabled", "Follow", cb)
+        self._add(form, "follow", "source", "Source", QtWidgets.QLineEdit(f.source))
+        self._add(form, "follow", "formula", "Formula (x = source)",
+                  QtWidgets.QLineEdit(f.formula))
+        self._add(form, "follow", "endpoint", "Source address", QtWidgets.QLineEdit(f.endpoint))
+        self._add(form, "follow", "tolerance_nm", "Follow changes over",
+                  _dspin(f.tolerance_nm, 0.0, 10.0, 2, 0.05, "nm"))
+        self._add(form, "follow", "stale_s", "Source silent after",
+                  _dspin(f.stale_s, 0.5, 60.0, 1, 0.5, "s"))
+        form.addRow(_hint("Source = <module>.<status key>[.<line index>]: "
+                          "superk.wavelength_nm.0 is the SuperK's line 1. The PEM sets its "
+                          "wavelength to formula(x) after every change (there and settled ~1-1.5 s later). Source "
+                          "address empty = where Mission Control says the module runs "
+                          "(else host:cmd_port:pub_port). In a scan, put the laser and the "
+                          "PEM wavelengths on one zip axis so the scan waits for the PEM too."))
         return page
 
     def _sim_tab(self):

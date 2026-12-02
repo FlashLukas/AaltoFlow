@@ -38,6 +38,13 @@ when the controller is seen holding the target). scan-core pauses on either.
 ADOPT ON START (Lukas's rule, 2026-09-27): start() only READS the controller.
 Nothing is written; the targets become what the controller already holds, so a
 PEM that is modulating for a running experiment keeps doing exactly that.
+
+FOLLOW THE LASER (Lukas, MO PC, 2026-12-02; config.Follow): with
+follow.enabled, the suite's generic Follower (follow.py, a byte-identical copy
+of suite-common's) hears the source module's status and calls _on_laser()
+whenever the value changes; that calls set_wavelength() -- the ordinary
+setter, so limits, read-back, busy and settle all apply. That is the one thing
+that may write after start without a command: the user switched it on.
 """
 
 from __future__ import annotations
@@ -49,6 +56,7 @@ from dataclasses import dataclass
 
 from .backends.base import PEMController
 from .config import Config
+from .follow import Follower
 
 #: The controller's resolution, used to round a target to what it will hold
 WAVELENGTH_STEP_NM = 0.1
@@ -73,6 +81,11 @@ class Status:
     hw_error: str = ""                # "" = the last hardware read worked
     fault: str = ""                   # "" = every set was confirmed
     idn: str = ""
+    # following the laser (config.Follow)
+    follow_enabled: bool = False      # follow.enabled
+    follow_laser_nm: float = math.nan # the source value last applied (nan = never)
+    follow_ok: bool = False           # following, source heard lately, PEM there, settled
+    follow_error: str = ""            # why following does not work ("" = it does)
     describe_rev: int | None = None   # filled in by the service
 
 
@@ -113,6 +126,15 @@ class Modulator:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
+        # following the laser: the listener (None = not following), the
+        # settings it was built with, and the last out-of-limits value warned
+        # about (said once, not at every status frame)
+        self._follower = None
+        self._follower_key = None
+        self._follow_refused: float | None = None
+        self._follow_error = ""                # e.g. "where does superk listen?"
+        # a test replaces this with a fake; normally the suite's Follower
+        self._make_follower = Follower
         # replaced by the service to forward events; default = no-op
         self._on_event = lambda level, msg: None
 
@@ -153,12 +175,14 @@ class Modulator:
         self._stop.clear()
         self._worker = threading.Thread(target=self._run, name="pem100-worker", daemon=True)
         self._worker.start()
+        self._apply_follow()
 
     def shutdown(self, keep_outputs: bool = False) -> None:
         """Stop the worker and disconnect. Nothing is written either way: a
         modulating PEM is harmless, and the next start adopts it as it is (so
         keep_outputs -- the restart flag every module takes -- changes nothing
         here). Safe to call more than once / on a crash."""
+        self._close_follower()               # no more sets from the laser
         self._stop.set()
         self._wake.set()
         w, self._worker = self._worker, None
@@ -211,6 +235,80 @@ class Modulator:
         """True = stop the modulation (inhibit), False = modulate."""
         self._queue("inhibit", bool(inhibited))
         self._emit("info", "inhibit -> " + self._inhibit_text(bool(inhibited)))
+
+    # ---- following the laser (config.Follow) ------------------------------
+
+    def set_follow(self, on: bool) -> None:
+        """Switch following the laser on or off (follow.enabled). Switching it
+        on follows the laser's CURRENT wavelength at once (asked for directly,
+        Follower.sync); switching it off leaves the PEM where it is."""
+        self.cfg.follow.enabled = bool(on)
+        self._apply_follow()
+        f = self.cfg.follow
+        if on and self._follower is None:
+            f.enabled = False                 # nothing is "following" that cannot
+            raise ValueError(f"cannot follow {f.source}: {self._follow_error}")
+        self._emit("info", f"following {f.source}" + (f" through {f.formula}"
+                                                      if f.formula.strip() != "x" else "")
+                   if on else "not following the laser any more (PEM left as it is)")
+
+    def _apply_follow(self) -> None:
+        """Start, stop or rebuild the follower to match cfg.follow. One whose
+        settings did not change is kept (so a hand-set wavelength is not
+        overwritten just because some other setting was applied). A new one
+        asks the source for its value at once (sync); if the source does not
+        answer yet, the PEM follows as soon as it is heard."""
+        f = self.cfg.follow
+        key = (f.source.strip(), f.formula.strip(), f.endpoint.strip())
+        want = bool(f.enabled) and self._connected
+        if self._follower is not None and want and key == self._follower_key:
+            return
+        self._close_follower()
+        self._follow_error = ""
+        if not want:
+            return
+        self._follow_refused = None
+        try:
+            fol = self._make_follower(f.source, f.formula, self._on_laser,
+                                      endpoint=f.endpoint, on_event=self._emit)
+        except ValueError as exc:            # a bad source / formula / no endpoint
+            self._follow_error = str(exc)
+            self._emit("error", f"cannot follow {f.source}: {exc}")
+            return
+        self._follower, self._follower_key = fol, key
+        try:
+            fol.sync()
+        except ValueError:
+            pass                              # not up yet: followed when heard
+
+    def _close_follower(self) -> None:
+        fl, self._follower, self._follower_key = self._follower, None, None
+        if fl is not None:
+            fl.close()
+
+    def _on_laser(self, nm: float) -> None:
+        """The source value changed: formula(x) arrives here (from the
+        follower's thread, or from sync()). Set the PEM to it through the
+        ordinary setter. A wavelength outside this PEM's limits is not
+        followed; that is said ONCE per value."""
+        if not (self._connected and self.cfg.follow.enabled):
+            return
+        nm = float(nm)
+        lim = self.cfg.limits
+        if not lim.wavelength_min_nm <= nm <= lim.wavelength_max_nm:
+            if self._follow_refused != nm:
+                self._follow_refused = nm
+                self._emit("warn", f"laser at {nm:g} nm is outside this PEM's limits "
+                                   f"({lim.wavelength_min_nm:g} .. {lim.wavelength_max_nm:g} nm): "
+                                   f"not followed")
+            return
+        self._follow_refused = None
+        with self._state:
+            target = self._wl_target
+        if abs(nm - target) <= max(float(self.cfg.follow.tolerance_nm), WAVELENGTH_STEP_NM / 2):
+            return                            # already there
+        self._emit("info", f"following {self.cfg.follow.source}: {nm:g} nm")
+        self.set_wavelength(nm)
 
     def _queue(self, knob: str, value) -> None:
         if not self._connected:
@@ -384,9 +482,24 @@ class Modulator:
     def status(self) -> Status:
         """A snapshot from brain attributes only -- never touches the serial
         line, so it is instant and can be called from any thread."""
+        f = self.cfg.follow
+        fl = self._follower
+        st = fl.state() if fl is not None else {}
+        heard = st.get("target")
+        heard = float(heard) if isinstance(heard, (int, float)) else math.nan
+        age = st.get("age_s")
+        age = float(age) if isinstance(age, (int, float)) else math.nan
+        error = st.get("error") or self._follow_error
         with self._state:
             inh = self._inh if self._inhibit_readable else (
                 self._inh_target if self._connected else None)
+            tol = max(float(f.tolerance_nm), WAVELENGTH_STEP_NM / 2 + 1e-6)
+            # follow_ok: what a scan or a person can trust -- following, the
+            # laser heard lately, the PEM set to it, confirmed and settled
+            follow_ok = (bool(f.enabled) and fl is not None and math.isfinite(heard)
+                         and age <= float(f.stale_s) and not self._busy
+                         and abs(self._wl_target - heard) <= tol
+                         and abs(self._wl - heard) <= tol)
             return Status(
                 wavelength_nm=self._wl,
                 retardation_waves=self._ret,
@@ -400,6 +513,10 @@ class Modulator:
                 hw_error=self._hw_error,
                 fault="; ".join(self._faults.values()),
                 idn=self._idn,
+                follow_enabled=bool(f.enabled),
+                follow_laser_nm=heard,
+                follow_ok=follow_ok,
+                follow_error=str(error or ""),
             )
 
     # ---- settings (Settings dialog / wire) -------------------------------
@@ -419,6 +536,13 @@ class Modulator:
         if not lim.retardation_min_waves <= self._ret_target <= lim.retardation_max_waves:
             self._emit("warn", f"the retardation set now ({self._ret_target:.3f} waves) "
                                f"is outside the new limits; left as is")
+        # following: start / stop / rebuild only if those settings changed
+        was = self._follower is not None
+        self._apply_follow()
+        now = self._follower is not None
+        if now != was:
+            self._emit("info", f"following {self.cfg.follow.source}"
+                       if now else "not following the laser any more (PEM left as it is)")
 
     # ---- internals -------------------------------------------------------
 

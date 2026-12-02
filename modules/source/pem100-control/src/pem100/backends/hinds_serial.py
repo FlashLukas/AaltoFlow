@@ -27,9 +27,19 @@ encode (instead of print()ing and carrying on), time out with an error instead
 of returning half a reply, and parse a reply defensively (a garbled field is
 an error with the raw bytes in the message, not an IndexError).
 
-UNTESTED ON THE INSTRUMENT. Everything the old driver did not show is marked
-`# VERIFY` -- most importantly whether "I" (no argument) reads the inhibit
-state back at all, and what a SET answers with.
+RUN ON THE INSTRUMENTS (the MO PC's two PEM-100s, 2026-12-02):
+  * W, R, W:nnnnnn and R:nnnn work as above; a set is confirmed by reading it
+    back (the reply to a SET is only the prompt).
+  * "I" (no argument) is NOT a query: the inhibit state cannot be read back
+    (open() learns that; the brain then shows the state it commanded).
+  * the FIRST command after the port opens can be answered "?" (stray
+    characters in the controller's line): open() sends an empty line first,
+    and _query retries a "?" once.
+  * a retardation the head cannot reach at the current wavelength is SILENTLY
+    NOT APPLIED -- no "?"; the controller keeps its old value. The maximum
+    falls with the wavelength: at 1400 nm 0.383 waves held, 0.5 and 1.0 not;
+    at 800 nm 0.3 and 0.4 fine. The brain's read-back turns that into a fault.
+What is still marked `# VERIFY` below was not exercised.
 """
 
 from __future__ import annotations

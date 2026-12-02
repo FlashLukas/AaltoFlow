@@ -127,6 +127,10 @@ class Pem100Client(ControlClient):
     def set_inhibit(self, inhibited: bool) -> None:
         self._set({"cmd": "set_inhibit", "inhibited": bool(inhibited)})
 
+    def set_follow(self, on: bool) -> None:
+        """Follow the laser's wavelength (True) or not (False)."""
+        self._set({"cmd": "set_follow", "on": bool(on)})
+
     def shutdown(self):
         """Close the client. Does NOT stop the remote service."""
         self.stop_heartbeat()

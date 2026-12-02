@@ -137,6 +137,37 @@ def build_manifest(mod) -> dict:
                 "report it; otherwise the state last set from here "
                 "(see 'Inhibit read back')."),
 
+        _p("follow", "Follow the laser", "control", "bool", group="Follow", order=40,
+           read_path=["follow_enabled"],
+           set={"verb": "set_follow", "arg": "on"},
+           settle={"policy": "echoes", "key": "follow_enabled"},
+           help=f"True = this PEM sets its own wavelength to the laser's: it "
+                f"listens to {mod.cfg.follow.source} (formula "
+                f"{mod.cfg.follow.formula}) and follows every change larger than "
+                f"{mod.cfg.follow.tolerance_nm:g} nm; it is there and settled about "
+                f"1-1.5 s after the laser. A wavelength set here by hand stays "
+                f"until the laser changes again. For the panel and manual use: a "
+                f"SCAN does not wait for following -- in a scan put the PEM "
+                f"wavelength in a zip axis with the laser, so the scan waits for "
+                f"the PEM's own settle at every point"),
+        _p("follow_laser_nm", "Laser wavelength heard", "indicator", "float", unit="nm",
+           group="Follow", order=41, decimals=1, read_path=["follow_laser_nm"],
+           help="The wavelength the PEM follows, in nm: the followed laser "
+                "line's value as its status reports it (the RF driver's "
+                "read-back), through the follow formula. Not a measurement of "
+                "the light. NaN when not following or not heard yet."),
+        _p("follow_error", "Follow problem", "indicator", "string", group="Follow",
+           order=43, read_path=["follow_error"],
+           help="Empty while following works. Otherwise why not: the laser "
+                "service cannot be found (start this service from Mission "
+                "Control, or give follow.endpoint), the status has no such "
+                "value, or the formula failed."),
+        _p("follow_ok", "Following: PEM there", "indicator", "bool", group="Follow",
+           order=42, read_path=["follow_ok"],
+           help="True when following is on, the laser was heard lately, and the "
+                "PEM is set to the laser's wavelength, confirmed and settled. "
+                "False while the PEM is still getting there, or when the laser "
+                "is silent or at a wavelength outside this PEM's limits."),
         _p("retardation_rad", "Retardation (rad)", "indicator", "float",
            unit="rad", group="Modulator", order=25, decimals=3,
            read_path=["retardation_rad"],

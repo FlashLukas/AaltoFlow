@@ -12,3 +12,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# this PC's own settings (COM port, follow source) -- not shared
+pem100.ini

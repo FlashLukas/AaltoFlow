@@ -77,6 +77,36 @@ class Hardware:
 
 
 @dataclass
+class Follow:
+    """FOLLOW THE LASER (Lukas, MO PC, 2026-12-02: "I need them to follow
+    superK wavelength"). A PEM's retardation is right only at the wavelength
+    it is set to, so on the MO setup both PEMs must track the SuperK.
+
+    When `enabled`, the suite's generic follower (follow.py, the master copy is
+    suite-common's; hf2 uses it for its demodulation frequency) LISTENS to the
+    source module's status stream -- no superk import, and it never sends the
+    laser a command -- and the PEM sets its own wavelength to formula(x)
+    whenever the source value changes by more than `tolerance_nm`. A
+    wavelength set here by hand stays until the laser changes again.
+
+    In a SCAN, put the laser and the PEM wavelengths on one zip axis: then the
+    scan also WAITS for each PEM. Following alone is not a scan's guarantee
+    (the PEM is there and settled ~1-1.5 s after the laser; measured
+    on the MO PC: 1.0 / 1.5 s, incl. the 0.5 s settle)."""
+
+    enabled: bool = False
+    # <module key>.<status key>[.<list index>]: superk's line 1 as its RF
+    # driver reads it back (wavelength_nm is a list of the 8 lines)
+    source: str = "superk.wavelength_nm.0"
+    formula: str = "x"                    # nm in = nm out; e.g. "x + 0.5" for an offset
+    # where the source listens, "host:cmd_port:pub_port"; "" = the table
+    # Mission Control gives every service it starts (AALTOFLOW_ENDPOINTS)
+    endpoint: str = ""
+    tolerance_nm: float = 0.05            # smaller changes are not followed
+    stale_s: float = 3.0                  # source silent this long = not heard
+
+
+@dataclass
 class UI:
     """User-interface preferences. `theme` is a START-UP setting: it selects the
     light/dark palette when the GUI launches (there is no live toggle)."""
@@ -91,6 +121,7 @@ class Config:
     sim: Sim = None
     limits: Limits = None
     hardware: Hardware = None
+    follow: Follow = None
     ui: UI = None
 
     def __post_init__(self):
@@ -98,14 +129,18 @@ class Config:
         self.sim = self.sim or Sim()
         self.limits = self.limits or Limits()
         self.hardware = self.hardware or Hardware()
+        self.follow = self.follow or Follow()
         self.ui = self.ui or UI()
 
     # ---- plain-text persistence (INI format, human-editable) --------------
 
+    # A new group must ALSO be added in __post_init__ above and in the
+    # settings dialog's group list (docs/DEVELOPER_NOTES.md gotcha #4).
     _GROUPS = {
         "sim": Sim,
         "limits": Limits,
         "hardware": Hardware,
+        "follow": Follow,
         "ui": UI,
     }
 
