@@ -135,8 +135,9 @@ before every loop.
    that is the point of balancing -- so `signaloc.dc` on it is not the
    intensity. The receiver's monitor (or one photodiode's DC) output is. The
    recipes record `sr830.aux1` (SR830 AUX IN 1) for it, at every point and in
-   the dark: wire the monitor there, or tell us where it goes -- see
-   questions. `signaloc.dc` stays recorded (it shows how well the bridge is
+   the dark. Decided (Lukas, 2026-12-02): assume the monitor is on AUX IN 1;
+   he checks the wiring. If it is elsewhere, change `sr830.aux1` in the two
+   files (detectors + dark record). `signaloc.dc` stays recorded (it shows how well the bridge is
    balanced).
 6. **Settling instead of fixed delays.** Field: `kepco.current` is settled when
    the ramp has finished. Lock-ins: both are triggered together and the point
@@ -247,9 +248,9 @@ reading, RF on) are what the sim run proves.
 
 ## 7. Open questions for Lukas
 
-1. **Intensity monitor**: where does the balanced receiver's monitor (sum /
-   one-diode DC) output go? The recipes assume SR830 AUX IN 1 (`sr830.aux1`).
-   Or was the old setup's DC (Hinds DC input) from a non-balanced detector?
+1. **Intensity monitor** -- ASSUMED SR830 AUX IN 1 (`sr830.aux1`), Lukas
+   2026-12-02, to be checked on the rig: is the balanced receiver's monitor
+   (sum / one-diode DC) output really there?
 2. **SR830 reference**: PEM 1f reference -> SR830 REF IN with harmonic 2 (set
    now), or the PEM's 2f output with harmonic 1? What is the PEM's exact
    frequency (2f must stay below the SR830's 102 kHz)?

@@ -55,8 +55,9 @@
 #      Laser emission LEFT ON; RF stays on.
 #
 # THE INTENSITY: a balanced (difference) receiver has almost no DC, so the
-# normalisation needs the SUM / monitor output. sr830.aux1 records AUX IN 1:
-# wire the receiver's monitor output there (or tell us where it goes).
+# normalisation needs the SUM / monitor output. ASSUMED on SR830 AUX IN 1
+# (sr830.aux1) -- check the wiring; if it is elsewhere, change sr830.aux1 in
+# the detectors and in the dark record.
 #
 # SUBSTRATE, THEN FILM: run this SAME file twice -- on the bare GGG substrate
 # (reference), then on the GGG/LuBiIG film -- changing only the run info
