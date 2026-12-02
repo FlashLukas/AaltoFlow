@@ -38,6 +38,7 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`agilis`](../modules/motion/agilis-control) | Newport AG-UC2 + 2 x AG-LS25 | **partly verified** (start / adopt, step moves both axes with status polled during them, stop at rest -- after the rewrite to Newport's one-command-per-write rule; limit switch, step size, jog not yet) | 2026-11-10 |
 | [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-02 |
 | [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
+| [`ueye`](../modules/imaging/ueye-control) | IDS uEye UI124xSE-C (colour, USB 2) | **partly verified** (camera list, open + adopt, colour mode, pixel clock set, exposure / gain / frame rate set and read back, live view, numbered snapshots, save picture, no shear; not yet: RGB vs BGR order) | 2026-12-02 |
 | scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
 | all others | -- | simulation only | -- |
 
@@ -782,4 +783,23 @@ with `LSCI,MODEL331S,...` (model check passes) and reads input A. Input B has no
 sensor: its status flips between 96 (units zero) and 32 (T over range); since
 3cbf0ee that is one warning per bad stretch instead of an error at every flip.
 Loops, heater, ramp and the settle a scan waits on are not tried yet.
+
+## ueye -- IDS uEye UI124xSE-C (MO setup)
+
+**Checked (2026-12-02, commit 9eba80f, IDS uEye SDK 4.96.1, pyueye 4.96.952):**
+the camera list (serial, model); open by device id with the claim; the sensor
+reads as colour (Bayer) and RGB8 is used; the pixel clock set at open and read
+back; exposure, gain and frame rate set and read back, the exposure maximum
+following the frame rate; live view at the set frame rate (4.39 fps measured
+at 4.39 set); numbered snapshots (acq_id 1, 2 with fresh frame ids); save
+picture (1280 x 1024 RGB PNG + .json); no shear between rows.
+
+**Caveats found on the hardware:**
+- Behind a shared USB hub every grab failed with error 178 (transfer error)
+  at the driver's default pixel clock (24 MHz) and at 10-35 MHz. Through that
+  hub 7 MHz works 20/20, 8 MHz 20/20, 9 MHz 15/20. On that PC
+  `hardware.pixel_clock_MHz = 7`; the default stays 0 (driver default) for a
+  camera plugged in directly (not tested).
+- pyueye returns `SENSORINFO.nColorMode` as its own c_char object, not bytes.
+- Not yet checked: RGB vs BGR channel order (needs a coloured object in view).
 
