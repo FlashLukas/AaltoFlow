@@ -1018,6 +1018,28 @@
       },
       "gui": true,
       "start_after": []
+    },
+    {
+      "key": "ls331",
+      "name": "Temperature controller",
+      "description": "Lake Shore 331 cryogenic temperature controller: 2 sensor inputs, 2 control loops, setpoint in K",
+      "category": "environment",
+      "category_label": "Environment & safety",
+      "tags": [
+        "temperature",
+        "cryostat",
+        "lakeshore",
+        "gpib",
+        "serial"
+      ],
+      "folder": "ls331-control",
+      "version": "0.3.0",
+      "ports": {
+        "cmd": 5643,
+        "pub": 5644
+      },
+      "gui": true,
+      "start_after": []
     }
   ]
 }

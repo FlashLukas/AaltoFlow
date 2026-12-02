@@ -346,6 +346,7 @@ sends heartbeats while it is open.
 | superk | `emission_off` | `ping` |
 | dsamp | `amp_off` | |
 | tc200 | `heater_off` | |
+| ls331 | `heater_off` (range off, loop 2 off), `ramp_stop` (holds the setpoint where the temperature is) | `stream_read` |
 | cs260 | `abort`, `close_shutter` | |
 | gsp818 | `abort`, `tg_off` | |
 | signalhound | `abort`, `tg_abort` | `tg_grid` |
@@ -763,6 +764,7 @@ Each instrument has its own panel, shown in its own README:
 [k2450](modules/source/k2450-control/README.md) ·
 [pem100](modules/source/pem100-control/README.md) ·
 [signaloc](modules/detector/signaloc-control/README.md) ·
+[ls331](modules/environment/ls331-control/README.md) ·
 [zpiezo](modules/motion/zpiezo-control/README.md) (headless -- a console, not a window).
 
 They are rendered offscreen and reproducibly, so they do not go stale:
@@ -817,6 +819,7 @@ python tools/render_all.py clMag       # or just one
 | 40 | `alr3203-control` | `alr3203` | 5635/5636 | ELC ALR3203 32 V / 6 A / 96 W supply driving a magnet, bipolar through a polarity relay on a usb6001 line: voltage or current mode (bumpless switch), relay flipped only at zero current (simulation; untested on the instrument) |
 | 42 | `pem100-control` | `pem100` | 5639/5640 | Hinds Instruments PEM-100 photoelastic modulator controller (RS-232): wavelength, retardation, inhibit; two run as instances (Kerr and Faraday arms) (simulation; untested on the instrument) |
 | 43 | `signaloc-control` | `signaloc` | 5641/5642 | Hinds Instruments Signaloc 2100 lock-in (RS-232): X, Y, R, theta, DC, reference frequency, 1f/2f of a PEM, settle-aware acquire (simulation; untested on the instrument) |
+| 44 | `ls331-control` | `ls331` | 5643/5644 | Lake Shore 331 cryogenic temperature controller (GPIB or RS-232): inputs A/B in K with reading status, two loops with setpoint, hardware ramp (fly scans), range, PID, manual output; settle = within tolerance for a hold time (simulation; untested on the instrument) |
 
 Each project folder lives in `modules/<category>/` (the links above go there).
 Instrument *n* gets `cmd = 5555 + 2n` and `pub = cmd + 1` by default, declared in
@@ -942,7 +945,7 @@ uv run pytest -q
 | tc200-control | 66 | | ls455-control | 71 |
 | pm400-control | 77 | | hp8648-control | 54 |
 | pem100-control | 87 | | signaloc-control | 121 |
-| | | | **total** | **2813** |
+| ls331-control | 83 | | **total** | **2896** |
 
 Beyond unit tests, `python tools/check_modules.py --live` starts every module's
 service on scratch ports and checks it against the module contract. The data
