@@ -14,11 +14,12 @@ does -- and validates each recipe.
                                                    # copy of the manifests
 
 `--save-describe` rewrites tests/data/mo_describe.json, the snapshot of the
-four modules' describe that tests/test_mo_recipes.py validates against
+modules' describe that tests/test_mo_recipes.py validates against
 offline. Run it after a module's describe changes, then re-run the tests.
 
-Instance names are the MO PC's (pem100 = PEM R, pem100_T = PEM T, two
-Signalocs): the same module is started twice where the rig has two.
+Instance names follow the MO PC's (pem100_T = the PEM after the sample,
+signaloc = the Hinds on 1f, sr830 = the Stanford on 2f); in transmission only
+(Lukas, 2026-12-02) PEM R and the second Signaloc are not used.
 Printed text is ASCII only (gotcha #14).
 """
 
@@ -35,7 +36,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+# The modules are started from this checkout, or from AALTOFLOW_ROOT when it is
+# set (a second checkout -- a git worktree -- has no module environments).
+ROOT = Path(os.environ.get("AALTOFLOW_ROOT") or HERE.parent)
 sys.path.insert(0, str(HERE))
 
 from scan_core import Recipe, run                       # noqa: E402
@@ -44,10 +47,9 @@ from scan_core.lab import build_lab_registry            # noqa: E402
 # slug (= parameter prefix in the recipes) -> (module key, folder, scratch cmd port, extra args)
 SERVICES = {
     "superk": ("superk", "modules/source/superk-control", 27000, []),
-    "pem100": ("pem100", "modules/source/pem100-control", 27002, []),
     "pem100_T": ("pem100", "modules/source/pem100-control", 27004, []),
-    "signaloc_kerr": ("signaloc", "modules/detector/signaloc-control", 27006, []),
-    "signaloc_far": ("signaloc", "modules/detector/signaloc-control", 27008, []),
+    "signaloc": ("signaloc", "modules/detector/signaloc-control", 27006, []),
+    "sr830": ("sr830", "modules/detector/sr830-control", 27012, []),
     # the MO PC drives the magnet supply from an NI analog output
     "kepco": ("kepco", "modules/source/kepco-control", 27010, ["--driver", "analog"]),
 }
@@ -122,7 +124,7 @@ def main() -> int:
         for w in warns:
             print("registry warning:", w)
         if a.save_describe:
-            # one manifest per module KEY (the two instances describe the same)
+            # one manifest per module KEY (two instances describe the same)
             mans = {}
             for slug, (key, *_rest) in SERVICES.items():
                 mans.setdefault(key, lab[slug].manifest)

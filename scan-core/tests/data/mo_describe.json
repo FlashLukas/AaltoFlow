@@ -1623,6 +1623,1347 @@
   "revision": 2218441311,
   "schema": 1
  },
+ "sr830": {
+  "label": "Lock-in amplifier (SR830)",
+  "module": "sr830",
+  "parameters": [
+   {
+    "group": "Reference",
+    "help": "internal: the SR830's oscillator, frequency set here (and scannable). external: it locks to REF IN and measures it.",
+    "id": "ref_source",
+    "kind": "control",
+    "label": "Reference source",
+    "options": [
+     "internal",
+     "external"
+    ],
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "reference_source"
+    ],
+    "set": {
+     "arg": "source",
+     "verb": "set_reference_source"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 4,
+    "group": "Reference",
+    "help": "Internal oscillator. Upper limit = 102 kHz / harmonic.",
+    "id": "freq",
+    "kind": "control",
+    "label": "Reference frequency",
+    "max": 102000.0,
+    "min": 0.001,
+    "order": 10,
+    "plottable": true,
+    "read_path": [
+     "ref_freq_Hz"
+    ],
+    "set": {
+     "arg": "frequency_Hz",
+     "verb": "set_frequency"
+    },
+    "settle": {
+     "key": "freq_set_Hz",
+     "policy": "echoes",
+     "tol": 1e-06
+    },
+    "type": "float",
+    "unit": "Hz",
+    "writable": true
+   },
+   {
+    "decimals": 4,
+    "group": "Reference",
+    "help": "Reference x harmonic: the frequency actually demodulated.",
+    "id": "detect_freq",
+    "kind": "indicator",
+    "label": "Detection frequency",
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "detect_freq_Hz"
+    ],
+    "type": "float",
+    "unit": "Hz",
+    "writable": false
+   },
+   {
+    "group": "Reference",
+    "help": "Detect at n x the reference frequency (2f, 3f ...).",
+    "id": "harmonic",
+    "kind": "control",
+    "label": "Harmonic",
+    "max": 102,
+    "min": 1,
+    "order": 20,
+    "plottable": false,
+    "read_path": [
+     "harmonic"
+    ],
+    "set": {
+     "arg": "harmonic",
+     "verb": "set_harmonic"
+    },
+    "settle": {
+     "key": "harmonic_set",
+     "policy": "echoes",
+     "tol": 0.5
+    },
+    "step": 1,
+    "type": "int",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 2,
+    "group": "Reference",
+    "help": "Phase shift applied to the reference before detection; X and Y rotate with it. Auto phase sets it for you.",
+    "id": "phase",
+    "kind": "control",
+    "label": "Reference phase",
+    "max": 180.0,
+    "min": -180.0,
+    "order": 30,
+    "plottable": false,
+    "read_path": [
+     "phase_deg"
+    ],
+    "set": {
+     "arg": "phase_deg",
+     "verb": "set_phase"
+    },
+    "settle": {
+     "key": "phase_set_deg",
+     "policy": "echoes",
+     "tol": 0.006
+    },
+    "type": "float",
+    "unit": "deg",
+    "writable": true
+   },
+   {
+    "group": "Reference",
+    "help": "How REF IN is read in external mode. Below 1 Hz use TTL.",
+    "id": "trigger",
+    "kind": "control",
+    "label": "External trigger",
+    "options": [
+     "sine",
+     "ttl_rising",
+     "ttl_falling"
+    ],
+    "order": 40,
+    "plottable": false,
+    "read_path": [
+     "trigger"
+    ],
+    "set": {
+     "arg": "trigger",
+     "verb": "set_trigger"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Reference",
+    "help": "Vrms, 2 mV steps. Cannot be switched off: 4 mV is its minimum.",
+    "id": "sine_out",
+    "kind": "control",
+    "label": "Sine out amplitude",
+    "max": 5.0,
+    "min": 0.004,
+    "order": 50,
+    "plottable": false,
+    "read_path": [
+     "sine_out_V"
+    ],
+    "set": {
+     "arg": "sine_out_V",
+     "verb": "set_sine_out"
+    },
+    "settle": {
+     "key": "sine_out_set_V",
+     "policy": "echoes",
+     "tol": 0.0011
+    },
+    "step": 0.002,
+    "type": "float",
+    "unit": "V",
+    "writable": true
+   },
+   {
+    "group": "Input",
+    "help": "A, A-B, or a current input (1 Mohm / 100 Mohm gain): X, Y, R in A.",
+    "id": "input_source",
+    "kind": "control",
+    "label": "Input",
+    "options": [
+     "A",
+     "A-B",
+     "I1M",
+     "I100M"
+    ],
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "input_source"
+    ],
+    "set": {
+     "arg": "source",
+     "verb": "set_input_source"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Input",
+    "help": "Input shield grounding: float or ground.",
+    "id": "input_ground",
+    "kind": "control",
+    "label": "Shield",
+    "options": [
+     "float",
+     "ground"
+    ],
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "input_ground"
+    ],
+    "set": {
+     "arg": "ground",
+     "verb": "set_input_ground"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Input",
+    "help": "Input coupling: AC blocks DC at the signal input, DC passes it.",
+    "id": "input_coupling",
+    "kind": "control",
+    "label": "Coupling",
+    "options": [
+     "AC",
+     "DC"
+    ],
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "input_coupling"
+    ],
+    "set": {
+     "arg": "coupling",
+     "verb": "set_input_coupling"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Input",
+    "help": "Notch filter(s) at the mains frequency (1f, 2f or both) in the input amplifier.",
+    "id": "line_filter",
+    "kind": "control",
+    "label": "Line notch",
+    "options": [
+     "off",
+     "line",
+     "2xline",
+     "both"
+    ],
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "line_filter"
+    ],
+    "set": {
+     "arg": "line_filter",
+     "verb": "set_line_filter"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Gain and filter",
+    "help": "Full scale. Too small overloads the output; too large wastes resolution. Auto Gain picks one.",
+    "id": "sensitivity",
+    "kind": "control",
+    "label": "Sensitivity",
+    "options": [
+     "2 nV",
+     "5 nV",
+     "10 nV",
+     "20 nV",
+     "50 nV",
+     "100 nV",
+     "200 nV",
+     "500 nV",
+     "1 uV",
+     "2 uV",
+     "5 uV",
+     "10 uV",
+     "20 uV",
+     "50 uV",
+     "100 uV",
+     "200 uV",
+     "500 uV",
+     "1 mV",
+     "2 mV",
+     "5 mV",
+     "10 mV",
+     "20 mV",
+     "50 mV",
+     "100 mV",
+     "200 mV",
+     "500 mV",
+     "1 V"
+    ],
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "sensitivity"
+    ],
+    "set": {
+     "arg": "sensitivity",
+     "verb": "set_sensitivity"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Gain and filter",
+    "help": "Value (in the input unit) that the selected sensitivity reads as 100 %.",
+    "id": "full_scale",
+    "kind": "indicator",
+    "label": "Full scale",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "full_scale"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "group": "Gain and filter",
+    "help": "How much larger than full scale an interfering signal may be before the input overloads. More reserve = more noise.",
+    "id": "reserve",
+    "kind": "control",
+    "label": "Dynamic reserve",
+    "options": [
+     "high",
+     "normal",
+     "low_noise"
+    ],
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "reserve"
+    ],
+    "set": {
+     "arg": "reserve",
+     "verb": "set_reserve"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Gain and filter",
+    "help": "A scan point waits several of these (see settle time).",
+    "id": "time_constant",
+    "kind": "control",
+    "label": "Time constant",
+    "options": [
+     "10 us",
+     "30 us",
+     "100 us",
+     "300 us",
+     "1 ms",
+     "3 ms",
+     "10 ms",
+     "30 ms",
+     "100 ms",
+     "300 ms",
+     "1 s",
+     "3 s",
+     "10 s",
+     "30 s"
+    ],
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "time_constant"
+    ],
+    "set": {
+     "arg": "time_constant",
+     "verb": "set_time_constant"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Gain and filter",
+    "help": "The time constant in seconds (the Time constant control is a table entry).",
+    "id": "tc_s",
+    "kind": "indicator",
+    "label": "Time constant (s)",
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "tc_s"
+    ],
+    "type": "float",
+    "unit": "s",
+    "writable": false
+   },
+   {
+    "group": "Gain and filter",
+    "help": "6 dB/oct per RC stage. Steeper rejects noise better but settles more slowly (99 %: 5 / 7 / 9 / 10 time constants).",
+    "id": "slope",
+    "kind": "control",
+    "label": "Filter slope",
+    "options": [
+     "6 dB/oct",
+     "12 dB/oct",
+     "18 dB/oct",
+     "24 dB/oct"
+    ],
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "slope"
+    ],
+    "set": {
+     "arg": "slope",
+     "verb": "set_slope"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Gain and filter",
+    "help": "Removes 2f ripple below 200 Hz; adds one period to the settle time.",
+    "id": "sync_filter",
+    "kind": "control",
+    "label": "Synchronous filter",
+    "order": 13,
+    "plottable": false,
+    "read_path": [
+     "sync_filter"
+    ],
+    "set": {
+     "arg": "enabled",
+     "verb": "set_sync_filter"
+    },
+    "settle": {
+     "key": "sync_filter",
+     "policy": "echoes",
+     "tol": 0.5
+    },
+    "type": "bool",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 2,
+    "group": "Gain and filter",
+    "help": "Time to reach 99 % of a step with the APPLIED time constant and slope.",
+    "id": "settle",
+    "kind": "indicator",
+    "label": "Settle time",
+    "order": 20,
+    "plottable": false,
+    "read_path": [
+     "settle_s"
+    ],
+    "scale": 0.001,
+    "type": "float",
+    "unit": "ms",
+    "writable": false
+   },
+   {
+    "group": "Gain and filter",
+    "help": "True if the signal input is overloaded (too large for the sensitivity and reserve).",
+    "id": "ovl_input",
+    "kind": "indicator",
+    "label": "Input overload",
+    "order": 30,
+    "plottable": false,
+    "read_path": [
+     "overload",
+     "input"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Gain and filter",
+    "help": "True if the filter stage is overloaded.",
+    "id": "ovl_filter",
+    "kind": "indicator",
+    "label": "Filter overload",
+    "order": 31,
+    "plottable": false,
+    "read_path": [
+     "overload",
+     "filter"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Gain and filter",
+    "help": "True if the output stage is overloaded (reading beyond full scale).",
+    "id": "ovl_output",
+    "kind": "indicator",
+    "label": "Output overload",
+    "order": 32,
+    "plottable": false,
+    "read_path": [
+     "overload",
+     "output"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 3,
+    "group": "Aux out",
+    "help": "Rear-panel DC output, 1 mV resolution. Set to 0 V when the service stops (safety.aux_out_zero_on_stop).",
+    "id": "aux_out1",
+    "kind": "control",
+    "label": "AUX OUT 1",
+    "max": 10.5,
+    "min": -10.5,
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "aux_out_set_V",
+     0
+    ],
+    "set": {
+     "arg": "volts",
+     "extra": {
+      "channel": 1
+     },
+     "verb": "set_aux_out"
+    },
+    "settle": {
+     "index": 0,
+     "key": "aux_out_set_V",
+     "policy": "echoes",
+     "tol": 0.0006
+    },
+    "step": 0.001,
+    "type": "float",
+    "unit": "V",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Aux out",
+    "help": "Rear-panel DC output, 1 mV resolution. Set to 0 V when the service stops (safety.aux_out_zero_on_stop).",
+    "id": "aux_out2",
+    "kind": "control",
+    "label": "AUX OUT 2",
+    "max": 10.5,
+    "min": -10.5,
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "aux_out_set_V",
+     1
+    ],
+    "set": {
+     "arg": "volts",
+     "extra": {
+      "channel": 2
+     },
+     "verb": "set_aux_out"
+    },
+    "settle": {
+     "index": 1,
+     "key": "aux_out_set_V",
+     "policy": "echoes",
+     "tol": 0.0006
+    },
+    "step": 0.001,
+    "type": "float",
+    "unit": "V",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Aux out",
+    "help": "Rear-panel DC output, 1 mV resolution. Set to 0 V when the service stops (safety.aux_out_zero_on_stop).",
+    "id": "aux_out3",
+    "kind": "control",
+    "label": "AUX OUT 3",
+    "max": 10.5,
+    "min": -10.5,
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "aux_out_set_V",
+     2
+    ],
+    "set": {
+     "arg": "volts",
+     "extra": {
+      "channel": 3
+     },
+     "verb": "set_aux_out"
+    },
+    "settle": {
+     "index": 2,
+     "key": "aux_out_set_V",
+     "policy": "echoes",
+     "tol": 0.0006
+    },
+    "step": 0.001,
+    "type": "float",
+    "unit": "V",
+    "writable": true
+   },
+   {
+    "decimals": 3,
+    "group": "Aux out",
+    "help": "Rear-panel DC output, 1 mV resolution. Set to 0 V when the service stops (safety.aux_out_zero_on_stop).",
+    "id": "aux_out4",
+    "kind": "control",
+    "label": "AUX OUT 4",
+    "max": 10.5,
+    "min": -10.5,
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "aux_out_set_V",
+     3
+    ],
+    "set": {
+     "arg": "volts",
+     "extra": {
+      "channel": 4
+     },
+     "verb": "set_aux_out"
+    },
+    "settle": {
+     "index": 3,
+     "key": "aux_out_set_V",
+     "policy": "echoes",
+     "tol": 0.0006
+    },
+    "step": 0.001,
+    "type": "float",
+    "unit": "V",
+    "writable": true
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "Settled and latched by `acquire`: safe to record in a scan. In a FLY scan it is recorded continuously instead (stream).",
+    "id": "x",
+    "kind": "indicator",
+    "label": "X",
+    "order": 100,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "x"
+    ],
+    "stream": {
+     "channel": "x",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "LIVE value from the status stream: X as the lock-in shows it now, not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_x",
+    "kind": "indicator",
+    "label": "X (live, unsettled)",
+    "order": 200,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "x"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "Settled and latched by `acquire`: safe to record in a scan. In a FLY scan it is recorded continuously instead (stream).",
+    "id": "y",
+    "kind": "indicator",
+    "label": "Y",
+    "order": 101,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "y"
+    ],
+    "stream": {
+     "channel": "y",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "LIVE value from the status stream: Y as the lock-in shows it now, not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_y",
+    "kind": "indicator",
+    "label": "Y (live, unsettled)",
+    "order": 201,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "y"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 6,
+    "group": "Measurement",
+    "help": "Settled and latched by `acquire`: safe to record in a scan. In a FLY scan it is recorded continuously instead (stream).",
+    "id": "r",
+    "kind": "indicator",
+    "label": "R",
+    "order": 102,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "r"
+    ],
+    "stream": {
+     "channel": "r",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "LIVE value from the status stream: R as the lock-in shows it now, not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_r",
+    "kind": "indicator",
+    "label": "R (live, unsettled)",
+    "order": 202,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "r"
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 2,
+    "group": "Measurement",
+    "help": "Settled and latched by `acquire`: safe to record in a scan. In a FLY scan it is recorded continuously instead (stream).",
+    "id": "theta",
+    "kind": "indicator",
+    "label": "Theta",
+    "order": 103,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "theta_deg"
+    ],
+    "stream": {
+     "channel": "theta",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "deg",
+    "writable": false
+   },
+   {
+    "decimals": 2,
+    "group": "Live",
+    "help": "LIVE value from the status stream: Theta as the lock-in shows it now, not waited for the filter to settle. For panels, not for scan points.",
+    "id": "live_theta",
+    "kind": "indicator",
+    "label": "Theta (live, unsettled)",
+    "order": 203,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "theta_deg"
+    ],
+    "type": "float",
+    "unit": "deg",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 4,
+    "group": "Measurement",
+    "help": "Latched with the X/Y sample, averaged over the same window.",
+    "id": "aux1",
+    "kind": "indicator",
+    "label": "AUX IN 1",
+    "order": 150,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "aux_in",
+     0
+    ],
+    "stream": {
+     "channel": "aux1",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 4,
+    "group": "Live",
+    "help": "LIVE value from the status stream of the rear-panel AUX input. For panels, not for scan points.",
+    "id": "live_aux1",
+    "kind": "indicator",
+    "label": "AUX IN 1 (live)",
+    "order": 250,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "aux_in",
+     0
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 4,
+    "group": "Measurement",
+    "help": "Latched with the X/Y sample, averaged over the same window.",
+    "id": "aux2",
+    "kind": "indicator",
+    "label": "AUX IN 2",
+    "order": 151,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "aux_in",
+     1
+    ],
+    "stream": {
+     "channel": "aux2",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 4,
+    "group": "Live",
+    "help": "LIVE value from the status stream of the rear-panel AUX input. For panels, not for scan points.",
+    "id": "live_aux2",
+    "kind": "indicator",
+    "label": "AUX IN 2 (live)",
+    "order": 251,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "aux_in",
+     1
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 4,
+    "group": "Measurement",
+    "help": "Latched with the X/Y sample, averaged over the same window.",
+    "id": "aux3",
+    "kind": "indicator",
+    "label": "AUX IN 3",
+    "order": 152,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "aux_in",
+     2
+    ],
+    "stream": {
+     "channel": "aux3",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 4,
+    "group": "Live",
+    "help": "LIVE value from the status stream of the rear-panel AUX input. For panels, not for scan points.",
+    "id": "live_aux3",
+    "kind": "indicator",
+    "label": "AUX IN 3 (live)",
+    "order": 252,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "aux_in",
+     2
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 4,
+    "group": "Measurement",
+    "help": "Latched with the X/Y sample, averaged over the same window.",
+    "id": "aux4",
+    "kind": "indicator",
+    "label": "AUX IN 4",
+    "order": 153,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "aux_in",
+     3
+    ],
+    "stream": {
+     "channel": "aux4",
+     "group": "demod"
+    },
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "decimals": 4,
+    "group": "Live",
+    "help": "LIVE value from the status stream of the rear-panel AUX input. For panels, not for scan points.",
+    "id": "live_aux4",
+    "kind": "indicator",
+    "label": "AUX IN 4 (live)",
+    "order": 253,
+    "plottable": true,
+    "read_path": [
+     "live",
+     "aux_in",
+     3
+    ],
+    "type": "float",
+    "unit": "V",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 4,
+    "group": "Measurement",
+    "help": "The reference frequency averaged over the sample: worth recording with an external reference.",
+    "id": "sample_freq",
+    "kind": "indicator",
+    "label": "Reference frequency (sample)",
+    "order": 160,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "freq_Hz"
+    ],
+    "type": "float",
+    "unit": "Hz",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 120.0,
+     "trigger_verb": "acquire"
+    },
+    "group": "Measurement",
+    "help": "True if the input, filter or output overloaded at any time while the sample settled or averaged: that point is not to be trusted.",
+    "id": "overload",
+    "kind": "indicator",
+    "label": "Overload during sample",
+    "order": 161,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "overload"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Wait the settle time, average, and latch one sample.",
+    "id": "acquire",
+    "kind": "action",
+    "label": "Acquire sample",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "True while an acquisition (settle + averaging) is running.",
+    "id": "acquiring",
+    "kind": "indicator",
+    "label": "Acquiring",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "acquiring"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Running number of the latest acquisition; a scan waits for the number it triggered.",
+    "id": "acq_id",
+    "kind": "indicator",
+    "label": "Acquisition #",
+    "min": 0,
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "acq_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Auto",
+    "help": "The SR830 picks the sensitivity. Does nothing above a 1 s time constant.",
+    "id": "auto_gain",
+    "kind": "action",
+    "label": "Auto gain",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "flag_key": "auto_busy",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "auto_id"
+     },
+     "target_key": "auto_id",
+     "timeout_s": 30.0
+    },
+    "writable": false
+   },
+   {
+    "group": "Auto",
+    "help": "The lowest reserve that does not overload the input.",
+    "id": "auto_reserve",
+    "kind": "action",
+    "label": "Auto reserve",
+    "order": 2,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "flag_key": "auto_busy",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "auto_id"
+     },
+     "target_key": "auto_id",
+     "timeout_s": 30.0
+    },
+    "writable": false
+   },
+   {
+    "group": "Auto",
+    "help": "Rotates the reference phase so the signal is on X (theta -> 0). Finished once the outputs have settled on the new phase.",
+    "id": "auto_phase",
+    "kind": "action",
+    "label": "Auto phase",
+    "order": 3,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "flag_key": "auto_busy",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "auto_id"
+     },
+     "target_key": "auto_id",
+     "timeout_s": 30.0
+    },
+    "writable": false
+   },
+   {
+    "group": "Auto",
+    "help": "True while an auto gain / reserve / phase operation is running.",
+    "id": "auto_busy",
+    "kind": "indicator",
+    "label": "Auto running",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "auto_busy"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Auto",
+    "help": "Running number of the latest auto operation; a scan waits for the number it triggered.",
+    "id": "auto_id",
+    "kind": "indicator",
+    "label": "Auto run #",
+    "min": 0,
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "auto_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Auto",
+    "help": "Text result of the last auto operation (for example why it did nothing).",
+    "id": "auto_note",
+    "kind": "indicator",
+    "label": "Last auto result",
+    "order": 12,
+    "plottable": false,
+    "read_path": [
+     "auto_note"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Reference",
+    "help": "SINE OUT to its 4 mV minimum (an SR830 cannot switch it off) and every AUX OUT to 0 V. Allowed for anyone, also a viewer.",
+    "id": "output_off",
+    "kind": "action",
+    "label": "Outputs off",
+    "order": 90,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True if the lock-in is open and answering.",
+    "id": "connected",
+    "kind": "indicator",
+    "label": "Connected",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "connected"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Identification string the instrument reports.",
+    "id": "idn",
+    "kind": "indicator",
+    "label": "Instrument",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "idn"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Last hardware error message; empty when all is well.",
+    "id": "hw_error",
+    "kind": "indicator",
+    "label": "Hardware error",
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "hw_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   }
+  ],
+  "revision": 961833654,
+  "schema": 1
+ },
  "superk": {
   "label": "Supercontinuum laser",
   "module": "superk",

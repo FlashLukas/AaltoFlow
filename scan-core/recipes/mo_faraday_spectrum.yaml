@@ -1,0 +1,160 @@
+# =============================================================================
+# MO FARADAY SPECTRUM -- Faraday rotation + ellipticity of a film, in
+# transmission, versus wavelength (MO spectrometer)
+# =============================================================================
+# Beam path (Lukas, 2026-12-02): SuperK (Fianium) -> SELECT -> mirrors ->
+# lens -> sample in the gap of the small GMW magnet -> lens -> PEM ->
+# Wollaston -> balanced photoreceiver -> two lock-ins on the PEM reference:
+#   signaloc  Hinds Signaloc, 1f (~50 kHz): the ELLIPTICITY  (~ 2 J1(A) eta)
+#   sr830     Stanford SR830, 2f (~100 kHz): the ROTATION    (~ 2 J2(A) theta)
+# with A = 2 pi 0.383 waves, where J0(A) = 0 (the DC carries no PEM term).
+# This is how the old program used them too (Hinds = 50k, SR830 = 100k).
+# Full description, timing and open questions:
+# docs/MO_SPECTROMETER_PROCEDURE.md.
+#
+# Instruments (ids as on the MO PC -- CHECK them in Mission Control):
+#   superk     NKT SuperK + SELECT, AOTF line 1 = the wavelength
+#   pem100_T   the PEM after the sample (PEM T, the old "Faraday" PEM)
+#   signaloc   Hinds Signaloc (1f)        sr830   SR830 (2f)
+#   kepco      the magnet supply, analog programming (no Hall probe: the
+#              "field" is the programmed current, A = the old volts at 1 A/V)
+#
+# What happens, step by step:
+#   ONCE, BEFORE THE SCAN
+#   1. Conditions (`fixed`): RF on; PEM at 0.383 waves; the Signaloc on 1f with
+#      a known time constant and gain (it cannot report them, so the scan sets
+#      them: otherwise its settle wait is unknown and X/Y could be on another
+#      scale from one run to the next); the SR830 on the EXTERNAL reference
+#      (the PEM's 1f reference output) at harmonic 2, with a known time
+#      constant and slope; the magnet ramp rate; the magnet output on.
+#   2. before_scan routine: laser emission on (makes the scan the owner, so
+#      closing a GUI cannot cut the beam mid-scan) and release any crystal pin
+#      (so the wavelength list may cross from VIS/nIR to nIR/IR).
+#   FOR EVERY WAVELENGTH (outer axis "wavelength", a STEP TOGETHER / zip axis)
+#   3. Laser line 1 AND the PEM are set to the same wavelength; the scan waits
+#      for each one's own settle (laser read back -- after a crystal switch
+#      10 s more -- and the PEM read back + 0.5 s). The PEM's own "follow the
+#      laser" is not used: a scan does not wait for following.
+#   4. Dark (each_sweep of "field", at its start): RF off, wait 1 s, take a
+#      FRESH settled reading of both lock-ins -- the Signaloc's DC, X, Y and
+#      the SR830's X, Y and AUX IN 1 -- RF on, wait 1 s. Stored as <id>_dark,
+#      one value per wavelength. The DC dark is the detector offset; the X/Y
+#      dark is whatever reaches the lock-ins without light (PEM pickup).
+#      NOT subtracted: raw data only.
+#   5. Field loop (inner axis "field", segments): +Bmax -> +Bsat in 11 points,
+#      +Bsat -> 0 -> -Bsat coarse, -Bsat -> -Bmax in 11, and back to +Bmax:
+#      49 points, dense where the film is saturated. The file marks each
+#      point's run and direction (field_segment, field_direction), so the up
+#      and down branches stay apart. At every point the current ramps to its
+#      setpoint, then both lock-ins take a fresh reading that waits for their
+#      filters (several time constants, computed by each module).
+#   6. The field is NOT taken back to 0 between wavelengths: the loop ends at
+#      +Bmax, where the next one starts.
+#   ONCE, AFTER THE SCAN (also after an Abort or an error)
+#   7. Magnet current to 0, then output off (0 V on the programming input).
+#      Laser emission LEFT ON; RF stays on.
+#
+# THE INTENSITY: a balanced (difference) receiver has almost no DC, so the
+# normalisation needs the SUM / monitor output. sr830.aux1 records AUX IN 1:
+# wire the receiver's monitor output there (or tell us where it goes).
+#
+# SUBSTRATE, THEN FILM: run this SAME file twice -- on the bare GGG substrate
+# (reference), then on the GGG/LuBiIG film -- changing only the run info
+# (sample). Same file = same wavelengths, field points and lock-in settings,
+# so the two cubes subtract point by point. No autophase in between.
+#
+# Wavelengths 811-829 nm lie between the two crystals: refused, left NOT
+# MEASURED (skipped_points), and the scan goes on. The default list stops at
+# 800 nm.
+#
+# Values to adjust (marked ADJUST): wavelength list, Bmax / Bsat and the
+# point counts, time constants, gain, ramp rate -- BEFORE the substrate run,
+# never between substrate and film.
+# =============================================================================
+name: mo_faraday_spectrum
+comment: >-
+  Faraday rotation (SR830, 2f) and ellipticity (Signaloc, 1f) of a film in
+  transmission: for every wavelength, laser line 1 + PEM T set together, dark
+  readings with RF off, then a closed field loop +Bmax -> -Bmax -> +Bmax.
+  Raw data only; see docs/MO_SPECTROMETER_PROCEDURE.md.
+
+fixed:
+  superk.rf: 1                          # AOTF RF on (light out)
+  pem100_T.retardation: 0.383           # waves; J0(2 pi 0.383) = 0
+  signaloc.reference: 1f                # 1f = ellipticity
+  signaloc.time_constant: 64 ms         # ADJUST; settle 6.6 tau = 0.42 s
+  signaloc.gain: 0 dB                   # ADJUST; X, Y, R scale with it
+  sr830.ref_source: external            # PEM 1f reference -> REF IN
+  sr830.harmonic: 2                     # 2f = rotation
+  sr830.time_constant: 100 ms           # ADJUST
+  sr830.slope: 12 dB/oct                # 99 % settle = 7 tau = 0.7 s
+  kepco.ramp_rate_current: 2.0          # A/s, ADJUST to what the coil takes
+  kepco.output: 1                       # drive the programming input
+
+axes:
+  # OUTER: the wavelength, laser and PEM in lockstep (one dimension)
+  - type: zip
+    name: wavelength
+    members:                            # ADJUST: 500..800 nm, 20 nm steps
+      - {param: superk.wavelength_1, start: 500, stop: 800, num: 16}
+      - {param: pem100_T.wavelength, start: 500, stop: 800, num: 16}
+  # INNER: one closed hysteresis loop, Bmax = 2 A, Bsat = 1 A (old 2 V / 1 V)
+  - type: linear
+    param: kepco.current
+    name: field
+    segments:                           # ADJUST Bmax / Bsat / points
+      - {start: 2.0,  stop: 1.0,  num: 11}   # +saturation, dense
+      - {start: 1.0,  stop: 0.0,  num: 3}    # middle, coarse
+      - {start: 0.0,  stop: -1.0, num: 3}
+      - {start: -1.0, stop: -2.0, num: 11}   # -saturation, dense
+      - {start: -2.0, stop: -1.0, num: 11}   # ...and back up
+      - {start: -1.0, stop: 0.0,  num: 3}
+      - {start: 0.0,  stop: 1.0,  num: 3}
+      - {start: 1.0,  stop: 2.0,  num: 11}
+
+detectors:
+  - signaloc.x                          # 1f: ellipticity
+  - signaloc.y
+  - signaloc.r
+  - signaloc.theta
+  - signaloc.dc                         # DC of the Signaloc's input
+  - signaloc.overload
+  - sr830.x                             # 2f: rotation
+  - sr830.y
+  - sr830.r
+  - sr830.theta
+  - sr830.aux1                          # receiver monitor (intensity), if wired
+  - sr830.overload
+
+hooks:
+  - when: before_scan
+    action: call
+    on_error: stop
+    args:
+      steps:
+        - action: superk.emission_on        # waits until the laser emits
+        - action: superk.release_crystal    # auto crystal across 810/830 nm
+  - when: each_sweep                        # = once per wavelength
+    axis: field
+    edge: start
+    every: 1
+    on_error: stop
+    action: call
+    args:
+      steps:
+        - set: {superk.rf: 0}               # light off
+        - delay: {seconds: 1.0}
+        - record:
+            detectors: [signaloc.dc, signaloc.x, signaloc.y, sr830.x, sr830.y, sr830.aux1]
+            name: dark
+        - set: {superk.rf: 1}               # light on again
+        - delay: {seconds: 1.0}
+  - when: after_scan
+    action: call
+    on_error: continue
+    args:
+      steps:
+        - set: {kepco.current: 0.0}         # ramp the magnet down
+        - set: {kepco.output: 0}            # 0 V on the programming input
+
+output: {dir: ., basename: mo_faraday_spectrum, format: netcdf}

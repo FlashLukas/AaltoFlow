@@ -717,8 +717,9 @@ point at `before_point` / `after_point`. Numbers only (float, int, bool), not
 at `every_n_points` / `before_axis` / `after_axis`, and not per averaged
 repeat. A point measured again after a fault pause overwrites its cell.
 Example: `recipes/mo_dark_current.yaml` (simulator). The MO spectrometer's
-real measurements -- `recipes/mo_spectrum.yaml`, `mo_loop.yaml`,
-`mo_mcd_spectrum.yaml` -- are explained step by step in
+real measurements -- `recipes/mo_faraday_spectrum.yaml` and
+`mo_faraday_loop.yaml` (Faraday rotation + ellipticity in transmission) --
+are explained step by step in
 `docs/MO_SPECTROMETER_PROCEDURE.md`; `run_mo_check.py` validates them against
 the modules' own describe (started in simulation on scratch ports).
 

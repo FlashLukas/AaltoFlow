@@ -1,6 +1,6 @@
 """The MO spectrometer's scan definitions (recipes/mo_*.yaml) stay loadable.
 
-A recipe names parameters by id ("signaloc_kerr.dc"), and those ids belong to
+A recipe names parameters by id ("signaloc.dc"), and those ids belong to
 the MODULES. So every rig recipe is validated against a registry built from
 the modules' own `describe` -- a snapshot of it in tests/data/mo_describe.json,
 taken from the real services by `run_mo_check.py --save-describe` (run that
@@ -9,9 +9,11 @@ the live services). Offline: nothing is started, no port is opened.
 
 Besides "it validates", the tests pin what the procedure must keep from the old
 program (docs/MO_SPECTROMETER_PROCEDURE.md): the field loop has exactly the old
-B_array_generator's points, the laser and its PEMs get the same wavelength at
-every step, the dark current is recorded once per field sweep with the light
-off, and the magnet is brought to 0 at the end.
+B_array_generator's points, the laser and the PEM get the same wavelength at
+every step, the dark readings are recorded once per field sweep with the light
+off, and the magnet is brought to 0 at the end. The setup is TRANSMISSION only
+(Lukas, 2026-12-02): PEM T after the sample, a Wollaston and a balanced
+receiver, the Hinds Signaloc on 1f (ellipticity), the SR830 on 2f (rotation).
 """
 
 from __future__ import annotations
@@ -35,10 +37,9 @@ RECIPES = sorted((HERE.parent / "recipes").glob("mo_*.yaml"))
 SIM_ONLY = {"mo_dark_current.yaml"}                  # the simulator example
 RIG = [p for p in RECIPES if p.name not in SIM_ONLY]
 
-# the MO PC's instances: parameter prefix -> module key (two PEMs, two Signalocs)
-INSTANCES = {"superk": "superk", "pem100": "pem100", "pem100_T": "pem100",
-             "signaloc_kerr": "signaloc", "signaloc_far": "signaloc",
-             "kepco": "kepco"}
+# the MO PC's instances: parameter prefix -> module key
+INSTANCES = {"superk": "superk", "pem100_T": "pem100", "signaloc": "signaloc",
+             "sr830": "sr830", "kepco": "kepco"}
 
 
 class _Offline:
@@ -85,7 +86,7 @@ def _steps(recipe, when):
 
 def test_there_are_rig_recipes():
     names = {p.name for p in RIG}
-    assert {"mo_spectrum.yaml", "mo_loop.yaml", "mo_mcd_spectrum.yaml"} <= names
+    assert {"mo_faraday_spectrum.yaml", "mo_faraday_loop.yaml"} <= names
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)
@@ -111,9 +112,8 @@ def test_the_simulator_example_still_validates_on_the_simulator():
 
 
 @pytest.mark.parametrize("name, old", [
-    ("mo_spectrum.yaml", (2.0, 1.0, 11, 3)),        # MOWindow4 defaults
-    ("mo_loop.yaml", (2.0, 1.0, 11, 3)),
-    ("mo_mcd_spectrum.yaml", (4.9, 3.9, 11, 21)),   # MCDWindow defaults
+    ("mo_faraday_spectrum.yaml", (2.0, 1.0, 11, 3)),    # MOWindow4 defaults
+    ("mo_faraday_loop.yaml", (2.0, 1.0, 11, 3)),
 ])
 def test_the_field_loop_is_the_old_programs(name, old, mo_registry):
     compiled = Recipe.load(HERE.parent / "recipes" / name, registry=mo_registry).compile(mo_registry)
@@ -125,11 +125,9 @@ def test_the_field_loop_is_the_old_programs(name, old, mo_registry):
     assert values[0] == values[-1] == old[0]
 
 
-@pytest.mark.parametrize("name, members", [
-    ("mo_spectrum.yaml", {"superk.wavelength_1", "pem100.wavelength", "pem100_T.wavelength"}),
-    ("mo_mcd_spectrum.yaml", {"superk.wavelength_1", "pem100.wavelength"}),
-])
-def test_laser_and_pems_step_together(name, members, mo_registry):
+def test_laser_and_pem_step_together(mo_registry):
+    name = "mo_faraday_spectrum.yaml"
+    members = {"superk.wavelength_1", "pem100_T.wavelength"}
     compiled = Recipe.load(HERE.parent / "recipes" / name, registry=mo_registry).compile(mo_registry)
     wl = _dim(compiled, "wavelength")
     assert {pid for pid, _ in wl.params} == members
@@ -141,9 +139,8 @@ def test_laser_and_pems_step_together(name, members, mo_registry):
 
 
 def test_one_wavelength_for_the_loop(mo_registry):
-    fixed = Recipe.load(HERE.parent / "recipes" / "mo_loop.yaml", registry=mo_registry).fixed
-    assert (fixed["superk.wavelength_1"] == fixed["pem100.wavelength"]
-            == fixed["pem100_T.wavelength"])
+    fixed = Recipe.load(HERE.parent / "recipes" / "mo_faraday_loop.yaml", registry=mo_registry).fixed
+    assert fixed["superk.wavelength_1"] == fixed["pem100_T.wavelength"]
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)
@@ -156,7 +153,10 @@ def test_dark_current_then_light_back_then_magnet_to_zero(path, mo_registry):
     assert kinds == ["set", "delay", "record", "set", "delay"]
     assert steps[0]["set"] == {"superk.rf": 0}                  # light off ...
     assert steps[3]["set"] == {"superk.rf": 1}                  # ... and on again
-    assert set(steps[2]["record"]["detectors"]) == {"signaloc_kerr.dc", "signaloc_far.dc"}
+    # both lock-ins without light: the Signaloc's DC (detector offset) and what
+    # reaches each lock-in's X/Y without light, plus the intensity monitor
+    assert set(steps[2]["record"]["detectors"]) == {
+        "signaloc.dc", "signaloc.x", "signaloc.y", "sr830.x", "sr830.y", "sr830.aux1"}
     assert steps[2]["record"]["name"] == "dark"
     # the light is on for the measurement itself
     assert recipe.fixed["superk.rf"] == 1
@@ -174,10 +174,21 @@ def test_the_lock_in_settings_the_signaloc_cannot_report_are_set(path, mo_regist
     # the same file must be on the same scale to be subtracted (Lukas,
     # 2026-12-02: GGG reference first, then the GGG/LuBiIG films).
     fixed = Recipe.load(path, registry=mo_registry).fixed
-    for li in ("signaloc_kerr", "signaloc_far"):
-        assert fixed[f"{li}.reference"] == "1f"
-        assert f"{li}.time_constant" in fixed
-        assert f"{li}.gain" in fixed
+    assert fixed["signaloc.reference"] == "1f"          # ellipticity
+    assert "signaloc.time_constant" in fixed
+    assert "signaloc.gain" in fixed
+    # The SR830 locks to the PEM's 1f reference output and reads its SECOND
+    # harmonic (rotation); its own settle wait follows time constant + slope.
+    assert fixed["sr830.ref_source"] == "external"
+    assert fixed["sr830.harmonic"] == 2
+    assert "sr830.time_constant" in fixed and "sr830.slope" in fixed
+
+
+@pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)
+def test_both_lock_ins_are_recorded(path, mo_registry):
+    dets = set(Recipe.load(path, registry=mo_registry).detectors)
+    assert {"signaloc.x", "signaloc.y", "signaloc.dc"} <= dets      # 1f
+    assert {"sr830.x", "sr830.y", "sr830.aux1"} <= dets             # 2f + monitor
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)
