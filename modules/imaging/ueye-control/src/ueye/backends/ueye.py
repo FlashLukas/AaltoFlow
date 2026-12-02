@@ -23,7 +23,14 @@ What open() WRITES (unavoidable, all # VERIFY):
     its EEPROM). So "adopt" means adopting the defaults of that session.
   * is_SetColorMode -- the pixel format the driver delivers (MONO8 / RGB8).
   * is_AllocImageMem + is_SetImageMem -- the PC-side buffer a frame lands in.
-No exposure, gain, frame rate or pixel clock is written at open.
+  * is_PixelClock(SET) -- ONLY when hardware.pixel_clock_MHz > 0 (default 0 =
+    keep the driver default). Found on the MO PC (2026-12-02, UI124xSE-C behind
+    a USB hub): at the default 24 MHz EVERY is_FreezeVideo failed with 178
+    (IS_TRANSFER_ERROR, missed images) -- the link could not carry the frame
+    that fast; at 7 MHz grabs worked. It is set FIRST, right after init,
+    because the pixel clock sets the frame-rate range and with it the exposure
+    range; the brain reads (adopts) those only after open().
+No exposure, gain or frame rate is written at open.
 """
 
 from __future__ import annotations
@@ -37,14 +44,21 @@ from .. import hwlock
 MODULE = "ueye"                   # the name other services see while we hold the camera
 
 IS_SUCCESS = 0
-# a few return codes worth a word (uEye API manual, "Return values"; VERIFY)
+IS_TRANSFER_ERROR = 178
+# a few return codes worth a word (uEye API manual, "Return values"). The
+# numbers were checked against pyueye 4.96.952's constants on 2026-12-02 (the
+# first table had 125 / 159 wrong: those are INVALID_PARAMETER and
+# INVALID_BUFFER_SIZE); 178 seen on the MO PC.
 _ERRORS = {
     -1: "IS_NO_SUCCESS (general error)",
     1: "IS_INVALID_CAMERA_HANDLE",
     3: "IS_CANT_OPEN_DEVICE (in use by another program, e.g. uEye Cockpit?)",
     122: "IS_TIMED_OUT (no frame in time)",
-    125: "IS_TRANSFER_ERROR (USB transfer failed: cable, hub, bandwidth)",
-    159: "IS_INVALID_PARAMETER",
+    125: "IS_INVALID_PARAMETER",
+    159: "IS_INVALID_BUFFER_SIZE",
+    IS_TRANSFER_ERROR: ("IS_TRANSFER_ERROR (transfer error: the USB link cannot carry this "
+                        "pixel clock -- lower hardware.pixel_clock_MHz (e.g. 7) or plug "
+                        "the camera directly into the PC)"),
 }
 
 # IS_COLORMODE_* in SENSORINFO.nColorMode (VERIFY)
@@ -141,10 +155,15 @@ def _byte(v) -> int:
 class UeyeCamera:
     simulated = False
 
-    def __init__(self, camera_id: int = 0, serial: str = "", color: str = "auto"):
+    def __init__(self, camera_id: int = 0, serial: str = "", color: str = "auto",
+                 pixel_clock_mhz: float = 0.0):
         self.camera_id = int(camera_id)
         self.serial = str(serial or "").strip()
         self.color = str(color or "auto").lower()
+        self.pixel_clock_request = float(pixel_clock_mhz or 0.0)   # 0 = leave it
+        # messages for the brain to pass on as warn events after open()
+        # (a backend has no event channel of its own)
+        self.open_warnings: list[str] = []
         self._ue = None                 # the pyueye.ueye module, once opened
         self._h = None                  # the camera handle (HIDS)
         self._mem = None                # (pointer, id) of the image memory
@@ -166,12 +185,17 @@ class UeyeCamera:
             h = ueye.HIDS(found["device_id"] | ueye.IS_USE_DEVICE_ID)   # VERIFY
             self._check(ueye.is_InitCamera(h, None), "is_InitCamera")    # VERIFY
             self._h = h
+            self.open_warnings = []
+            # 3. pixel clock FIRST (only if asked): it sets the frame-rate and
+            #    exposure ranges, which the brain reads after open()
+            if self.pixel_clock_request > 0:
+                self._set_pixel_clock(self.pixel_clock_request)
             sinfo = ueye.SENSORINFO()
             self._check(ueye.is_GetSensorInfo(h, sinfo), "is_GetSensorInfo")   # VERIFY
             width, height = int(sinfo.nMaxWidth), int(sinfo.nMaxHeight)
             is_color = _byte(sinfo.nColorMode) != COLORMODE_MONOCHROME
             rgb = (self.color == "rgb") or (self.color == "auto" and is_color)
-            # 3. the two writes a uEye needs before it can deliver a frame
+            # 4. the two writes a uEye needs before it can deliver a frame
             mode = ueye.IS_CM_RGB8_PACKED if rgb else ueye.IS_CM_MONO8          # VERIFY
             self._check(ueye.is_SetColorMode(h, mode), "is_SetColorMode")       # VERIFY
             self._bpp = 24 if rgb else 8
@@ -300,6 +324,45 @@ class UeyeCamera:
         self._check(ue.is_PixelClock(self._h, ue.IS_PIXELCLOCK_CMD_GET, v, ctypes.sizeof(v)),
                     "is_PixelClock(GET)")                                       # VERIFY
         return float(v.value)
+
+    def pixel_clocks_mhz(self) -> list[int]:
+        """The pixel clocks (MHz) this camera offers: its discrete LIST, or,
+        when it reports none (number 0), every step of its RANGE. [] if the
+        camera answers neither -- then a SET is tried as asked."""
+        ue = self._ue
+        try:
+            n = ue.UINT()
+            self._check(ue.is_PixelClock(self._h, ue.IS_PIXELCLOCK_CMD_GET_NUMBER, n,
+                                         ctypes.sizeof(n)), "is_PixelClock(GET_NUMBER)")  # VERIFY
+            count = int(n.value)
+            if count > 0:
+                lst = (ue.UINT * count)()
+                self._check(ue.is_PixelClock(self._h, ue.IS_PIXELCLOCK_CMD_GET_LIST, lst,
+                                             ctypes.sizeof(lst)),
+                            "is_PixelClock(GET_LIST)")                          # VERIFY
+                return sorted(int(v) for v in lst)
+            rng = (ue.UINT * 3)()                  # min, max, increment (MHz)
+            self._check(ue.is_PixelClock(self._h, ue.IS_PIXELCLOCK_CMD_GET_RANGE, rng,
+                                         ctypes.sizeof(rng)), "is_PixelClock(GET_RANGE)")  # VERIFY
+            lo, hi, inc = int(rng[0]), int(rng[1]), max(1, int(rng[2]))
+            return list(range(lo, hi + 1, inc))
+        except UeyeError:
+            return []
+
+    def _set_pixel_clock(self, want: float) -> None:
+        """Set the pixel clock to the allowed value nearest `want` (the API
+        takes whole MHz). A snap is reported through open_warnings."""
+        ue = self._ue
+        allowed = self.pixel_clocks_mhz()
+        pick = min(allowed, key=lambda v: (abs(v - want), v)) if allowed else int(round(want))
+        if abs(pick - want) > 1e-9:
+            offered = (f"; the camera offers {allowed[0]}..{allowed[-1]} MHz"
+                       if allowed else "")
+            self.open_warnings.append(f"pixel clock {want:g} MHz is not available: "
+                                      f"set {pick} MHz instead{offered}")
+        v = ue.UINT(int(pick))
+        self._check(ue.is_PixelClock(self._h, ue.IS_PIXELCLOCK_CMD_SET, v, ctypes.sizeof(v)),
+                    "is_PixelClock(SET)")                                       # VERIFY
 
     # ---- the picture -------------------------------------------------------
     def grab(self, timeout_s: float) -> np.ndarray:

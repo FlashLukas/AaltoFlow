@@ -484,7 +484,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self._last_acq = smp.get("acq_id")
             if smp.get("aborted"):
                 self.sample_label.setText(f"#{smp.get('acq_id')}: aborted")
+            elif smp.get("failed"):
+                # ended after repeated grab failures; the reason is in the tooltip
+                self.sample_label.setText(f"#{smp.get('acq_id')}: FAILED (no picture)")
+                self.sample_label.setToolTip(str(smp.get("error", "")))
             else:
+                self.sample_label.setToolTip("")
                 self.sample_label.setText(
                     f"#{smp.get('acq_id')}: {_fmt(smp.get('exposure_ms'), '.3f')} ms, gain "
                     f"{smp.get('gain')}, mean {_fmt(smp.get('mean'), '.1f')}, max "

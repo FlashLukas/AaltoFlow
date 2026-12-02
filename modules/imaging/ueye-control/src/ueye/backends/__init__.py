@@ -9,4 +9,5 @@ def real_backend(cfg):
     never disagree about it. The import stays inside."""
     from .ueye import UeyeCamera
     h = cfg.hardware
-    return UeyeCamera(camera_id=h.camera_id, serial=h.serial, color=h.color)
+    return UeyeCamera(camera_id=h.camera_id, serial=h.serial, color=h.color,
+                      pixel_clock_mhz=h.pixel_clock_MHz)

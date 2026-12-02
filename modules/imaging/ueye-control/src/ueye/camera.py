@@ -32,6 +32,22 @@ Threads and locks, the suite's rules:
   * Clearing `acquiring` and publishing the sample happen in ONE critical
     section (gotcha #28): no status frame can say "#n done" while the sample
     is still #n-1.
+
+When grabs FAIL (found on the MO PC, 2026-12-02: behind a USB hub every grab
+returned a transfer error, and the log got one "grab failed" line per attempt
+while a snapshot retried for ever):
+  * one error EVENT when a bad stretch starts, `hw_error` set for as long as
+    it lasts, one info event "grabbing again" when a grab works -- nothing in
+    between; a pause of FAIL_BACKOFF_S between attempts, so a dead link does
+    not spin. While failing the thread keeps trying even with live view off,
+    so `hw_error` clears by itself once the link is back (a scan paused on it
+    then goes on).
+  * a snapshot that saw `acquisition.snapshot_retries` failed grabs in a row
+    is ENDED as failed: the sample says `failed` + `error`, its numbers are
+    NaN, it has no picture -- latched together with `acquiring` false (gotcha
+    #28). A scan waiting for that id therefore stops waiting, and its
+    detectors read NaN (or an error for the image), never the previous frame;
+    `hw_error` is still set, so scan-core pauses the scan on it.
 """
 
 from __future__ import annotations
@@ -123,6 +139,9 @@ def _finite(value, what: str) -> float:
 
 
 class Camera:
+    #: seconds between two attempts while grabs fail (tests set 0)
+    FAIL_BACKOFF_S = 0.5
+
     def __init__(self, backend, cfg: Config | None = None, clock=time.monotonic):
         self.backend = backend
         self.cfg = cfg or Config()
@@ -133,7 +152,7 @@ class Camera:
         self._connected = False
         self._info: dict = {}
         self._hw_error = ""
-        self._last_err_emit = -1e9
+        self._failing = False             # inside a stretch of failed grabs
 
         # camera state as last READ from the camera
         self._exp = _NAN
@@ -179,19 +198,25 @@ class Camera:
         with self._hw:
             self.backend.open()
             info = dict(self.backend.info())
+            warnings = list(getattr(self.backend, "open_warnings", []) or [])
         self._info = info
         self._connected = True
         self._emit("info", f"connected: {info.get('model', '?')} S/N {info.get('serial', '?')}, "
                            f"{info.get('width')} x {info.get('height')}"
                            + (", colour" if info.get("color") else ", mono"))
+        for w in warnings:                       # e.g. a pixel clock snapped
+            self._emit("warn", w)
         self._read_settings()
         with self._lock:
             self._exp_set, self._gain_set, self._fps_set = self._exp, self._gain, self._fps
             self._live = bool(self.cfg.view.live_at_start)
-        # Lukas's rule (2026-09-27): read the state at start, change nothing.
+        # Lukas's rule (2026-09-27): read the state at start, change nothing
+        # (the pixel clock is the one exception, and only when the config asks)
+        asked = float(self.cfg.hardware.pixel_clock_MHz or 0)
         self._emit("info", f"adopted the camera's settings: exposure {self._exp:.4g} ms, "
                            f"gain {self._gain}, {self._fps:.4g} fps, "
-                           f"pixel clock {self._pclk:.4g} MHz")
+                           f"pixel clock {self._pclk:.4g} MHz"
+                           + (" (set from hardware.pixel_clock_MHz)" if asked > 0 else ""))
         if run:
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="ueye-grab", daemon=True)
@@ -318,6 +343,8 @@ class Camera:
                 s = self._sample
                 if s.get("aborted"):
                     raise ValueError(f"snapshot #{s['acq_id']} was aborted")
+                if s.get("failed"):
+                    raise ValueError(f"snapshot #{s['acq_id']} failed: {s.get('error', '?')}")
                 if self._sample_frame is None:
                     raise ValueError("no snapshot latched yet")
                 meta, frame = dict(s), self._sample_frame
@@ -436,16 +463,17 @@ class Camera:
         try:
             self._apply_pending()
             with self._lock:
-                wanted = self._acq is not None or self._live
+                # while failing, keep trying even with nothing asked for, so
+                # hw_error clears by itself when the camera works again
+                wanted = self._acq is not None or self._live or self._failing
             if not wanted:
                 time.sleep(0.02)
                 return False
             return self._grab_once()
         except Exception as exc:              # never let the grab thread die
-            with self._lock:
-                self._grabbing = False
-            self._report_hw_error(exc)
-            time.sleep(0.5)
+            self._on_failure(exc)
+            if self.FAIL_BACKOFF_S > 0:
+                self._stop.wait(self.FAIL_BACKOFF_S)   # a dead link must not spin
             return False
 
     def _apply_pending(self) -> None:
@@ -518,6 +546,7 @@ class Camera:
         with self._lock:
             self._grabbing = False
             self._hw_error = ""
+            recovered, self._failing = self._failing, False
             self._frame_id += 1
             if self._last_done is not None and t1 - self._last_done < 5.0:
                 inst = 1.0 / max(t1 - self._last_done, 1e-6)
@@ -537,6 +566,8 @@ class Camera:
                 self._sample_frame = frame
                 self._acq = None                 # same critical section (gotcha #28)
                 latched = dict(self._sample)
+        if recovered:
+            self._emit("info", "grabbing again")
         if latched is not None and latched.get("saturated"):
             self._emit("warn", f"snapshot #{latched['acq_id']}: SATURATED (a pixel at "
                                f"{FULL_SCALE}): shorten the exposure or lower the gain")
@@ -557,6 +588,9 @@ class Camera:
         c = self.cfg
         c.scan.image_binning = int(_clamp(int(c.scan.image_binning), 1,
                                           max(1, int(c.limits.binning_max)))[0])
+        c.acquisition.snapshot_retries = max(1, int(c.acquisition.snapshot_retries))
+        pclk = float(c.hardware.pixel_clock_MHz or 0.0)
+        c.hardware.pixel_clock_MHz = pclk if math.isfinite(pclk) and pclk > 0 else 0.0
         a = c.analysis
         a.roi_x, a.roi_y = max(0, int(a.roi_x)), max(0, int(a.roi_y))
         a.roi_w, a.roi_h = max(0, int(a.roi_w)), max(0, int(a.roi_h))
@@ -565,14 +599,34 @@ class Camera:
         for name, (lo, hi) in SIM_LIMITS.items():
             setattr(c.sim, name, _clamp(float(getattr(c.sim, name)), lo, hi)[0])
 
-    def _report_hw_error(self, exc: Exception) -> None:
+    def _on_failure(self, exc: Exception) -> None:
+        """A step failed (a grab, or sending a setting). Announce it ONCE per
+        bad stretch, keep hw_error set, and end a snapshot that has now
+        failed `acquisition.snapshot_retries` times in a row."""
         msg = f"{type(exc).__name__}: {exc}"
+        retries = max(1, int(self.cfg.acquisition.snapshot_retries))
+        failed = None
         with self._lock:
+            self._grabbing = False
             self._hw_error = msg
-        now = self._clock()
-        if now - self._last_err_emit >= 5.0:      # rate-limit: one event per 5 s
-            self._last_err_emit = now
-            self._emit("error", f"grab failed: {msg}")
+            first, self._failing = not self._failing, True
+            a = self._acq
+            if a is not None:
+                a["fails"] = a.get("fails", 0) + 1
+                if a["fails"] >= retries:
+                    # ONE critical section with the id (gotcha #28): whoever
+                    # sees "acquiring" false for this id sees the failed sample
+                    self._acq = None
+                    self._sample = {"acq_id": a["id"], "failed": True, "error": msg,
+                                    "attempts": a["fails"], "time": time.time(),
+                                    "mean": _NAN, "max": _NAN, "saturated": _NAN}
+                    self._sample_frame = None
+                    failed = (a["id"], a["fails"])
+        if first:
+            self._emit("error", f"grab failed: {msg} -- retrying every "
+                                f"{self.FAIL_BACKOFF_S:g} s; the next message is when it works again")
+        if failed is not None:
+            self._emit("error", f"snapshot #{failed[0]} FAILED after {failed[1]} attempts: {msg}")
 
     def _emit(self, level: str, msg: str) -> None:
         self._on_event(level, msg)

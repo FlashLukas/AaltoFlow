@@ -32,7 +32,13 @@ IS_GET_FRAMERATE = 0x8000
 IS_EXPOSURE_CMD_GET_EXPOSURE = 7
 IS_EXPOSURE_CMD_GET_EXPOSURE_RANGE = 8
 IS_EXPOSURE_CMD_SET_EXPOSURE = 12
-IS_PIXELCLOCK_CMD_GET = 4
+# pyueye 4.96.952's PIXELCLOCK_CMD values
+IS_PIXELCLOCK_CMD_GET_NUMBER = 1
+IS_PIXELCLOCK_CMD_GET_LIST = 2
+IS_PIXELCLOCK_CMD_GET_RANGE = 3
+IS_PIXELCLOCK_CMD_GET = 5
+IS_PIXELCLOCK_CMD_SET = 6
+IS_TRANSFER_ERROR = 178
 
 
 class SENSORINFO(ctypes.Structure):
@@ -57,10 +63,12 @@ def UEYE_CAMERA_LIST(uci=(UEYE_CAMERA_INFO * 1)):
 class FakeUeye:
     """One fake driver with `cameras` = [(camera_id, serial, model)]."""
 
-    WRITES = ("is_Exposure(SET)", "is_SetHardwareGain(SET)", "is_SetFrameRate(SET)")
+    WRITES = ("is_Exposure(SET)", "is_SetHardwareGain(SET)", "is_SetFrameRate(SET)",
+              "is_PixelClock(SET)")
 
     def __init__(self, cameras=((1, "4002000001", "UI124xLE-M"),), width=64, height=48,
-                 color=False, fail_init=False, exposure=7.5, gain=12, fps=15.0):
+                 color=False, fail_init=False, exposure=7.5, gain=12, fps=15.0,
+                 pixel_clock=24, pixel_clocks=(7, 10, 14, 18, 24, 30, 35)):
         self.cameras = list(cameras)
         self.width, self.height, self.color = width, height, color
         self.fail_init = fail_init
@@ -70,6 +78,9 @@ class FakeUeye:
         self.mode = None
         self.pitch_pad = 8                       # a padded pitch, like a real driver
         self.frame_no = 0
+        self.pixel_clock = pixel_clock
+        self.pixel_clocks = list(pixel_clocks)   # [] -> the camera reports a RANGE
+        self.freeze_ret = 0                      # e.g. 178 = every grab fails
 
     # -- the module object the backend imports -------------------------------------
     def module(self) -> types.ModuleType:
@@ -79,6 +90,8 @@ class FakeUeye:
                      "IS_GET_MASTER_GAIN", "IS_IGNORE_PARAMETER", "IS_GET_FRAMERATE",
                      "IS_EXPOSURE_CMD_GET_EXPOSURE", "IS_EXPOSURE_CMD_GET_EXPOSURE_RANGE",
                      "IS_EXPOSURE_CMD_SET_EXPOSURE", "IS_PIXELCLOCK_CMD_GET",
+                     "IS_PIXELCLOCK_CMD_GET_NUMBER", "IS_PIXELCLOCK_CMD_GET_LIST",
+                     "IS_PIXELCLOCK_CMD_GET_RANGE", "IS_PIXELCLOCK_CMD_SET",
                      "SENSORINFO", "UEYE_CAMERA_INFO", "UEYE_CAMERA_LIST"):
             setattr(m, name, globals()[name])
         for name in dir(self):
@@ -178,11 +191,27 @@ class FakeUeye:
         return 0
 
     def is_PixelClock(self, h, cmd, v, size):
-        v.value = 30
+        if cmd == IS_PIXELCLOCK_CMD_GET:
+            v.value = self.pixel_clock
+        elif cmd == IS_PIXELCLOCK_CMD_GET_NUMBER:
+            v.value = len(self.pixel_clocks)
+        elif cmd == IS_PIXELCLOCK_CMD_GET_LIST:
+            assert size == ctypes.sizeof(ctypes.c_uint) * len(self.pixel_clocks)
+            for i, c in enumerate(self.pixel_clocks):
+                v[i] = c
+        elif cmd == IS_PIXELCLOCK_CMD_GET_RANGE:
+            v[0], v[1], v[2] = 5, 35, 1
+        elif cmd == IS_PIXELCLOCK_CMD_SET:
+            self.calls.append("is_PixelClock(SET)")
+            self.pixel_clock = int(v.value)
+        else:
+            return 125                                     # IS_INVALID_PARAMETER
         return 0
 
     def is_FreezeVideo(self, h, wait):
         self.calls.append("is_FreezeVideo")
+        if self.freeze_ret:
+            return self.freeze_ret
         self.frame_no += 1
         return 0
 

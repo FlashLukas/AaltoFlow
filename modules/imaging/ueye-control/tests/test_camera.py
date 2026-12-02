@@ -267,6 +267,7 @@ def test_no_frame_yet_is_a_clear_error_and_status_never_touches_hardware():
 def test_a_grab_error_is_reported_and_the_thread_survives(monkeypatch):
     cam, sim, events = _cam(live=True)
     monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr(Camera, "FAIL_BACKOFF_S", 0.0)
 
     def broken(timeout):
         raise RuntimeError("USB gone")

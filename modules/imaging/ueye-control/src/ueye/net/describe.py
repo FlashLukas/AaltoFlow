@@ -155,8 +155,10 @@ def build_manifest(cam) -> dict:
                 "separate snapshot)."),
         _p("pixel_clock", "Pixel clock", "indicator", "float", unit="MHz", group="Camera",
            order=40, decimals=1, read_path=["pixel_clock_MHz"],
-           help="Sensor read-out clock as the camera reports it (MHz). Read only: "
-                "the module leaves it at the camera's setting."),
+           help="Sensor read-out clock as the camera reports it (MHz). Not "
+                "settable while running: it is set when the camera opens, from "
+                "Settings > hardware > pixel_clock_MHz (0 = the driver default). "
+                "Lower it (e.g. 7) if every grab fails with a transfer error."),
         _p("live", "Live view", "control", "bool", group="Camera", order=50,
            read_path=["live"], set={"verb": "set_live", "arg": "on"},
            settle={"policy": "echoes", "key": "live"},
@@ -275,7 +277,8 @@ def build_manifest(cam) -> dict:
                 "camera (between two frames)."),
         _p("hw_error", "Error", "indicator", "string", group="Status", order=8,
            read_path=["hw_error"],
-           help="Last hardware error message; empty when all is well."),
+           help="Last hardware error message; empty when all is well. Stays set "
+                "while grabs keep failing and clears at the first good frame."),
     ]
 
     # Bounds that are not known must not appear as NaN.

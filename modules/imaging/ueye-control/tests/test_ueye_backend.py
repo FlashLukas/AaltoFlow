@@ -41,7 +41,7 @@ def test_the_brain_adopts_and_writes_nothing_at_start(monkeypatch):
     st = brain.status()
     assert (st.exposure_ms, st.gain, st.frame_rate_fps) == (7.5, 12, 15.0)
     assert (st.exposure_set_ms, st.gain_set) == (7.5, 12)   # adopted as the echo too
-    assert st.pixel_clock_MHz == 30
+    assert st.pixel_clock_MHz == 24                # the driver's, untouched
     assert not any(c in fake.calls for c in FakeUeye.WRITES)
     brain.shutdown()
 

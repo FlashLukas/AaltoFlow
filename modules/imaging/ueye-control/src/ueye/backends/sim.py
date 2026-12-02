@@ -19,7 +19,11 @@ import numpy as np
 from ..config import Config
 
 WIDTH, HEIGHT = 1280, 1024
-PIXEL_CLOCK_MHZ = 30.0           # a UI-124xLE default (VERIFY on the real one)
+PIXEL_CLOCK_MHZ = 24             # the driver default seen on a UI124xSE-C (MO PC)
+# the clocks the simulated camera offers (MHz); a real UI-124x reports its own
+# list (is_PixelClock GET_LIST). Gaps on purpose, so snapping is visible.
+PIXEL_CLOCKS_MHZ = (7, 10, 14, 18, 24, 30, 35)
+MAX_FPS_AT_DEFAULT_CLOCK = 25.0  # the fastest frame rate scales with the clock
 READOUT_MS = 2.0                 # added to every grab
 
 
@@ -47,13 +51,30 @@ class SimulatedCamera:
         self._exp = self.INITIAL_EXPOSURE_MS
         self._gain = self.INITIAL_GAIN
         self._fps = self.INITIAL_FPS
+        self._pclk = PIXEL_CLOCK_MHZ
+        self.open_warnings: list[str] = []
         self._scene = None
         self._scene_key = None
         self.grabs = 0
 
     # ---- lifecycle ---------------------------------------------------------
     def open(self) -> None:
+        """Like the real camera: the only setting written at open is the
+        pixel clock, and only when hardware.pixel_clock_MHz > 0."""
         self._open = True
+        self.open_warnings = []
+        want = float(getattr(self.cfg.hardware, "pixel_clock_MHz", 0.0) or 0.0)
+        if want > 0:
+            pick = min(PIXEL_CLOCKS_MHZ, key=lambda v: (abs(v - want), v))
+            if abs(pick - want) > 1e-9:
+                self.open_warnings.append(
+                    f"pixel clock {want:g} MHz is not available: set {pick} MHz instead; "
+                    f"the camera offers {PIXEL_CLOCKS_MHZ[0]}..{PIXEL_CLOCKS_MHZ[-1]} MHz")
+            self._pclk = pick
+            # a uEye lowers the frame rate (and with it the longest exposure)
+            # when a slower clock cannot deliver it
+            self._fps = min(self._fps, self.frame_rate_range()[1])
+            self._exp = min(self._exp, self.exposure_range_ms()[1])
 
     def close(self) -> None:
         self._open = False
@@ -87,7 +108,7 @@ class SimulatedCamera:
         return self._fps
 
     def frame_rate_range(self):
-        return 0.5, 25.0
+        return 0.5, round(MAX_FPS_AT_DEFAULT_CLOCK * self._pclk / PIXEL_CLOCK_MHZ, 3)
 
     def set_frame_rate(self, fps: float) -> float:
         lo, hi = self.frame_rate_range()
@@ -97,7 +118,7 @@ class SimulatedCamera:
         return self._fps
 
     def pixel_clock_mhz(self) -> float:
-        return PIXEL_CLOCK_MHZ
+        return float(self._pclk)
 
     # ---- the picture -------------------------------------------------------
     def _base(self) -> np.ndarray:

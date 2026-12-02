@@ -21,9 +21,9 @@ Ports **5645** (commands) / **5646** (status).
 | scan detectors | `image` (2-D, b x b binned, default b = 4 -> 320 x 256), `mean`, `max`, `saturated` -- all from one snapshot |
 
 At start it **adopts** what the camera is set to and changes nothing (exposure,
-gain, frame rate, pixel clock are read, not written). Opening a uEye does need
-two writes: the colour mode and the image memory (see CLAUDE notes / backend
-docstring).
+gain and frame rate are read, not written). Opening a uEye does need two
+writes: the colour mode and the image memory -- plus the pixel clock, but only
+when `hardware.pixel_clock_MHz` is set (see below and the backend docstring).
 
 ## Run
 
@@ -54,6 +54,27 @@ Per-PC settings go in `ueye.ini` next to `pyproject.toml` (not in git), e.g.
 serial = 4002xxxxxx
 color = mono
 ```
+
+### If every grab fails (transfer error 178)
+
+The pixel clock sets how fast a frame's bytes must cross the USB link. Behind a
+USB hub the driver's default (24 MHz on a UI-124xSE) can be too fast: every grab
+then fails with `IS_TRANSFER_ERROR` (178) and the status shows it in `hw_error`.
+Lower the clock in `ueye.ini` (or Settings > Hardware) and restart the service:
+
+```ini
+[hardware]
+pixel_clock_MHz = 7      ; 0 = keep the driver default
+```
+
+A value the camera does not offer is snapped to the nearest one it does (warn
+event). A lower clock also lowers the fastest frame rate (~4 fps at 7 MHz on a
+UI-124xSE-C). Plugging the camera straight into the PC is the other fix.
+
+While grabs fail the log shows ONE error, then "grabbing again" when a frame
+arrives. A snapshot that fails `acquisition.snapshot_retries` (default 3) times
+in a row ends as **failed** (no picture, NaN detectors, an error event), so a
+scan pauses on the error instead of waiting for ever.
 
 ## Wire (beyond the universal verbs)
 

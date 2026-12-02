@@ -59,9 +59,14 @@ class Analysis:
 @dataclass
 class Acquisition:
     """timeout_s -- the least a client waits for one snapshot; long exposures
-    get more automatically (describe)."""
+    get more automatically (describe).
+    snapshot_retries -- failed grabs in a row after which a snapshot is ENDED
+    as failed (a sample marked failed, NaN detectors, an error event) instead
+    of retrying for ever. Why: on a dead USB link every grab fails, and a scan
+    waiting for "acquiring = false" would otherwise hang until its timeout."""
 
     timeout_s: float = 10.0
+    snapshot_retries: int = 3
 
 
 @dataclass
@@ -103,12 +108,20 @@ class Hardware:
                  sensor delivers 8-bit grey) or "rgb".
     grab_timeout_s -- how long past the exposure to wait for a frame before
                  calling it a hardware error.
+    pixel_clock_MHz -- sensor read-out clock set when the camera OPENS; 0 =
+                 keep the driver default. Lower it (e.g. 7) if every grab
+                 fails with a transfer error (178) -- typical behind a USB hub:
+                 the clock sets how fast the frame's bytes must cross the USB
+                 link. A value the camera does not offer is snapped to the
+                 nearest one it does (warn event). A lower clock also lowers
+                 the fastest frame rate.
     """
 
     camera_id: int = 0
     serial: str = ""
     color: str = "auto"
     grab_timeout_s: float = 5.0
+    pixel_clock_MHz: float = 0.0
 
 
 @dataclass

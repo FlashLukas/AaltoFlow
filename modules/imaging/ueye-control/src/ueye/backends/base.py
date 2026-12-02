@@ -30,8 +30,11 @@ class CameraBackend(Protocol):
 
     def open(self) -> None:
         """Connect and READ the camera's state. Writes only what a uEye cannot
-        deliver an image without (colour mode, image memory) -- no exposure,
-        gain or frame rate (adopt-on-start rule, 2026-09-27)."""
+        deliver an image without (colour mode, image memory) plus the pixel
+        clock when hardware.pixel_clock_MHz > 0 -- no exposure, gain or frame
+        rate (adopt-on-start rule, 2026-09-27). Anything worth a warning
+        (a pixel clock snapped to an allowed value) is left in the backend's
+        `open_warnings` list for the brain to announce."""
 
     def close(self) -> None:
         """Disconnect. Safe to call more than once and on a crash."""
@@ -65,7 +68,8 @@ class CameraBackend(Protocol):
         """Set it; returns the rate the camera actually took."""
 
     def pixel_clock_mhz(self) -> float:
-        """Read only here: the sensor read-out clock (MHz)."""
+        """The sensor read-out clock now (MHz). Set only at open, from
+        hardware.pixel_clock_MHz (0 = the driver default stays)."""
 
     def grab(self, timeout_s: float) -> np.ndarray:
         """Expose ONE new frame and return it: uint8 HxW (mono) or HxWx3 (RGB).

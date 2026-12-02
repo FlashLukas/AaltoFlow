@@ -33,13 +33,17 @@ _HINTS = {
     "analysis": "Region (sensor pixels) the mean / max detectors look at; "
                 "roi_w or roi_h = 0 means the whole frame.",
     "acquisition": "timeout_s: the least a client waits for one snapshot; long "
-                   "exposures get more automatically.",
+                   "exposures get more automatically. snapshot_retries: failed grabs "
+                   "in a row after which a snapshot ends as FAILED (no picture, NaN "
+                   "detectors) instead of retrying for ever.",
     "saving": "folder: where Save picture writes when no folder is given "
               "(empty = the module's pictures folder).",
     "sim": "SIMULATOR only: the pretend scene, in counts per ms of exposure at gain 0.",
     "hardware": "REAL camera only (--real), read when it connects: restart the service "
                 "after a change. serial wins over camera_id (0 = first camera). "
-                "color: auto, mono or rgb.",
+                "color: auto, mono or rgb. pixel_clock_MHz: 0 = the driver default; "
+                "lower it (e.g. 7) if every grab fails with a transfer error (178) "
+                "-- typical behind a USB hub.",
     "limits": "The envelope every setpoint is clamped to, on top of the camera's own "
               "live limits.",
     "ui": "theme: dark or light. Applies the next time the GUI starts.",
