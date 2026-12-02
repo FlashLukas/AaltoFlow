@@ -1,0 +1,20 @@
+# module.toml -- how the suite finds this module (INSTRUMENT_MODULE_GUIDE.md section 11).
+# Identity only; the variables come from the running service's `describe`.
+
+[module]
+key = "ls331"
+name = "Temperature controller"
+description = "Lake Shore 331 cryogenic temperature controller: 2 sensor inputs, 2 control loops, setpoint in K"
+category = "environment"
+tags = ["temperature", "cryostat", "lakeshore", "gpib", "serial"]
+icon = "icon.svg"
+order = 440
+
+[ports]
+cmd = 5643
+pub = 5644
+
+[run]
+service = "scripts/run_service.py"
+gui = "scripts/run_gui.py"
+start_after = []
