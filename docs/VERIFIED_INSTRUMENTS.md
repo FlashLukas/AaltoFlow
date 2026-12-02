@@ -36,6 +36,8 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`vna`](../modules/detector/vna-control) `--driver s5085` | Copper Mountain S5085 (S2VNA 24.3.4) | **verified** (connect = look, the analyser's limits and state adopted, sweeps read, S11 and the switch to S21 equal point for point to S2VNA's own markers; S11 + S21 from ONE sweep, both equal to S2VNA's Tr1 / Tr2 markers; no transmission path on the rig yet) | 2026-11-10 |
 | [`kim001`](../modules/motion/kim001-control) | Thorlabs KIM001 + PIA13 (objective focus) | **partly verified** (opens by serial, adopts without writing, step moves both ways and seen to move; client status fix and the 74 prefix not yet re-run) | 2026-11-10 |
 | [`agilis`](../modules/motion/agilis-control) | Newport AG-UC2 + 2 x AG-LS25 | **partly verified** (start / adopt, step moves both axes with status polled during them, stop at rest -- after the rewrite to Newport's one-command-per-write rule; limit switch, step size, jog not yet) | 2026-11-10 |
+| [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS-nIR / nIR2) | **partly verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, pinned crystal, overlap rule on one crystal, shutdown; crystal SWITCH failed with a NAK -- fix c273303 not yet re-tested) | 2026-12-02 |
+| [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
 | scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
 | all others | -- | simulation only | -- |
 
@@ -731,3 +733,32 @@ vna (drivers pna = Keysight PNA-X, cmt = Copper Mountain C1209, s5085 = Copper
 Mountain S5085, harogic = Harogic PNB-60; only librevna is verified),
 windfreak, zpiezo. The per-module hardware checklists are in
 [`DEVELOPER_NOTES.md`](DEVELOPER_NOTES.md) section 11 and each module's README.
+
+## superk -- NKT SuperK EXTREME + SELECT (MO setup)
+
+**Checked (2026-12-02, commit 805c7a2, a person at the setup):** start found the
+EXTREME (bus address 15), the RF driver (6, internal) and the SELECT (16) by
+type and adopted emission, RF, power, crystal and all lines without writing;
+emission on/off (0x30 = 0 / 3, read back on status bit 0, "starting" for ~0.3 s);
+RF on/off (RF driver 0x30); a line's wavelength / amplitude read back (not yet
+checked optically); the pinned crystal (`crystal_index`) refusing a wavelength
+outside it; the overlap rule on the active crystal; `shutdown` (emission and RF
+off, watchdog 0x36 = 10). `check_modules --live` 30/0.
+
+**Caveats found on the hardware:**
+- The RF driver reports VIS-nIR as **500-810 nm** (0x34/0x35 in pm), not NKT's
+  generic 900 nm. The real overlap with nIR2 may be only 800-810 nm, so a
+  switch wavelength of 828 nm falls back to the overlap's midpoint.
+- The crystal switch was refused: the SELECT NAKed (result 4) the RF-switch
+  write (0x34 = 1) right after RF off. The old MO program waited 1 s between RF
+  off and the switch; c273303 does the same, retries a NAK and logs a failed
+  switch. Not re-tested yet.
+
+## ls331 -- Lake Shore 331S (MO setup)
+
+**Checked (2026-12-02, commit 3cbf0ee):** the real service on GPIB0::10 answers
+with `LSCI,MODEL331S,...` (model check passes) and reads input A. Input B has no
+sensor: its status flips between 96 (units zero) and 32 (T over range); since
+3cbf0ee that is one warning per bad stretch instead of an error at every flip.
+Loops, heater, ramp and the settle a scan waits on are not tried yet.
+
