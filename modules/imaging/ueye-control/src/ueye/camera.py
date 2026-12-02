@@ -4,7 +4,12 @@ Deliberately small (Lukas, 2026-12-02: "simplest possible camera module ...
 just for image acquisition ... few settings as exposure"). It does three things:
 
   SETTINGS   exposure (ms), gain (master gain 0..100) and frame rate (fps).
-             A setter clamps the value to the camera's LIVE limits (and the
+             A frame cannot expose longer than it lasts: an exposure longer
+             than the chosen frame rate allows LOWERS the frame rate just
+             enough, and a shorter one brings the chosen rate back (asked for
+             on the MO PC, 2026-12-02). An explicit frame-rate change still
+             wins: it shortens a too-long exposure, with a warning.
+             A setter clamps the value to the camera's limits (and the
              config's envelope), stores it as a REQUEST and returns at once;
              the grab thread applies it to the camera between two frames.
              Why not apply it in the setter: a frame in progress holds the
@@ -165,6 +170,10 @@ class Camera:
         self._exp_set = _NAN
         self._gain_set = 0
         self._fps_set = _NAN
+        # the frame rate the USER chose (set_frame_rate, or adopted at start).
+        # _fps_set may be LOWER while a long exposure needs a longer frame;
+        # it returns to this value when the exposure allows (set_exposure).
+        self._fps_user = _NAN
         self._pending: dict = {}
 
         self._live = False
@@ -209,6 +218,7 @@ class Camera:
         self._read_settings()
         with self._lock:
             self._exp_set, self._gain_set, self._fps_set = self._exp, self._gain, self._fps
+            self._fps_user = self._fps
             self._live = bool(self.cfg.view.live_at_start)
         # Lukas's rule (2026-09-27): read the state at start, change nothing
         # (the pixel clock is the one exception, and only when the config asks)
@@ -244,13 +254,46 @@ class Camera:
     # ---- settings (each clamps, stores a REQUEST, reports) -----------------------
 
     def exposure_limits(self) -> tuple[float, float]:
-        """The exposure a setter accepts now: the camera's live range (which
-        follows the frame rate) inside the config's envelope."""
+        """The exposure a setter accepts: from the camera's shortest exposure
+        up to its LONGEST one, i.e. the exposure at its SLOWEST frame rate,
+        inside the config's envelope.
+
+        A frame cannot expose longer than it lasts, so the camera's own range
+        follows the frame rate. Asked on the MO PC (2026-12-02): "I cannot get
+        any higher exposure than 200 ms ... this should automatically change
+        fps then". So the setter allows the whole range, and set_exposure
+        lowers the frame rate when an exposure needs a longer frame."""
         lim = self.cfg.limits
         lo, hi, _ = self._exp_range
+        fps_lo = self._fps_range[0]
+        if math.isfinite(fps_lo) and fps_lo > 0:
+            hi = 1000.0 / fps_lo - self._frame_overhead_ms()
         lo = max(lo, lim.exposure_min_ms) if math.isfinite(lo) else lim.exposure_min_ms
         hi = min(hi, lim.exposure_max_ms) if math.isfinite(hi) else lim.exposure_max_ms
         return lo, max(lo, hi)
+
+    def _frame_overhead_ms(self) -> float:
+        """How much shorter than one frame period the longest exposure is, as
+        the camera reports it NOW (frame period minus its longest exposure).
+        A uEye needs a little read-out time per frame: ~0.18 ms on the
+        UI124xSE-C at 7 MHz. 0 when not known yet."""
+        hi, fps = self._exp_range[1], self._fps
+        if math.isfinite(hi) and math.isfinite(fps) and fps > 0:
+            return max(0.0, 1000.0 / fps - hi)
+        return 0.0
+
+    def _fps_for_exposure(self, ms: float) -> float:
+        """The frame rate to run at for an exposure of `ms`: the user's own
+        frame rate when the exposure fits in its frame, otherwise just slow
+        enough for the frame to hold it (with a small margin, because the
+        camera rounds the frame rate to its own steps), never below the
+        camera's slowest. NaN when the frame rate is not known yet."""
+        want = self._fps_user if math.isfinite(self._fps_user) else self._fps
+        if not math.isfinite(want):
+            return _NAN
+        need = 1000.0 / (ms * 1.002 + self._frame_overhead_ms() + 0.05)
+        lo = self._fps_range[0] if math.isfinite(self._fps_range[0]) else 0.1
+        return max(lo, min(want, need))
 
     def frame_rate_limits(self) -> tuple[float, float]:
         lo, hi = self._fps_range
@@ -261,11 +304,29 @@ class Camera:
         return max(0, int(lim.gain_min)), min(100, int(lim.gain_max))
 
     def set_exposure(self, ms: float) -> None:
+        """Request an exposure. If it does not fit in a frame at the frame
+        rate the user chose, the frame rate is lowered just enough (and said
+        so); a later, shorter exposure brings the chosen frame rate back.
+        Both requests go out together: _apply_pending sends the frame rate
+        FIRST, so the camera's range already allows the exposure."""
         v, clamped = _clamp(_finite(ms, "exposure"), *self.exposure_limits())
+        fps_note = ""
         with self._lock:
             self._exp_set = v
             self._pending["exposure_ms"] = v
+            fps = self._fps_for_exposure(v)
+            old = self._fps_set
+            if math.isfinite(fps) and not (math.isfinite(old) and abs(fps - old) < 1e-9):
+                self._fps_set = fps
+                self._pending["fps"] = fps
+                if math.isfinite(self._fps_user) and fps < self._fps_user - 1e-9:
+                    fps_note = (f"frame rate lowered to {fps:.4g} fps so a {v:.4g} ms "
+                                f"exposure fits (chosen: {self._fps_user:.4g} fps)")
+                else:
+                    fps_note = f"frame rate back to {fps:.4g} fps"
         self._said(f"exposure {v:.4g} ms", clamped)
+        if fps_note:
+            self._emit("info", fps_note)
 
     def set_gain(self, gain) -> None:
         v, clamped = _clamp(int(round(_finite(gain, "gain"))), *self.gain_limits())
@@ -278,6 +339,7 @@ class Camera:
         v, clamped = _clamp(_finite(fps, "frame rate"), *self.frame_rate_limits())
         with self._lock:
             self._fps_set = v
+            self._fps_user = v            # an explicit choice: set_exposure returns to it
             self._pending["fps"] = v
         self._said(f"frame rate {v:.4g} fps", clamped)
 

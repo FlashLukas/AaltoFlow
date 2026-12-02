@@ -49,7 +49,9 @@ def test_every_variable_has_help_and_the_right_blocks(cam):
 
 def test_live_limits_and_settle(cam):
     p = _params(cam)
-    assert p["exposure"]["max"] == pytest.approx(49.95)     # one frame at the sim's 20 fps
+    # the longest exposure at the slowest frame rate (0.5 fps): a longer
+    # exposure lowers the frame rate by itself (MO PC, 2026-12-02)
+    assert p["exposure"]["max"] == pytest.approx(1999.95)
     assert (p["frame_rate"]["min"], p["frame_rate"]["max"]) == (0.5, 25.0)
     assert (p["gain"]["min"], p["gain"]["max"]) == (0, 100)
     s = p["exposure"]["settle"]
@@ -82,7 +84,9 @@ def test_revision_moves_with_limits_not_with_values(cam):
     cam.set_frame_rate(10.0)
     cam.step()
     rev1 = build_manifest(cam)["revision"]
-    assert rev1 != rev0                                     # exposure max followed
+    # the exposure range no longer follows the frame rate (it reaches the
+    # slowest frame rate's longest exposure), so no limit moved
+    assert rev1 == rev0
     cam.set_image_binning(2)
     p = _params(cam)
     assert build_manifest(cam)["revision"] != rev1

@@ -82,7 +82,9 @@ def test_setters_only_request_the_grab_thread_applies():
 def test_clamps_warn_and_nan_is_refused():
     cam, _, events = _cam()
     cam.set_exposure(1e6)
-    assert cam.status().exposure_set_ms == pytest.approx(49.95)   # 1 frame at 20 fps
+    # clamped to the camera's longest exposure: one frame at its slowest 0.5 fps
+    assert cam.status().exposure_set_ms == pytest.approx(1999.95)
+    assert cam.status().frame_rate_set_fps == pytest.approx(0.5)  # lowered for it
     cam.set_gain(150)
     cam.set_frame_rate(1000)
     cam.set_image_binning(99)
@@ -103,11 +105,50 @@ def test_a_faster_frame_rate_shortens_the_exposure_and_says_so():
     cam.set_exposure(90.0)
     cam.step()
     assert cam.status().exposure_ms == pytest.approx(90.0)
-    cam.set_frame_rate(25.0)
+    cam.set_frame_rate(25.0)              # an EXPLICIT faster frame rate wins
     cam.step()
     st = cam.status()
-    assert st.exposure_ms == pytest.approx(39.95) and st.exposure_max_ms == pytest.approx(39.95)
+    assert st.exposure_ms == pytest.approx(39.95)          # one frame at 25 fps
+    assert st.frame_rate_fps == pytest.approx(25.0)
     assert any("limited" in m for _, m in events)
+
+
+def test_a_long_exposure_lowers_the_frame_rate_and_a_short_one_restores_it():
+    # Asked on the MO PC (2026-12-02): "I cannot get any higher exposure than
+    # 200 ms ... this should automatically change fps then".
+    cam, _, events = _cam()
+    cam.set_frame_rate(5.0)               # the user's choice: 200 ms frames
+    cam.step()
+    assert cam.status().exposure_max_ms == pytest.approx(1999.95)   # at 0.5 fps
+    cam.set_exposure(900.0)               # does not fit in a 200 ms frame
+    st = cam.status()
+    assert st.exposure_set_ms == 900.0
+    assert st.frame_rate_set_fps < 1000.0 / 900.0          # lowered just enough
+    assert st.frame_rate_set_fps > 1.0
+    cam.step()
+    st = cam.status()
+    assert st.exposure_ms == pytest.approx(900.0)          # NOT clamped by the old 5 fps
+    assert not st.settings_pending
+    assert not any("limited" in m for _, m in events)
+    assert any("frame rate lowered" in m for _, m in events)
+    cam.set_exposure(50.0)                # fits in a 200 ms frame again
+    cam.step()
+    st = cam.status()
+    assert st.exposure_ms == pytest.approx(50.0)
+    assert st.frame_rate_fps == pytest.approx(5.0)         # the chosen rate is back
+    assert any("frame rate back to 5 fps" in m for _, m in events)
+
+
+def test_an_exposure_that_fits_leaves_the_frame_rate_alone():
+    cam, _, events = _cam()
+    cam.set_frame_rate(5.0)
+    cam.step()
+    n = len(events)
+    cam.set_exposure(150.0)
+    assert "fps" not in cam._pending                       # nothing to change
+    cam.step()
+    assert cam.status().frame_rate_fps == pytest.approx(5.0)
+    assert not any("frame rate" in m for _, m in events[n:])
 
 
 def test_snapshot_ids_count_up_and_latch_together():

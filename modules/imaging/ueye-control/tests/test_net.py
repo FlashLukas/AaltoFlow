@@ -118,10 +118,13 @@ def test_save_frame_over_the_wire(service_and_client, tmp_path):
     assert p.endswith("wire.png") and imaging.decode_png(open(p, "rb").read()).shape == (1024, 1280)
 
 
-def test_describe_rev_follows_the_frame_rate(service_and_client):
+def test_describe_rev_follows_a_limit(service_and_client):
+    # the binning sets the image's shape and maximum. (The frame rate no
+    # longer moves a limit: the exposure range reaches the slowest frame
+    # rate's longest exposure, MO PC 2026-12-02.)
     _, cli = service_and_client
     rev0 = cli.describe()["revision"]
-    cli.set_frame_rate(10.0)
+    cli.set_image_binning(2)
     s = _wait(lambda s: s.describe_rev not in (None, rev0), cli, timeout=3.0)
     assert s.describe_rev != rev0
     assert s.describe_rev == cli.describe()["revision"]

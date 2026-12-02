@@ -18,8 +18,9 @@ ONE `snapshot`, waits for THAT number (acq_id, gotcha #17), then reads
   * `mean`, `max`, `saturated` -- numbers from the SAME frame (in the ROI of
     Settings > analysis, or the whole frame).
 
-What is dynamic: the exposure range follows the frame rate (a frame cannot
-expose longer than it lasts), the frame-rate range follows the pixel clock,
+What is dynamic: the exposure range reaches up to the longest exposure at the
+slowest frame rate (a longer exposure lowers the frame rate by itself), the
+frame-rate range follows the pixel clock,
 the image's shape and maximum follow the binning, and the snapshot timeout
 follows the exposure. Any change of those changes `revision`, which every
 status frame carries as `describe_rev`, so clients re-fetch.
@@ -136,8 +137,10 @@ def build_manifest(cam) -> dict:
            set={"verb": "set_exposure", "arg": "exposure_ms"},
            settle=applied("exposure_set_ms", 1e-6),
            help="Exposure time of one frame, in ms, as the camera reports it (it "
-                "rounds to its own step). The longest allowed exposure follows "
-                "the frame rate."),
+                "rounds to its own step). Up to the camera's longest exposure, "
+                "at its slowest frame rate: an exposure that does not fit in a "
+                "frame at the chosen frame rate lowers the frame rate by itself, "
+                "and a shorter one brings the chosen frame rate back."),
         _p("gain", "Gain", "control", "int", group="Camera", order=20, step=1,
            min=g_lo, max=g_hi, read_path=["gain"],
            set={"verb": "set_gain", "arg": "gain"}, settle=applied("gain_set", 0.5),
@@ -149,10 +152,12 @@ def build_manifest(cam) -> dict:
            read_path=["frame_rate_fps"],
            set={"verb": "set_frame_rate", "arg": "fps"},
            settle=applied("frame_rate_set_fps", 1e-6),
-           help="Frame-rate setting of the camera (frames/s). It sets the longest "
-                "possible exposure (about 1/frame rate); lowering it allows longer "
-                "exposures. The live view runs slower than this (each frame is a "
-                "separate snapshot)."),
+           help="Frame-rate setting of the camera (frames/s). A frame cannot "
+                "expose longer than it lasts (about 1/frame rate): a longer "
+                "exposure lowers the frame rate by itself, and it comes back to "
+                "the value set here when the exposure allows. Setting a faster "
+                "frame rate shortens a too-long exposure. The live view runs "
+                "slower than this (each frame is a separate snapshot)."),
         _p("pixel_clock", "Pixel clock", "indicator", "float", unit="MHz", group="Camera",
            order=40, decimals=1, read_path=["pixel_clock_MHz"],
            help="Sensor read-out clock as the camera reports it (MHz). Not "

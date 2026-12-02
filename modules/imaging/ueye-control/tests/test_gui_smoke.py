@@ -62,7 +62,7 @@ def test_window_shows_live_frames_and_readouts(app):
         assert "SIMULATED" in win.kind_label.text()
         assert win.live_chk.isChecked()
         # the spin boxes follow the camera's live limits
-        assert win.exp_spin.maximum() == pytest.approx(49.95)
+        assert win.exp_spin.maximum() == pytest.approx(1999.95)   # at the slowest 0.5 fps
         assert win.exp_spin.value() == pytest.approx(12.5)
     finally:
         win.close()

@@ -51,7 +51,9 @@ def test_exposure_range_comes_from_the_camera_and_follows_fps(monkeypatch):
     install(monkeypatch, fake)
     brain = Camera(UeyeCamera(), _cfg())
     brain.start(run=False)
-    assert brain.exposure_limits()[1] == pytest.approx(99.9)
+    # the longest exposure at the slowest frame rate: 1/0.5 fps minus the
+    # camera's read-out overhead (100 ms frame - 99.9 ms exposure = 0.1 ms)
+    assert brain.exposure_limits()[1] == pytest.approx(1999.9)
     assert brain.frame_rate_limits() == pytest.approx((0.5, 25.0))
     brain.set_exposure(80.0)
     brain.set_frame_rate(20.0)               # 80 ms no longer fits in a 50 ms frame
