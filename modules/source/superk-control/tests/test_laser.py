@@ -553,11 +553,16 @@ class _FakeBus:
         self.cable_at = cable_at_select        # 0 = first housing, 1 = second
         self.cable_input = cable_input         # which RF input the cable is in
         self.writes = []
+        self.nak_switch = 0                    # refuse this many RF-switch writes (result 4)
+        self.sleeps = []
 
     def attach(self, b):
         from superk.backends import nktp
         b._dll = object()                      # "connected"
         b.select_addrs = [17, 18]
+        # no real waiting in tests; the waits asked for are recorded
+        b._sleep = lambda s: self.sleeps.append(s)
+        b.switch_readback_s = 0.0
 
         def r(dev, reg):
             if dev == b.rf_addr and reg == nktp.REG_CONNECTED_XTAL:
@@ -566,6 +571,9 @@ class _FakeBus:
             return self.regs.get((dev, reg), 0)
 
         def w(dev, reg, v):
+            if reg == nktp.REG_RF_SWITCH and dev in b.select_addrs and self.nak_switch > 0:
+                self.nak_switch -= 1
+                raise nktp.NKTError(f"write U8 dev {dev} reg 0x{reg:02X} = {v}: result 4")
             self.writes.append((dev, reg, v))
             self.regs[(dev, reg)] = v
         for n in ("_r8", "_r16", "_rs16", "_r32"):
@@ -600,6 +608,32 @@ def test_real_backend_selects_crystal_with_the_select_rf_switch():
     assert all(dev == 18 and reg == nktp.REG_RF_SWITCH for dev, reg, _ in bus.writes)
     # never written: the read-only 'connected crystal' register
     assert not any(reg == nktp.REG_CONNECTED_XTAL for _, reg, _ in bus.writes)
+
+
+def test_real_backend_waits_after_rf_off_and_retries_a_nak():
+    # Found on the MO laser (2026-12-02): the SELECT NAKed (result 4) the RF
+    # switch write right after RF off. The old MO program waited 1 s first.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    bus.nak_switch = 2                                        # refused twice, then accepted
+    b.select_crystal(2)
+    assert b.read_crystal() == 2
+    assert bus.sleeps[0] == b.rf_off_settle_s == 1.0          # the wait comes FIRST
+    assert (17, nktp.REG_RF_SWITCH, 1) in bus.writes
+
+
+def test_real_backend_nak_on_both_positions_is_reported():
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    b.switch_retry_s = 0.0
+    bus.nak_switch = 99
+    with pytest.raises(nktp.NKTError, match="SELECT refused.*result 4"):
+        b.select_crystal(2)
+    assert b.read_crystal() == 1                              # nothing changed
 
 
 def test_real_backend_refuses_switch_under_rf_and_names_the_cable():

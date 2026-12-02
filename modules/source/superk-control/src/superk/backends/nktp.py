@@ -60,6 +60,7 @@ Every call not confirmed on OUR hardware is marked # VERIFY.
 from __future__ import annotations
 
 import ctypes
+import time
 import os
 from pathlib import Path
 
@@ -241,20 +242,67 @@ class NktpSuperK:
             return                                   # already there: touch nothing
         if self.read_rf():
             raise NKTError("RF power must be off before the crystal is changed")
+        # WAIT after RF off (found on the MO laser, 2026-12-02): the SELECT
+        # NAKed (result 4) a write of 1 to its RF switch right after RF had been
+        # switched off -- the RF register reads 0 at once, but the driver is
+        # still running down. The old MO program, which switched this laser
+        # for years, waited 1 s between RF off and the switch write.
+        self._sleep(self.rf_off_settle_s)
         house, slot = divmod(crystal - 1, 2)         # which SELECT, which crystal in it
+        errors = []
         if 0 <= house < len(self.select_addrs):
             addr = self.select_addrs[house]
             # Which switch position reaches `slot` depends on which of the two
             # RF inputs the cable is plugged into, so try both and let the
-            # driver's own readback (75h) decide.
+            # driver's own readback (75h) decide. A NAK of one position is
+            # retried for switch_retry_s, then the OTHER position is tried
+            # (before, a NAK ended the attempt at the first position).
             for pos in (slot, 1 - slot):
-                self._w8(addr, REG_RF_SWITCH, pos)                            # VERIFY
-                if self.read_crystal() == crystal:                            # VERIFY settle time
+                if self._write_switch(addr, pos, errors) and self._await_crystal(crystal):
                     return
         got = self.read_crystal()
+        if errors:
+            raise NKTError(f"crystal {crystal} could not be selected (the RF driver "
+                           f"reports crystal {got}); the SELECT refused: "
+                           + "; ".join(errors))
         raise NKTError(f"crystal {crystal} is not reachable (the RF driver reports "
                        f"crystal {got}): move the RF cable to SuperK SELECT "
                        f"#{house + 1}")
+
+    # Crystal switch timing (seconds). rf_off_settle_s is the old MO program's
+    # 1 s; the other two are generous margins. All # VERIFY on the laser.
+    rf_off_settle_s = 1.0
+    switch_retry_s = 2.0
+    switch_readback_s = 1.0
+
+    @staticmethod
+    def _sleep(seconds: float) -> None:
+        if seconds > 0:
+            time.sleep(seconds)
+
+    def _write_switch(self, addr: int, pos: int, errors: list) -> bool:
+        """Write the SELECT's RF switch, retrying a refusal (NAK) for
+        switch_retry_s. True = accepted; False = still refused (noted)."""
+        deadline = time.monotonic() + self.switch_retry_s
+        while True:
+            try:
+                self._w8(addr, REG_RF_SWITCH, pos)                            # VERIFY
+                return True
+            except NKTError as exc:
+                if time.monotonic() >= deadline:
+                    errors.append(f"position {pos}: {exc}")
+                    return False
+                self._sleep(0.2)
+
+    def _await_crystal(self, crystal: int) -> bool:
+        """Wait up to switch_readback_s for the driver's 75h to report `crystal`."""
+        deadline = time.monotonic() + self.switch_readback_s
+        while True:
+            if self.read_crystal() == crystal:                                # VERIFY settle time
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self._sleep(0.05)
 
     def read_crystal(self) -> int:
         return self._r8(self.rf_addr, REG_CONNECTED_XTAL)                    # VERIFY

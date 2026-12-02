@@ -1019,8 +1019,14 @@ class SuperK:
                 self.backend.set_rf(False)          # no RF while the crystal changes
             try:
                 self.backend.select_crystal(self._crystal_code(idx))
-            except Exception:
+            except Exception as exc:
                 self._rf = False
+                # LOUD in the log too, not only in the command's reply: on the
+                # MO laser (2026-12-02) a refused switch was visible only to
+                # whoever read the reply, and RF had silently stayed OFF.
+                names = self.filter_names()
+                self._emit("error", f"crystal switch to {names[idx] if idx < len(names) else idx} "
+                                    f"FAILED, RF left OFF, crystal unchanged: {exc}")
                 raise
             if self._crystal_code(idx) != self._applied_code:
                 # a REAL switch: the light is not usable for a while. Set
