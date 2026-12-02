@@ -38,7 +38,8 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`agilis`](../modules/motion/agilis-control) | Newport AG-UC2 + 2 x AG-LS25 | **partly verified** (start / adopt, step moves both axes with status polled during them, stop at rest -- after the rewrite to Newport's one-command-per-write rule; limit switch, step size, jog not yet) | 2026-11-10 |
 | [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-02 |
 | [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
-| [`ueye`](../modules/imaging/ueye-control) | IDS uEye UI124xSE-C (colour, USB 2) | **partly verified** (camera list, open + adopt, colour mode, pixel clock set, exposure / gain / frame rate set and read back, live view, numbered snapshots, save picture, no shear; not yet: RGB vs BGR order) | 2026-12-02 |
+| [`ueye`](../modules/imaging/ueye-control) | IDS uEye UI124xSE-C (colour, USB 2) | **partly verified** (camera list, open + adopt, colour mode, pixel clock set, exposure / gain / frame rate set and read back, live view, numbered snapshots, save picture, no shear, RGB channel order) | 2026-12-02 |
+| [`pem100`](../modules/source/pem100-control) | 2 x Hinds PEM-100 (RS-232) | **partly verified** (open, wavelength W and retardation R read on both units; not yet: setting them from a scan, inhibit) | 2026-12-02 |
 | scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
 | all others | -- | simulation only | -- |
 
@@ -801,5 +802,21 @@ picture (1280 x 1024 RGB PNG + .json); no shear between rows.
   `hardware.pixel_clock_MHz = 7`; the default stays 0 (driver default) for a
   camera plugged in directly (not tested).
 - pyueye returns `SENSORINFO.nColorMode` as its own c_char object, not bytes.
-- Not yet checked: RGB vs BGR channel order (needs a coloured object in view).
+- RGB channel order checked with a red object (red shows red).
+
+## pem100 -- 2 x Hinds PEM-100 (MO setup)
+
+**Checked (2026-12-02, commit 728558f):** both controllers (PEM R and PEM T,
+two instances of the module) open through the module's own backend and read
+back their wavelength (`W`, 0.1 nm units: 1400.0 nm and 540.0 nm) and
+retardation (`R`, 1/1000 wave: 0.383).
+
+**Caveats found on the hardware:**
+- The FIRST command after opening the port is sometimes answered `?`
+  (stray characters in the controller's input line), and the service then
+  refused to start. The module now sends an empty line at open and retries a
+  `?` reply once.
+- `I` (inhibit) is not a query on these controllers: the module cannot read
+  the inhibit state back.
+- Not yet tried: setting wavelength / retardation, inhibit, a scan.
 

@@ -33,6 +33,37 @@ import pytest
 zmq = pytest.importorskip("zmq")
 
 
+# THIS PC's suite_local.json must come out of a test run exactly as it went in.
+# Found on the MO PC (2026-12-02): loading an example recipe into the Scan
+# Builder fills the run-info card, which remembers the values in the REAL
+# suite_local.json (run_info.save with root=None) -- the next real run then
+# carried an example's comment. Rather than hunt every path that may write it,
+# every test is wrapped: the file's bytes are kept and put back afterwards.
+def _real_local_file():
+    try:
+        from suite_common.modules import LOCAL_FILE, default_root
+        return default_root() / LOCAL_FILE
+    except Exception:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _keep_this_pcs_suite_local():
+    path = _real_local_file()
+    before = path.read_bytes() if path is not None and path.exists() else None
+    yield
+    if path is None:
+        return
+    try:
+        if before is None:
+            if path.exists():
+                path.unlink()
+        elif not path.exists() or path.read_bytes() != before:
+            path.write_bytes(before)
+    except OSError:
+        pass
+
+
 class FakeService:
     """A clMag-shaped service: closed-loop field, AUX inputs, status at 20 Hz."""
 
