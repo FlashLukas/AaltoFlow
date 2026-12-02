@@ -39,10 +39,43 @@ colour, as tall as the model says it is bright.*
 | SuperK SELECT2 (- / IR) | one AOTF crystal, 1100-2000 nm |
 | one SELECT RF driver | drives ONE crystal at a time, 8 RF channels = 8 lines |
 
-Because there is one RF driver, the crystal is a **selection**: the allowed
-wavelength of every line is the active crystal's range, and it changes when you
-switch (the `describe` manifest's revision moves with it, so a control panel or
-scan-core re-reads the limits).
+Because there is one RF driver, the crystal is a **selection**: the lines
+come out of the active crystal only, and its range changes when you switch (the
+`describe` manifest's revision moves with it, so a control panel or scan-core
+re-reads the limits).
+
+### Auto crystal (`filters.auto_switch`, default on)
+
+A wavelength outside the active crystal but inside another crystal of the
+table **selects that crystal** first, then is set -- the same safe sequence as
+the Crystal control (RF off, select, every line re-sent, RF back on). So a
+spectrum scan 500 -> 1000 nm really gets 1000 nm instead of being clamped at
+the VIS-nIR edge (900 nm) with a warning nobody sees during a scan.
+
+- Where two crystals overlap (800-900 nm) the **active one is kept**: no
+  needless switch.
+- A wavelength **no crystal covers** is still clamped to the active crystal and
+  announced, as before.
+- The other lines are re-clamped into the new crystal (a lit one that moves is
+  announced as a warning).
+- The wavelength controls in `describe` span the **whole table** (500-2000 nm)
+  in auto mode, so scan-core's validation lets such a scan through; with
+  `auto_switch = false` they are the active crystal's range, as before.
+- **Settle after a switch:** the light is not usable for
+  `filters.switch_settle_s` (default 10 s, `# VERIFY` on the instrument; the
+  old MO program waited 10 s). Status `crystal_settled` is False for that long
+  (`switch_remaining_s` counts down, `wavelength_settled[i]` is the same flag
+  per line). A scan waits for it: the wavelength (and the crystal) settle with
+  `adopt_then_flag` -- the read-back register must echo the request AND the
+  switch's settle must be over. Without a switch the flag is already True, so a
+  set inside one crystal is as fast as before. The settle timeout is
+  `switch_settle_s + 30 s` (at least 60 s).
+- A **sweep** (fly scan) cannot cross a crystal edge: in auto mode a sweep
+  target that only another crystal covers is refused with an error naming the
+  crystal (set the start inside it first, then sweep).
+- A switch to a crystal in the other SELECT housing needs the RF cable moved
+  by hand; without it the set is refused (the crystal and the line stay as
+  they were, RF off), loudly rather than clamped.
 
 ## Ports
 
@@ -82,7 +115,7 @@ Universal: `status`, `info`, `get_config`, `set_config`, `describe`,
 | `set_power` | `power_pct` | clamped to `limits.power_max_pct` (default 50 %) |
 | `set_rf` | `on` | AOTF RF drive |
 | `set_filter` | `filter` | crystal name; RF paused while switching, lines re-clamped |
-| `set_wavelength` | `line` (1..8), `wavelength_nm` | clamped to the crystal |
+| `set_wavelength` | `line` (1..8), `wavelength_nm` | auto crystal: selects the crystal that covers it; else clamped to the crystal |
 | `set_amplitude` | `line`, `amplitude_pct` | 0 % = line off |
 | `set_line` | `line`, `wavelength_nm`, `amplitude_pct` | both at once |
 | `ramp_wavelength` | `line`, `wavelength_nm`, `rate_nm_per_s` | sweep one line (see Sweep); reply `ramp_id` |
@@ -91,12 +124,14 @@ Universal: `status`, `info`, `get_config`, `set_config`, `describe`,
 
 A reply means **accepted**; the status stream shows the hardware's readback
 (`wavelength_nm[i]`, `power_pct`, `emission_on`, ...), which is what a scan waits
-for (settle policy `echoes`, with an `index` for the per-line lists).
+for (settle policy `echoes`, with an `index` for the per-line lists; the
+wavelengths and the crystal use `adopt_then_flag` with `wavelength_settled` /
+`crystal_settled`, see *Auto crystal*).
 
 ## In a scan
 
-`superk.wavelength_1` is the natural scan axis (a wavelength sweep within the
-active crystal); `amplitude_n`, `power` and the other lines are controls too.
+`superk.wavelength_1` is the natural scan axis (a wavelength sweep; with auto
+crystal across crystals, waiting `filters.switch_settle_s` at each switch); `amplitude_n`, `power` and the other lines are controls too.
 `emission_on` / `emission_off` can run in a scan routine: their `wait` block
 waits until the laser *reports* emission (or its absence).
 
@@ -126,7 +161,8 @@ moment (`describe`: a `ramp` block per line, `kind: software`, readback
 - **A set takes over:** `set_wavelength` of the SWEPT line stops the sweep
   first (a set of another line leaves it running); a crystal change, a
   settings change and the shutdown stop it too.
-- **Limits:** target clamped to the active crystal, rate to
+- **Limits:** target clamped to the active crystal (in auto mode a target
+  another crystal covers is refused instead, see *Auto crystal*), rate to
   `limits.ramp_rate_min_nm_per_s` .. `ramp_rate_max_nm_per_s` (0.01 .. 100
   nm/s), both warned. `# VERIFY` on the rig how fast a wavelength register can
   be written next to the poll's reads (it bounds `ramp_dt_s` and the top rate).
