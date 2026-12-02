@@ -207,6 +207,8 @@ def _step_ids(kind: str, spec) -> set:
     texts = []
     if kind in ("wait_until", "abort_if", "skip_if"):
         texts.append(spec.get("condition"))
+    if kind == "record" and isinstance(spec.get("detectors"), list):
+        out |= {d for d in spec["detectors"] if isinstance(d, str)}   # it READS them
     if kind == "compute_set" and isinstance(spec.get("set"), dict):
         out |= set(spec["set"])
         texts += [str(t) for t in spec["set"].values()]
@@ -633,6 +635,12 @@ def _run(recipe, registry, on_progress=None, should_abort=None,
                       shape, ctx)
         ctx["on_window"] = on_window
 
+    # ROUTINE RECORDS (record.py): a `record` step's readings get variables of
+    # their own -- allocated now (NaN), so every dataset built from here on
+    # carries them, whatever moment their routine fires at
+    from .record import apply_to as _apply_records, setup as _setup_records
+    _setup_records(recipe, compiled, registry, ctx)
+
     if continue_from is not None:
         # the earlier file's values first; the odometer then overwrites from
         # the chosen point on (a point not reached keeps the earlier value)
@@ -701,6 +709,7 @@ def _run(recipe, registry, on_progress=None, should_abort=None,
             except Exception as build_exc:
                 ctx["log_fn"](f"could not keep the measured points: {build_exc}")
         after_error(exc)
+        _apply_records(exc.dataset, ctx)     # what the after-scan routine recorded
         raise
     except ScanAborted as exc:
         if isinstance(exc, ScanStopped):
@@ -746,6 +755,7 @@ def _run(recipe, registry, on_progress=None, should_abort=None,
             except Exception as build_exc:     # say it, but do not hide the error
                 ctx["log_fn"](f"could not keep the measured points: {build_exc}")
         after_error(exc)
+        _apply_records(getattr(exc, "dataset", None), ctx)
         raise
 
     # Settings that CHANGED during the scan (a routine, a person at a GUI):
@@ -762,10 +772,13 @@ def _run(recipe, registry, on_progress=None, should_abort=None,
         # The points are measured and the dataset is built; a failing
         # "field -> 0" must not throw a finished map away with it.
         ds.attrs.update(ctx.get("ds_attrs") or {})
+        _apply_records(ds, ctx)
         raise RoutineError(f"after_scan routine failed: {exc}", dataset=ds) from exc
     # a comment written BY the after-scan routine ("done at 0 mT") belongs in
-    # the file too: the dataset was built before that routine ran
+    # the file too: the dataset was built before that routine ran -- and so
+    # does a reading it RECORDED (record.py)
     ds.attrs.update(ctx.get("ds_attrs") or {})
+    _apply_records(ds, ctx)
     return ds
 
 

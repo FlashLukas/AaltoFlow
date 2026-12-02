@@ -244,7 +244,8 @@ scan_core/
   registry.py   # Parameter/Settable/Gettable + build_sim_registry (toy physics)
   engine.py     # N-D odometer -> xarray.Dataset
   hooks.py      # named per-level actions (autofocus, wait, call = routines, …)
-                # + the generic steps wait_until/abort_if/skip_if/pause/comment/compute_set
+                # + the generic steps wait_until/abort_if/skip_if/pause/comment/compute_set/delay/record
+  record.py     # the `record` step: a fresh reading kept in the file
   expr.py       # the restricted (no-eval) language of their conditions and formulas
   flyscan.py    # the fly axis: continuous rows binned by the measured position
   repeat.py     # the repeat axis: N times, keep every repeat or store the average
@@ -696,6 +697,25 @@ refused with a pointer to this step.
   - {when: before_scan, action: call, args: {steps: [
       {set: {magnet.field: 0}},
       {delay: {seconds: 120}}]}}
+```
+
+**`record`** ("record a reading" in the builder: tick the detectors, type a
+name) -- take a FRESH reading of scalar detectors (triggered and waited for,
+exactly like a scan point; never a cached status) and keep it in the data
+file as `<detector>_<name>` (name default `record`). Its dimensions follow
+the moment: one value before / after the scan; one per sweep at `each_sweep`
+(the scan dims OUTSIDE the axis -- a dark current per wavelength when the
+field is the inner axis; `every: m` leaves the other sweeps NaN); one per
+point at `before_point` / `after_point`. Numbers only (float, int, bool), not
+at `every_n_points` / `before_axis` / `after_axis`, and not per averaged
+repeat. A point measured again after a fault pause overwrites its cell.
+Example: `recipes/mo_dark_current.yaml`.
+
+```yaml
+  - {when: each_sweep, axis: field, edge: start, action: call, args: {steps: [
+      {set: {superk.rf: 0}}, {delay: {seconds: 1}},
+      {record: {detectors: [signaloc_kerr.dc, signaloc_far.dc], name: dark}},
+      {set: {superk.rf: 1}}, {delay: {seconds: 1}}]}}
 ```
 
 **Conditions and formulas** use a small restricted language

@@ -91,7 +91,7 @@ def test_the_step_combo_offers_the_five_kinds(builder):
         assert combo.itemText(0) == ADD_STEP and combo.isEnabled()
         kinds = [combo.itemData(i) for i in range(1, combo.count())]
         assert kinds == ["wait_until", "abort_if", "skip_if", "pause", "comment",
-                         "compute_set", "delay"]
+                         "compute_set", "delay", "record"]
         for i in range(1, combo.count()):
             combo.activated.emit(i)
             assert combo.currentIndex() == 0

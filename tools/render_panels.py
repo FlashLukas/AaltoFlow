@@ -487,7 +487,14 @@ def _stack_two_axes(win):
         b.add_routine_set("after_scan", "field", 0.0)
     # ...and one THROUGHOUT: autofocus before every row of the map.
     if hasattr(b, "add_throughout") and b.registry.get_action("sim_autofocus"):
-        b.add_throughout().set_action("sim_autofocus")
+        sec = b.add_throughout()
+        sec.set_action("sim_autofocus")
+        # ...then a dark reading kept per row (the `record` step, 2026-12-02)
+        if hasattr(sec, "add_generic"):
+            try:
+                sec.add_generic("record", {"detectors": ["aux_in"], "name": "dark"})
+            except KeyError:
+                pass                          # a scan-core without the record step
     b._rebuild_summary()
 
 

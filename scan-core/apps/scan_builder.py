@@ -2994,12 +2994,13 @@ STEP_CHOICES = (("wait until ...", "wait_until"),
                 ("pause for the operator", "pause"),
                 ("comment into the file", "comment"),
                 ("set from a formula", "compute_set"),
-                ("wait (delay)", "delay"))
+                ("wait (delay)", "delay"),
+                ("record a reading", "record"))
 
 #: The short word at the left of each generic step (the columns are narrow).
 STEP_TAGS = {"wait_until": "wait until", "abort_if": "abort if", "skip_if": "skip if",
              "pause": "pause:", "comment": "comment:", "compute_set": "set",
-             "delay": "wait"}
+             "delay": "wait", "record": "record"}
 
 #: What each generic step does, for its tooltip.
 STEP_HELP = {
@@ -3025,6 +3026,11 @@ STEP_HELP = {
     "delay": "Wait this many seconds, then go on (0.1 s to 24 h). Abort\n"
              "ends the wait at once. To wait for a VALUE instead, use\n"
              "'wait until ...'.",
+    "record": "Take a FRESH reading of the chosen detectors (triggered and\n"
+              "waited for, like a scan point) and keep it in the data file as\n"
+              "<detector>_<name>: one value before/after the scan, one per\n"
+              "sweep of the axis (e.g. a dark current per wavelength), or one\n"
+              "per point. Numbers only (no traces).",
 }
 
 #: The defaults of the optional keys: a step writes such a key back only when
@@ -3324,6 +3330,48 @@ class GenericStepRow(QtWidgets.QFrame):
             self.seconds.valueChanged.connect(lambda *_: self._changed())
             line1.addWidget(self.seconds)
             line1.addStretch(1)
+        self.rec_btn = self.rec_name = None
+        if kind == "record":
+            # the detectors: a button with a menu of ticks (every scalar
+            # number this registry can read, record.recordable), and the name
+            # the variables end in ("dark" -> lockin_r_dark)
+            from scan_core.record import recordable
+            dets = [d for d in (spec.get("detectors") or []) if isinstance(d, str)]
+            self.rec_btn = QtWidgets.QToolButton()
+            self.rec_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+            self.rec_btn.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                       QtWidgets.QSizePolicy.Fixed)
+            self.rec_btn.setMinimumWidth(110)
+            self.rec_btn.setToolTip("The detectors to read (tick one or more).")
+            self.rec_menu = QtWidgets.QMenu(self.rec_btn)
+            self.rec_btn.setMenu(self.rec_menu)
+            self.rec_actions = {}
+            self._rec_order = list(dets)      # ticked order = the file's order
+            ids = [p.id for p in recordable(registry)]
+            for pid in ids + [d for d in dets if d not in ids]:
+                p = registry.get(pid) if registry is not None else None
+                if pid not in ids:
+                    text = f"{pid} (not here)"
+                elif p is not None and p.label and p.label != pid:
+                    text = f"{p.label}   ({pid})"
+                else:
+                    text = pid
+                a = self.rec_menu.addAction(text)
+                a.setCheckable(True)
+                a.setChecked(pid in dets)
+                a.setData(pid)
+                a.toggled.connect(lambda *_: self._changed())
+                self.rec_actions[pid] = a
+            line1.addWidget(self.rec_btn, 1)
+            line1.addWidget(QtWidgets.QLabel("as _"))
+            self.rec_name = QtWidgets.QLineEdit(str(spec.get("name") or ""))
+            self.rec_name.setPlaceholderText("record")
+            self.rec_name.setFixedWidth(80)
+            self.rec_name.setToolTip("The end of the variables' names: dark ->\n"
+                                     "<detector>_dark (empty = record).")
+            self.rec_name.textChanged.connect(lambda *_: self._changed())
+            line1.addWidget(self.rec_name)
+            self._rec_label()
         if line2.count():
             body.addLayout(line2)
         self.err_lbl = QtWidgets.QLabel("")
@@ -3339,9 +3387,31 @@ class GenericStepRow(QtWidgets.QFrame):
 
     # ---- live check ------------------------------------------------------------
 
+    def record_detectors(self) -> list[str]:
+        """record: the ticked detectors, in the order they were ticked."""
+        ticked = {pid for pid, a in self.rec_actions.items() if a.isChecked()}
+        self._rec_order = ([d for d in self._rec_order if d in ticked]
+                           + [d for d in self.rec_actions
+                              if d in ticked and d not in self._rec_order])
+        return list(self._rec_order)
+
+    def set_record_detectors(self, ids) -> None:
+        """record: tick exactly these (tests, scripts)."""
+        for pid, a in self.rec_actions.items():
+            a.setChecked(pid in ids)
+
+    def _rec_label(self):
+        dets = self.record_detectors()
+        self.rec_btn.setText(", ".join(dets) if dets else "pick detectors ...")
+
     def problems(self) -> list[str]:
         """What validate() would say about this step's text ([] = fine)."""
         from scan_core import expr as _expr
+        if self.kind == "record":
+            from scan_core.hooks import step_problems
+            if not self.record_detectors():
+                return ["pick the detectors to record"]
+            return step_problems("record", self.spec(), self.registry)
         if self.cond is None:
             if self.kind == "pause" and not self.text_edit.text().strip():
                 return ["write the message the banner should show"]
@@ -3361,6 +3431,8 @@ class GenericStepRow(QtWidgets.QFrame):
         self.err_lbl.setVisible(bool(msgs))
 
     def _changed(self):
+        if self.kind == "record":
+            self._rec_label()
         self._validate()
         self.changed.emit()
 
@@ -3409,6 +3481,12 @@ class GenericStepRow(QtWidgets.QFrame):
             return {"text": self.text_edit.text()}
         if k == "delay":
             return {"seconds": self._back("seconds", float(self.seconds.value()))}
+        if k == "record":
+            out = {"detectors": self.record_detectors()}
+            name = self.rec_name.text().strip()
+            if name:                           # empty = the default, "record"
+                out["name"] = name
+            return out
         return {"set": {self.param_box.currentData() or "": self.cond.text()}}
 
     def to_step(self) -> dict:
@@ -3429,6 +3507,9 @@ class GenericStepRow(QtWidgets.QFrame):
             return f"comment: {s['text']}"
         if self.kind == "delay":
             return f"wait {float(s['seconds']):g} s"
+        if self.kind == "record":
+            from scan_core.record import record_name
+            return f"record {', '.join(s['detectors'])} as _{record_name(s)}"
         (pid, text), = s["set"].items()
         return f"{pid} = {text}"
 
@@ -3444,6 +3525,9 @@ def _generic_missing(kind: str, spec, registry) -> list[str]:
     out = []
     if kind in ("wait_until", "abort_if", "skip_if"):
         texts.append(spec.get("condition"))
+    if kind == "record" and isinstance(spec.get("detectors"), list):
+        out += [d for d in spec["detectors"]
+                if isinstance(d, str) and registry.get(d) is None]
     if kind == "compute_set" and isinstance(spec.get("set"), dict):
         for pid, text in spec["set"].items():
             p = registry.get(pid)

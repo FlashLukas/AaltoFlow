@@ -79,6 +79,7 @@ and actions), or -- the same thing written alone -- a hook of its own
     {comment:    {text: "sample rotated 90 deg; T = {ppms.temperature}"}}
     {compute_set: {set: {smb.frequency: "2.8e9 + 28e6 * clMag.field"}}}
     {delay:      {seconds: 120}}
+    {record:     {detectors: [signaloc_kerr.dc], name: dark}}
 
 * wait_until: polls (every WAIT_POLL_S) until the condition has been TRUE
   without a break for hold_s seconds (0 = true once). timeout_s is required;
@@ -105,9 +106,18 @@ and actions), or -- the same thing written alone -- a hook of its own
 * delay (2026-10-12, Lukas: "wait until time > 200" had nothing to name): a
   plain wait of `seconds`, at any moment. Abort ends it within DELAY_POLL_S;
   progress is logged every WAIT_LOG_S. The builder calls it "wait (delay)".
+* record (2026-12-02, the MO spectrometer's dark current per wavelength):
+  {record: {detectors: [id, ...], name: dark}} takes a FRESH reading of each
+  (trigger, wait, read -- exactly like a scan point, never the status cache)
+  and keeps it in the file as `<detector>_<name>` (name default "record"):
+  a scalar at before/after_scan, one value per sweep at each_sweep (dims =
+  the scan dims outside the axis), one per point at before/after_point.
+  Scalar numbers only; not at every_n_points / before_axis / after_axis.
+  Details: record.py.
 
 Conditions and formulas use the restricted evaluator in expr.py (no eval), and
-read parameters from the STATUS CACHE -- never a new acquisition.
+read parameters from the STATUS CACHE -- never a new acquisition (record is the
+one step that DOES acquire).
 on_error (of the hook) applies to every step's FAILURE (a read that fails, a
 value out of limits); a condition coming true is not a failure, so abort_if
 and skip_if act whatever on_error says.
@@ -137,7 +147,7 @@ ON_ERROR = ("stop", "continue")
 
 #: The five generic steps (2026-10-04) plus compute_set's sibling `set`.
 STEP_KINDS = ("wait_until", "abort_if", "skip_if", "pause", "comment", "compute_set",
-              "delay")
+              "delay", "record")
 
 #: The keys each step's mapping may hold, and which of them are required.
 STEP_KEYS = {
@@ -149,6 +159,7 @@ STEP_KEYS = {
     "comment": ({"text"}, {"text"}),
     "compute_set": ({"set"}, {"set"}),
     "delay": ({"seconds"}, {"seconds"}),
+    "record": ({"detectors", "name"}, {"detectors"}),
 }
 
 #: Where a step makes sense. Not listed = every moment.
@@ -159,6 +170,10 @@ STEP_MOMENTS = {
     # after_axis are left out because they fire on the way INTO the next
     # point, which makes "this point" ambiguous
     "skip_if": ("before_point", "after_point", "every_n_points", "each_sweep"),
+    # a record lands in a cell of the file: the scan (before/after), a sweep
+    # (each_sweep: the dims outside the axis) or a point (record.py)
+    "record": ("before_scan", "after_scan", "before_point", "after_point",
+               "each_sweep"),
 }
 
 #: stop = end this scan, stop_all = end this scan AND the queue (2026-10-05)
@@ -419,7 +434,10 @@ def step_problems(kind: str, spec: dict, registry=None, moment: str | None = Non
             and moment not in STEP_MOMENTS[kind]:
         why = {"abort_if": "after the scan there is nothing left to stop",
                "skip_if": "there is no current point to skip there "
-                          "(use before_point or after_point)"}[kind]
+                          "(use before_point or after_point)",
+               "record": "its readings must land in a cell of the data file -- "
+                         "use before/after the scan, each sweep of an axis, or "
+                         "before/after each point"}[kind]
         errs.append(f"{kind} cannot run at {moment}: {why}")
     if kind == "skip_if" and fly:
         errs.append("skip_if cannot run in a fly scan: a row is one continuous "
@@ -462,6 +480,9 @@ def step_problems(kind: str, spec: dict, registry=None, moment: str | None = Non
         if not ok:
             errs.append(f"delay: seconds must be a number from 0 to "
                         f"{DELAY_MAX_S:g} (one day)")
+    if kind == "record":
+        from .record import step_problems as _record_problems
+        errs += _record_problems(spec, registry)
     if kind == "comment" and "text" in spec and not isinstance(spec["text"], str):
         errs.append("comment: text must be text")
     if kind == "compute_set" and "set" in spec:
@@ -837,6 +858,12 @@ def _call(ctx, **args):
                                                         s.get("headless") or "fail"))
             elif kind == "comment":
                 step("comment", lambda s=ident: add_comment(ctx, s.get("text", "")),
+                     quiet=True)
+            elif kind == "record":
+                # a FRESH reading into the file (record.py); sets nothing, so
+                # the restore below is untouched by it
+                from .record import record_name, take
+                step(f"record {record_name(ident)}", lambda s=ident: take(ctx, s),
                      quiet=True)
     except SkipPoint as exc:
         # skip_if: the rest of the routine does not run, but the RESTORE does
