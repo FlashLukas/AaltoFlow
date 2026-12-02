@@ -39,7 +39,7 @@ RIG = [p for p in RECIPES if p.name not in SIM_ONLY]
 
 # the MO PC's instances: parameter prefix -> module key
 INSTANCES = {"superk": "superk", "pem100_T": "pem100", "signaloc": "signaloc",
-             "sr830": "sr830", "kepco": "kepco"}
+             "sr830": "sr830", "kepco_analog": "kepco"}
 
 
 class _Offline:
@@ -119,7 +119,7 @@ def test_the_field_loop_is_the_old_programs(name, old, mo_registry):
     compiled = Recipe.load(HERE.parent / "recipes" / name, registry=mo_registry).compile(mo_registry)
     field = _dim(compiled, "field")
     (pid, values), = field.params
-    assert pid == "kepco.current"
+    assert pid == "kepco_analog.current"
     np.testing.assert_allclose(values, _old_b_array(*old), atol=1e-12)
     # a closed loop: back where it started, so the next wavelength needs no jump
     assert values[0] == values[-1] == old[0]
@@ -162,8 +162,8 @@ def test_dark_current_then_light_back_then_magnet_to_zero(path, mo_registry):
     assert recipe.fixed["superk.rf"] == 1
     # safe state at the end: field to 0 first, then the output off
     end = _steps(recipe, "after_scan")
-    assert end[0]["set"] == {"kepco.current": 0.0}
-    assert end[1]["set"] == {"kepco.output": 0}
+    assert end[0]["set"] == {"kepco_analog.current": 0.0}
+    assert end[1]["set"] == {"kepco_analog.output": 0}
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)

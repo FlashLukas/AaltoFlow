@@ -45,13 +45,13 @@ fixed:
   sr830.harmonic: 2
   sr830.time_constant: 100 ms           # ADJUST
   sr830.slope: 12 dB/oct
-  kepco.ramp_rate_current: 2.0          # A/s, ADJUST
-  kepco.output: 1
+  kepco_analog.ramp_rate_current: 2.0          # A/s, ADJUST
+  kepco_analog.output: 1
 
 axes:
   - {type: repeat, num: 3, name: loop}  # ADJUST: how many loops
   - type: linear
-    param: kepco.current
+    param: kepco_analog.current
     name: field
     segments:                           # ADJUST Bmax / Bsat / points
       - {start: 2.0,  stop: 1.0,  num: 11}
@@ -105,7 +105,7 @@ hooks:
     on_error: continue
     args:
       steps:
-        - set: {kepco.current: 0.0}
-        - set: {kepco.output: 0}
+        - set: {kepco_analog.current: 0.0}
+        - set: {kepco_analog.output: 0}
 
 output: {dir: ., basename: mo_faraday_loop, format: netcdf}

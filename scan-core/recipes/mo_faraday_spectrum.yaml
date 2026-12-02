@@ -16,7 +16,8 @@
 #   superk     NKT SuperK + SELECT, AOTF line 1 = the wavelength
 #   pem100_T   the PEM after the sample (PEM T, the old "Faraday" PEM)
 #   signaloc   Hinds Signaloc (1f)        sr830   SR830 (2f)
-#   kepco      the magnet supply, analog programming (no Hall probe: the
+#   kepco_analog  the magnet supply (instance kepco#analog: NI AO into the
+#              analog programming input; no Hall probe: the
 #              "field" is the programmed current, A = the old volts at 1 A/V)
 #
 # What happens, step by step:
@@ -89,8 +90,8 @@ fixed:
   sr830.harmonic: 2                     # 2f = rotation
   sr830.time_constant: 100 ms           # ADJUST
   sr830.slope: 12 dB/oct                # 99 % settle = 7 tau = 0.7 s
-  kepco.ramp_rate_current: 2.0          # A/s, ADJUST to what the coil takes
-  kepco.output: 1                       # drive the programming input
+  kepco_analog.ramp_rate_current: 2.0          # A/s, ADJUST to what the coil takes
+  kepco_analog.output: 1                       # drive the programming input
 
 axes:
   # OUTER: the wavelength, laser and PEM in lockstep (one dimension)
@@ -101,7 +102,7 @@ axes:
       - {param: pem100_T.wavelength, start: 500, stop: 800, num: 16}
   # INNER: one closed hysteresis loop, Bmax = 2 A, Bsat = 1 A (old 2 V / 1 V)
   - type: linear
-    param: kepco.current
+    param: kepco_analog.current
     name: field
     segments:                           # ADJUST Bmax / Bsat / points
       - {start: 2.0,  stop: 1.0,  num: 11}   # +saturation, dense
@@ -155,7 +156,7 @@ hooks:
     on_error: continue
     args:
       steps:
-        - set: {kepco.current: 0.0}         # ramp the magnet down
-        - set: {kepco.output: 0}            # 0 V on the programming input
+        - set: {kepco_analog.current: 0.0}         # ramp the magnet down
+        - set: {kepco_analog.output: 0}            # 0 V on the programming input
 
 output: {dir: ., basename: mo_faraday_spectrum, format: netcdf}

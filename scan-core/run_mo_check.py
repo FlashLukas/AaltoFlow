@@ -50,8 +50,9 @@ SERVICES = {
     "pem100_T": ("pem100", "modules/source/pem100-control", 27004, []),
     "signaloc": ("signaloc", "modules/detector/signaloc-control", 27006, []),
     "sr830": ("sr830", "modules/detector/sr830-control", 27012, []),
-    # the MO PC drives the magnet supply from an NI analog output
-    "kepco": ("kepco", "modules/source/kepco-control", 27010, ["--driver", "analog"]),
+    # the MO PC drives the magnet supply from an NI analog output:
+    # instance kepco#analog on the MO PC (slug kepco_analog)
+    "kepco_analog": ("kepco", "modules/source/kepco-control", 27010, ["--driver", "analog"]),
 }
 FIXTURE = HERE / "tests" / "data" / "mo_describe.json"
 SIM_ONLY = {"mo_dark_current.yaml"}      # the simulator example, not for the rig

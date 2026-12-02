@@ -82,13 +82,13 @@ yet ("not now", 2026-12-01).
 
 | # | step | how | parameter / action ids |
 |---|---|---|---|
-| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100_T.retardation` 0.383, `signaloc.reference` "1f", `signaloc.time_constant` "64 ms", `signaloc.gain` "0 dB", `sr830.ref_source` "external", `sr830.harmonic` 2, `sr830.time_constant` "100 ms", `sr830.slope` "12 dB/oct", `kepco.ramp_rate_current` 2 A/s, `kepco.output` 1 |
+| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100_T.retardation` 0.383, `signaloc.reference` "1f", `signaloc.time_constant` "64 ms", `signaloc.gain` "0 dB", `sr830.ref_source` "external", `sr830.harmonic` 2, `sr830.time_constant` "100 ms", `sr830.slope` "12 dB/oct", `kepco_analog.ramp_rate_current` 2 A/s, `kepco_analog.output` 1 |
 | 2 | laser on, crystal free | `before_scan` call | `superk.emission_on`, `superk.release_crystal` |
 | 3 | wavelength | outer axis, **zip** ("step together") named `wavelength` | `superk.wavelength_1`, `pem100_T.wavelength` |
 | 4 | dark readings | `each_sweep` of `field`, edge start, every 1 | set `superk.rf` 0, delay 1 s, `record` `signaloc.dc`, `signaloc.x`, `signaloc.y`, `sr830.x`, `sr830.y`, `sr830.aux1` as `dark`, set `superk.rf` 1, delay 1 s |
-| 5 | field loop | inner axis `field`, 8 `segments` | `kepco.current` (A) |
+| 5 | field loop | inner axis `field`, 8 `segments` | `kepco_analog.current` (A) |
 | 6 | read | detectors, fresh acquire of both lock-ins per point | `signaloc.{x,y,r,theta,dc,overload}`, `sr830.{x,y,r,theta,aux1,overload}` |
-| 7 | safe end | `after_scan` call (also after an Abort or an error) | set `kepco.current` 0, then `kepco.output` 0 |
+| 7 | safe end | `after_scan` call (also after an Abort or an error) | set `kepco_analog.current` 0, then `kepco_analog.output` 0 |
 
 What lands in the `.nc` file: every detector over `(wavelength, field)`; the
 dark values (`signaloc.dc_dark`, `signaloc.x_dark`, ..., `sr830.aux1_dark`)
@@ -139,7 +139,7 @@ before every loop.
    he checks the wiring. If it is elsewhere, change `sr830.aux1` in the two
    files (detectors + dark record). `signaloc.dc` stays recorded (it shows how well the bridge is
    balanced).
-6. **Settling instead of fixed delays.** Field: `kepco.current` is settled when
+6. **Settling instead of fixed delays.** Field: `kepco_analog.current` is settled when
    the ramp has finished. Lock-ins: both are triggered together and the point
    waits for the slower one -- the Signaloc ~6.6 tau (99 %, order 2 assumed)
    = 0.42 s at 64 ms, the SR830 7 tau at 12 dB/oct = 0.7 s at 100 ms. No extra
@@ -154,7 +154,7 @@ before every loop.
    next one starts: the sample stays saturated (same magnetic history for
    every wavelength) and the supply never jumps 0 -> +Bmax. The old program
    went to 0 V after each wavelength. If that was for the coil's heating, add
-   an `each_sweep` edge-end step `set kepco.current 0` -- see questions.
+   an `each_sweep` edge-end step `set kepco_analog.current 0` -- see questions.
 9. **Dark readings are recorded, not subtracted.** Raw data only (Lukas,
    2026-12-01): the analysis does `(DC - dark)`. Recording them per
    wavelength with the `record` step keeps them next to the data they belong
@@ -172,12 +172,13 @@ before every loop.
     (`skipped_points`) and goes on -- but its whole field loop is then skipped
     point by point, with a warning each. The default list stops at 800 nm; for
     a range above the gap, start at 830 nm.
-12. **Magnet units.** The kepco module's analog driver is in CURRENT mode at
-    1 A/V, so `kepco.current` in A equals the old "B in volts" numerically
+12. **Magnet units.** The magnet supply is the instance `kepco#analog` (parameter
+    prefix `kepco_analog`; the MO PC's plain `kepco` card uses GPIB). Its analog driver is in CURRENT mode at
+    1 A/V, so `kepco_analog.current` in A equals the old "B in volts" numerically
     (old 2 V = 2 A here). There is no Hall probe: the data's field axis is the
     programmed current; the mT come from the GMW's calibration in the
     analysis. If the supply is really in VOLTAGE mode the parameter is
-    `kepco.voltage` instead -- see questions.
+    `kepco_analog.voltage` instead -- see questions.
 
 ## 4. Reference substrate, then the film (GGG, then GGG/LuBiIG)
 
@@ -264,8 +265,8 @@ reading, RF on) are what the sim run proves.
 6. **Field**: Bmax, Bsat and the point counts (defaults = the old MO4's:
    2 / 1 A, 11 + 3). Enough to saturate LuBiIG out of plane in the small GMW?
    (The old MCD went to 4.9 / 3.9 A, 121 points.) Is +-4.9 a real limit?
-7. **Kepco mode**: CURRENT mode (then `kepco.current`, 1 A/V) or VOLTAGE mode
-   (then `kepco.voltage`)? And the GMW's mT per A for the analysis.
+7. **Kepco mode**: CURRENT mode (then `kepco_analog.current`, 1 A/V) or VOLTAGE mode
+   (then `kepco_analog.voltage`)? And the GMW's mT per A for the analysis.
 8. **Ramp rate** (2 A/s set; module default 0.5 A/s) and whether the coil needs
    an extra wait after each step.
 9. **Back to 0 between wavelengths** (the old program did): needed for coil
@@ -275,10 +276,12 @@ reading, RF on) are what the sim run proves.
 11. **Dark**: 1 s off / 1 s on right? Once per wavelength (now)?
 12. **Laser emission at the end** of a scan: leave on (now) or switch off?
     And is switching it ON from the before_scan routine wanted?
-13. **Instance names on the MO PC**: the recipes use `superk`, `pem100_T`
-    (the PEM after the sample), `signaloc`, `sr830`, `kepco`. If they are
-    named differently there (e.g. the one PEM is the base `pem100`), rename
-    the ids in the two files (or the instances).
+13. **Instance names on the MO PC** (checked there 2026-12-02): `superk`,
+    `pem100_T` (PEM T, COM20) and `kepco_analog` match. OPEN: the MO PC has
+    two Signalocs (`signaloc`, `signaloc_2`) and two SR830s (`sr830`,
+    `sr830_2`) -- which pair is on the transmission receiver? (A transmission
+    test scan there read `signaloc_2.dc`.) The recipes use `signaloc` and
+    `sr830` until that is answered.
 
 ## 8. Checking the recipes
 
