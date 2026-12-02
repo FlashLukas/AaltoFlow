@@ -1040,6 +1040,28 @@
       },
       "gui": true,
       "start_after": []
+    },
+    {
+      "key": "ueye",
+      "name": "uEye camera",
+      "description": "IDS uEye USB 2 camera (UI-124x and similar, uEye API): image acquisition with exposure, gain and frame rate",
+      "category": "imaging",
+      "category_label": "Cameras & imaging",
+      "tags": [
+        "camera",
+        "ids",
+        "ueye",
+        "usb",
+        "image"
+      ],
+      "folder": "ueye-control",
+      "version": "0.3.0",
+      "ports": {
+        "cmd": 5645,
+        "pub": 5646
+      },
+      "gui": true,
+      "start_after": []
     }
   ]
 }
