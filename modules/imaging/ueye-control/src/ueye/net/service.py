@@ -1,10 +1,10 @@
-"""The service: wrap a Spectrometer and expose it over ZeroMQ.
+"""The service: wrap a Camera and expose it over ZeroMQ.
 
-One process owns the spectrometer (simulated or real). Two extra threads, as in every module:
+One process owns the camera (simulated or real). Two extra threads, as in every module:
   * publisher  -- owns the PUB socket; a status frame at `status_hz`, events as
                   they happen (a ZeroMQ socket must stay on one thread).
   * commander  -- owns the REP socket; JSON command in, dispatch, JSON reply.
-The Spectrometer's own scan thread does the measuring.
+The Camera's own grab thread takes the pictures.
 """
 
 from __future__ import annotations
@@ -18,11 +18,12 @@ import zmq
 
 from ..control import ControlLease, config_refusal
 from .. import secure
-from ..spectrometer import Spectrometer
+from ..camera import Camera
+from .. import imaging
 from .describe import build_manifest
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
                        TOPIC_EVENT, status_to_dict, config_to_dict,
-                       apply_config_dict, json_safe, trace_to_wire)
+                       apply_config_dict, json_safe)
 
 
 class PortInUse(RuntimeError):
@@ -33,7 +34,7 @@ class PortInUse(RuntimeError):
 
 
 class UeyeService:
-    def __init__(self, ueye: Spectrometer,
+    def __init__(self, ueye: Camera,
                  host: str = "0.0.0.0",
                  cmd_port: int = DEFAULT_CMD_PORT,
                  pub_port: int = DEFAULT_PUB_PORT,
@@ -53,18 +54,16 @@ class UeyeService:
         self._guard = None                   # secure.Guard while secured
         # One controller, many viewers (control.py, docs/DEVELOPER_NOTES.md
         # section 4 "Control"): the gate every command passes.
-        #   SAFETY = verbs a VIEWER may always send: `abort` (cancel the running
-        #   acquisition / take_dark). It only STOPS something (aborting a
-        #   take_dark also drops the old dark, so nobody subtracts a dark they
-        #   did not ask for -- still a stop, never a start). `acquire` and
-        #   `take_dark` are triggers (they replace the sample a scan waits on),
-        #   `clear_dark` throws a measured dark away, and set_continuous can
-        #   also switch scanning ON -- none of them is safety.
-        #   READ: none beyond get_/read_/list_ and the universal verbs
-        #   (get_trace, get_wavelengths, get_sample are reads by their names).
+        #   SAFETY = verbs a VIEWER may always send: `abort` (cancel a running
+        #   snapshot) -- it only STOPS something. `snapshot` is a trigger (it
+        #   replaces the sample a scan waits on) and `set_live` changes what
+        #   the camera does, so neither is safety.
+        #   READ: get_frame / get_image / image_coords are reads by their
+        #   names; save_frame writes a file but changes nothing on the camera,
+        #   so a viewer may save what it sees.
         self.control = ControlLease(
             safety={"abort"},
-            read=set(),
+            read={"save_frame"},
             on_event=lambda level, msg: self._events.put({"level": level, "msg": msg}))
 
     # -------------------------------------------------------------- lifecycle
@@ -165,8 +164,8 @@ class UeyeService:
 
     def describe_rev(self, max_age_s: float = 0.5) -> int:
         """Current manifest revision, recomputed at most once per `max_age_s`.
-        It changes with the analysis window (each end bounds the other) and the
-        acquisition timeout (integration time x averages)."""
+        It changes with the exposure range (frame rate), the frame-rate range,
+        the scan image binning and the snapshot timeout."""
         now = time.monotonic()
         if now - self._rev_at >= max_age_s:
             self._rev = build_manifest(self.ueye)["revision"]
@@ -209,7 +208,11 @@ class UeyeService:
                     refused = None
                     if self._guard is not None and isinstance(msg, dict):
                         refused = self._guard.check(msg, secure.user_id(frame))
-                    rep.send_json(refused or self._dispatch(msg))
+                    head, parts = _encode_reply(refused or self._dispatch(msg))
+                    if parts:
+                        rep.send_multipart([head] + parts)
+                    else:
+                        rep.send(head)
                 except Exception as exc:                       # never let the loop die
                     try:
                         rep.send_json({"ok": False, "error": str(exc)})
@@ -230,44 +233,54 @@ class UeyeService:
         cmd = msg.get("cmd")
         v = self.ueye
         try:
-            if cmd == "set_integration_time":
-                v.set_integration_time(float(msg["integration_time_s"]))
-            elif cmd == "set_averages":
-                v.set_averages(int(round(float(msg["averages"]))))
-            elif cmd == "set_dark_subtract":
-                v.set_dark_subtract(_bool(msg["on"]))
-            elif cmd == "set_continuous":
-                v.set_continuous(_bool(msg["on"]))
-            elif cmd == "set_window_min":
-                v.set_window_min(float(msg["nm"]))
-            elif cmd == "set_window_max":
-                v.set_window_max(float(msg["nm"]))
-            elif cmd == "set_window":
-                v.set_window(float(msg["min_nm"]), float(msg["max_nm"]))
-            elif cmd == "set_light":
-                v.set_light(_bool(msg["on"]))
+            if cmd == "set_exposure":
+                v.set_exposure(float(msg["exposure_ms"]))
+            elif cmd == "set_gain":
+                v.set_gain(float(msg["gain"]))
+            elif cmd == "set_frame_rate":
+                v.set_frame_rate(float(msg["fps"]))
+            elif cmd == "set_live":
+                v.set_live(_bool(msg["on"]))
+            elif cmd == "set_image_binning":
+                v.set_image_binning(float(msg["binning"]))
             elif cmd == "set_sim":
                 v.set_sim(str(msg["name"]), float(msg["value"]))
-            elif cmd == "acquire":
-                return {"ok": True, "acq_id": v.acquire()}
-            elif cmd == "take_dark":
-                return {"ok": True, "acq_id": v.take_dark()}
-            elif cmd == "clear_dark":
-                v.clear_dark()
+            elif cmd == "snapshot":
+                return {"ok": True, "acq_id": v.snapshot()}
             elif cmd == "abort":
                 v.abort()
-            elif cmd == "get_trace":
+            elif cmd == "get_frame":
                 try:
-                    t = v.get_trace(str(msg.get("which", "sample")))
+                    f = v.get_frame(str(msg.get("which", "latest")),
+                                    str(msg.get("format", "raw")),
+                                    float(msg.get("scale", 1.0)))
                 except ValueError as exc:
-                    # "no dark", "aborted", "not latched": not a malformed
-                    # request, so no "bad request" prefix -- the reason is the message
+                    # "no frame yet", "aborted": the reason is the message
                     return {"ok": False, "error": str(exc)}
-                return {"ok": True, **trace_to_wire(t)}
-            elif cmd == "get_wavelengths":
-                return {"ok": True, "values": json_safe(v.wavelengths())}
-            elif cmd == "get_sample":
-                return {"ok": True, "sample": json_safe(v.get_sample())}
+                return {"ok": True, **json_safe(f)}
+            elif cmd == "get_image":
+                which = str(msg.get("which", "sample"))
+                try:
+                    img = v.image_array(which, msg.get("binning"))
+                    meta = v._frame(which)[1]
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                if _bool(msg.get("binary", False)):
+                    # the array as a RAW binary part after the JSON header
+                    # (guide 6b "Binary replies"; the commander sends it)
+                    return {"ok": True, "image_meta": json_safe(meta),
+                            "_binary": [("image", img)]}
+                return {"ok": True, "image_meta": json_safe(meta),
+                        "image": imaging.array_to_wire(img)}
+            elif cmd == "image_coords":
+                return {"ok": True, **v.image_coords()}
+            elif cmd == "save_frame":
+                try:
+                    r = v.save_frame(str(msg.get("folder") or ""), str(msg.get("name") or ""),
+                                     str(msg.get("which") or "latest"))
+                except (ValueError, OSError) as exc:
+                    return {"ok": False, "error": str(exc)}
+                return {"ok": True, **r}
             elif cmd == "status":
                 return {"ok": True, "status": self.status_payload()}
             elif cmd == "describe":
@@ -292,7 +305,7 @@ class UeyeService:
                 # release everything, but leave the outputs as they are.
                 self._keep_outputs = _as_bool(msg.get("keep_outputs", False))
                 self._stop.set()
-                # This shutdown never changes the spectrometer (it has no output), so the
+                # This shutdown never changes the camera (it has no output), so the
                 # outputs are kept either way: kept_outputs is always true.
                 return {"ok": True, "stopping": True, "kept_outputs": True}
             else:
@@ -303,16 +316,39 @@ class UeyeService:
 
     def _info(self) -> dict:
         v = self.ueye
-        lim = v.cfg.limits
-        lo, hi = v.wl_range()
+        st = v.status()
         return {
-            "idn": v.status().idn, "simulated": v.simulated,
-            "pixels": int(v.wavelengths().size), "wl_min_nm": lo, "wl_max_nm": hi,
-            "integration_min_s": lim.integration_min_s,
-            "integration_max_s": lim.integration_max_s,
-            "averages_min": lim.averages_min, "averages_max": lim.averages_max,
-            "intensity_unit": "fraction of full scale (1.0 = saturated)",
+            "model": st.model, "serial": st.serial, "simulated": v.simulated,
+            "width": st.width, "height": st.height, "color": st.color,
+            "exposure_min_ms": st.exposure_min_ms, "exposure_max_ms": st.exposure_max_ms,
+            "intensity_unit": "counts, 8 bit (255 = saturated)",
         }
+
+
+def _encode_reply(reply) -> tuple:
+    """(JSON header bytes, [raw parts]) for one reply.
+
+    A reply may carry numpy arrays to be sent as BINARY parts instead of
+    inside the JSON (the image detector): `reply["_binary"]` = [(key, array)].
+    They are listed, in order, in the header's `binary` list with dtype
+    (numpy's explicit byte-order string, e.g. "<u2") and shape, so a client
+    rebuilds them without guessing (same format as camera-control):
+
+        part 0  {"ok": true, ..., "binary": [{"key": "image", "dtype": "<u2",
+                                              "shape": [256, 320]}]}
+        part 1  the raw bytes, C order
+    """
+    if not isinstance(reply, dict) or not reply.get("_binary"):
+        return _json(reply), []
+    import numpy as np
+    head = {k: v for k, v in reply.items() if k != "_binary"}
+    specs, parts = [], []
+    for key, arr in reply["_binary"]:
+        a = np.ascontiguousarray(arr)
+        specs.append({"key": str(key), "dtype": a.dtype.str, "shape": list(a.shape)})
+        parts.append(a.tobytes())
+    head["binary"] = specs
+    return _json(head), parts
 
 
 def _bool(x) -> bool:

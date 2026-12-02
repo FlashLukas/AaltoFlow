@@ -1,20 +1,21 @@
-"""Run the spectrometer service -- simulated (default) or the real CCS200 (--real).
+"""Run the camera service -- simulated (default) or the real uEye (--real).
 
     uv run scripts/run_service.py                          # simulator
-    uv run scripts/run_service.py --real                   # the first CCS200 VISA can find
-    uv run scripts/run_service.py --real --resource "USB0::0x1313::0x8089::M<serial>::RAW"
+    uv run scripts/run_service.py --real                   # the first uEye found
+    uv run scripts/run_service.py --real --serial 4002xxxxxx
 
-The service exposes the spectrometer over ZeroMQ:
+The service exposes the camera over ZeroMQ:
   * commands on tcp://0.0.0.0:5645   (REP)
   * status   on tcp://0.0.0.0:5646   (PUB, 10 Hz)
 
-The launcher only passes --real (and ports), so a PC keeps anything else --
-the resource string, the DLL path, the user calibration -- in ueye.ini next
-to this folder's pyproject.toml (not in git), e.g.
+The launcher only passes --real, --serial (Instruments...) and ports, so a PC
+keeps anything else in ueye.ini next to this folder's pyproject.toml (not in
+git), e.g.
     [hardware]
-    resource = USB0::0x1313::0x8089::M<serial>::RAW
+    serial = 4002xxxxxx
+    color = mono
 
-Close Thorlabs' ThorSpectra first: while it runs it holds the spectrometer.
+Close IDS uEye Cockpit first: while it runs it holds the camera.
 
 Output is ASCII only: the launcher reads it through a pipe (suite gotcha #14).
 """
@@ -42,27 +43,26 @@ from ueye.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 EXIT_HARDWARE_BUSY = 4
 
 
-def build_spectrometer(cfg: Config, real: bool):
+def build_camera(cfg: Config, real: bool):
     """The brain on the chosen backend. Imports stay inside, so the simulator
     path never touches the real backend's module and vice versa."""
     if real:
-        from ueye.spectrometer import Spectrometer
+        from ueye.camera import Camera
         from ueye.backends import real_backend
-        return Spectrometer(real_backend(cfg), cfg)
+        return Camera(real_backend(cfg), cfg)
     from ueye.sim_system import build_sim_system
     return build_sim_system(cfg)[0]
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="CCS200 spectrometer service: real (--real) or simulator")
+    ap = argparse.ArgumentParser(description="uEye camera service: real (--real) or simulator")
     ap.add_argument("--host", default="0.0.0.0", help="bind address (default: all interfaces)")
     ap.add_argument("--cmd-port", type=int, default=DEFAULT_CMD_PORT)
     ap.add_argument("--pub-port", type=int, default=DEFAULT_PUB_PORT)
     ap.add_argument("--real", action="store_true",
-                    help="drive the real CCS200 (TLCCS_64.dll) instead of simulating")
-    ap.add_argument("--resource", default=None,
-                    help="VISA resource of the CCS200 (default: the first one found)")
-    ap.add_argument("--dll", default=None, help="path to TLCCS_64.dll if not the default")
+                    help="drive the real uEye (pyueye + IDS Software Suite) instead of simulating")
+    ap.add_argument("--serial", default=None,
+                    help="serial number of the uEye to open (default: hardware.serial / camera_id)")
     ap.add_argument("--config", default=None, help="path to a .ini config to load")
     args = ap.parse_args()
 
@@ -73,17 +73,15 @@ def main() -> int:
         config = str(default_ini)
         print(f"ueye service: settings from {default_ini.name}")
     cfg = Config.load(config) if config else Config()
-    if args.resource:
-        cfg.hardware.resource = args.resource
-    if args.dll:
-        cfg.hardware.dll_path = args.dll
+    if args.serial:
+        cfg.hardware.serial = args.serial
 
-    spec = build_spectrometer(cfg, args.real)
+    spec = build_camera(cfg, args.real)
     if args.real:
-        print(f"REAL spectrometer: Thorlabs CCS200 at "
-              f"'{cfg.hardware.resource or 'first found'}'")
+        print(f"REAL camera: IDS uEye, serial "
+              f"'{cfg.hardware.serial or 'any'}', camera id {cfg.hardware.camera_id}")
     else:
-        print("SIMULATED spectrometer (lamp + Hg/Ar lines)")
+        print("SIMULATED camera (UI-124x-like, 1280 x 1024 mono)")
     try:
         UeyeService(spec, host=args.host, cmd_port=args.cmd_port,
                       pub_port=args.pub_port).serve_forever()
@@ -95,8 +93,8 @@ def main() -> int:
         print(f"ueye service: cannot start: {exc}", file=sys.stderr)
         return 2
     except HardwareBusy as exc:
-        # Another service (this module or any other pointed at the same
-        # spectrometer) already holds it. One plain line, no traceback: the
+        # Another service (this module, camera-control, ...) already holds
+        # this camera. One plain line, no traceback: the
         # message already names the address and the holder. Nothing to close
         # or make safe -- we never opened the device, and open() released
         # whatever it had claimed.
@@ -104,13 +102,13 @@ def main() -> int:
         return EXIT_HARDWARE_BUSY
     except Exception as exc:
         # Opening the instrument happens in serve_forever -> start. Say plainly
-        # what went wrong (DLL missing, spectrometer busy, unplugged) rather
+        # what went wrong (driver missing, camera busy, unplugged) rather
         # than dying with a traceback in the launcher log.
         print(f"ueye service: could not start: {type(exc).__name__}: {exc}")
         if args.real:
-            print("  check: the CCS200 is plugged in, ThorSpectra is CLOSED, the "
-                  "Thorlabs CCS driver is installed (TLCCS_64.dll), and the "
-                  "resource string matches the unit")
+            print("  check: the camera is plugged in, IDS uEye Cockpit is CLOSED, the "
+                  "IDS Software Suite (uEye driver) is installed, pyueye is in this "
+                  "environment (uv sync --extra gui --extra real), and the serial matches")
         try:
             spec.shutdown()
         except Exception:

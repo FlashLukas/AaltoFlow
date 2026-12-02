@@ -1,39 +1,31 @@
-"""describe.py -- the spectrometer's self-description: what can be shown,
-driven and scanned.
+"""describe.py -- the camera's self-description: what can be shown, driven and
+scanned.
 
 Contract: INSTRUMENT_MODULE_GUIDE.md section 6b. Nothing here restates a value
-that lives somewhere else; every bound is read from the Spectrometer when the
+that lives somewhere else; every bound is read from the Camera when the
 manifest is built.
 
-The main detector is an ARRAY: `spectrum`, one REAL intensity per pixel, with
-its own hardware-"swept" dimension `wavelength` (the grating spreads the light
-over the CCD, so all 3648 wavelengths are measured at once):
+THE SCAN DETECTORS share ONE acquire group ("frame"): a scan point triggers
+ONE `snapshot`, waits for THAT number (acq_id, gotcha #17), then reads
 
-  * `dims` names that dimension; its coordinate (nm, the instrument's own
-    calibration) comes from `get_wavelengths`, read ONCE per scan.
-  * `read` says how to fetch the value: a COMMAND (`get_trace`), because a
-    spectrum is too big for the status stream. It arrives as a plain list.
-  * `acquire` makes the scan trigger fresh scans and wait for THAT acquisition
-    (acq_id, gotcha #17) before reading -- a cold read would return the
-    previous point's spectrum and nothing would raise.
+  * `image` -- a 2-D array (dims image_y, image_x in pixels): the frame's
+    intensity with b x b pixels SUMMED (scan.image_binning, default 4, so
+    1280 x 1024 -> 320 x 256 per point). Fetched by command (`get_image`)
+    because pixels do not belong in the status stream; served as a binary
+    reply part when scan-core asks for one, else as {"dtype", "shape", "b64"}
+    in the JSON (both decode in scan-core's decode_wire_value). `bits` / `max`
+    = 255 x b^2, so scan-core stores uint16.
+  * `mean`, `max`, `saturated` -- numbers from the SAME frame (in the ROI of
+    Settings > analysis, or the whole frame).
 
-Scalar detectors in the same acquire group (peak wavelength, peak intensity,
-integrated intensity, saturated) cost no extra exposure: one trigger, one wait,
-several reads.
+What is dynamic: the exposure range follows the frame rate (a frame cannot
+expose longer than it lasts), the frame-rate range follows the pixel clock,
+the image's shape and maximum follow the binning, and the snapshot timeout
+follows the exposure. Any change of those changes `revision`, which every
+status frame carries as `describe_rev`, so clients re-fetch.
 
-ACTIONS WITH A `wait` BLOCK. `take_dark` is safe to run from a scan routine
-("close the shutter, take the dark, open it, scan"), and the `wait` block is
-how the module says so AND how a caller knows it finished: take the id from the
-reply, then wait until status shows that id and not acquiring. `clear_dark` is
-immediate. `acquire` / `abort` carry no `wait`: they are front-panel buttons,
-and a scan acquires through the detectors' `acquire` block.
-
-What is dynamic: the analysis window's ends bound each other, and the
-acquisition timeout grows with integration time x averages (a 60 s exposure
-averaged 10 times must not time out at 30 s). Any change of those changes
-`revision`, which every status frame carries as `describe_rev`, so clients
-re-fetch. The simulated-light group exists only when the backend IS the
-simulator: on the real instrument those knobs would change nothing.
+The simulator's scene (Settings > sim, verb `set_sim`) is deliberately NOT
+described: it is not an instrument variable and nothing should scan it.
 """
 
 from __future__ import annotations
@@ -42,7 +34,7 @@ import json
 import math
 import zlib
 
-from ..spectrometer import SIM_LIMITS
+from ..camera import FULL_SCALE
 
 #: Bumped only if the descriptor FORMAT changes in a way clients must notice.
 SCHEMA_VERSION = 1
@@ -53,7 +45,7 @@ def _p(id, label, kind, type, *, unit="", group="", order=0, value=None,
        writable=None, plottable=False, read_path=None, scale=None, set=None,
        settle=None, args=None, danger=False, acquire=None, help="", **extra):
     """One descriptor. See INSTRUMENT_MODULE_GUIDE.md for the field contract.
-    `extra` carries the array-detector fields (dtype, shape, dims, read) and an
+    `extra` carries the array-detector fields (dtype, bits, dims, read) and an
     action's `wait` block."""
     d = {
         "id": id, "label": label, "kind": kind, "type": type,
@@ -100,196 +92,191 @@ def read_path(status: dict, path):
     return cur
 
 
-def acquisition_timeout_s(cfg) -> float:
-    """How long a caller may wait for one acquisition: the configured minimum,
-    or 1.5 x the time the scans themselves take plus 10 s, whichever is longer."""
-    sc = cfg.scan
-    need = 1.5 * max(1, int(sc.averages)) * (float(sc.integration_time_s) + 0.004) + 10.0
-    return round(max(float(cfg.acquisition.timeout_s), need), 1)
+def acquisition_timeout_s(cam) -> float:
+    """How long a caller may wait for one snapshot: the configured minimum, or
+    three frames (exposure + frame period) plus the grab timeout and 5 s,
+    whichever is longer. Rounded, so it does not move the revision on every
+    tiny exposure change."""
+    st = cam.status()
+    exp = st.exposure_set_ms if math.isfinite(st.exposure_set_ms) else 1000.0
+    fps = st.frame_rate_fps if math.isfinite(st.frame_rate_fps) and st.frame_rate_fps > 0 else 1.0
+    need = 3 * (exp / 1000.0 + 1.0 / fps) + float(cam.cfg.hardware.grab_timeout_s) + 5.0
+    return float(math.ceil(max(float(cam.cfg.acquisition.timeout_s), need)))
 
 
-def build_manifest(ueye) -> dict:
-    cfg = ueye.cfg
-    lim = cfg.limits
-    wlo_lo, wlo_hi = ueye.window_min_limits()
-    whi_lo, whi_hi = ueye.window_max_limits()
-    simulated = bool(getattr(ueye, "simulated", True))
-    timeout = acquisition_timeout_s(cfg)
-    pixels = int(ueye.wavelengths().size) or 3648
+def build_manifest(cam) -> dict:
+    cfg = cam.cfg
+    st = cam.status()
+    exp_lo, exp_hi = cam.exposure_limits()
+    fps_lo, fps_hi = cam.frame_rate_limits()
+    g_lo, g_hi = cam.gain_limits()
+    simulated = bool(getattr(cam, "simulated", True))
+    timeout = acquisition_timeout_s(cam)
+    b = max(1, int(cfg.scan.image_binning))
+    ih, iw = cam.image_shape()
+    top = FULL_SCALE * b * b
 
-    acquire = {
-        "group": "spectrum",
-        "trigger_verb": "acquire",
-        "target_key": "acq_id",
-        "ready": {"policy": "adopt_then_flag", "setpoint_key": "acq_id",
-                  "flag_key": "acquiring", "invert": True},
-        "timeout_s": timeout,
-    }
-    wl_dim = [{"name": "wavelength", "label": "Wavelength", "unit": "nm",
-               "length": pixels, "coord_verb": "get_wavelengths", "coord_key": "values"}]
+    ready = {"policy": "adopt_then_flag", "setpoint_key": "acq_id",
+             "flag_key": "acquiring", "invert": True}
+    acquire = {"group": "frame", "trigger_verb": "snapshot", "target_key": "acq_id",
+               "ready": ready, "timeout_s": timeout}
 
-    def sim_ctrl(name, label, unit, order, decimals, help):
-        lo, hi = SIM_LIMITS[name]
-        return _p(name, label, "control", "float", unit=unit, group="Light (simulation)",
-                  order=order, min=lo, max=hi, decimals=decimals, read_path=[name],
-                  set={"verb": "set_sim", "arg": "value", "extra": {"name": name}},
-                  settle={"policy": "echoes", "key": name, "tol": 1e-9}, help=help)
+    def applied(key, tol):
+        """Settle rule of a camera setting: the request was ADOPTED (its echo
+        equals what was asked for) and is no longer pending (the grab thread
+        has sent it to the camera between two frames)."""
+        return {"policy": "adopt_then_flag", "setpoint_key": key,
+                "flag_key": "settings_pending", "invert": True, "tol": tol}
 
     params = [
-        # -- scan settings --------------------------------------------------------------
-        _p("integration_time", "Integration time", "control", "float", unit="ms",
-           group="Scan", order=10, scale=1e-3, decimals=3, step=1.0,
-           min=lim.integration_min_s / 1e-3, max=lim.integration_max_s / 1e-3,
-           read_path=["integration_time_s"],
-           set={"verb": "set_integration_time", "arg": "integration_time_s"},
-           settle={"policy": "echoes", "key": "integration_time_s", "tol": 1e-12},
-           help="Exposure of one scan. Signal AND dark current grow with it; "
-                "a dark only fits the time it was taken at."),
-        _p("averages", "Averages", "control", "int", group="Scan", order=20, step=1,
-           min=lim.averages_min, max=lim.averages_max, read_path=["averages"],
-           set={"verb": "set_averages", "arg": "averages"},
-           settle={"policy": "echoes", "key": "averages", "tol": 0.5},
-           help="Scans averaged per acquisition (noise falls as 1/sqrt(N))."),
-        _p("dark_subtract", "Subtract dark", "control", "bool", group="Scan", order=30,
-           read_path=["dark_subtract"], set={"verb": "set_dark_subtract", "arg": "on"},
-           settle={"policy": "echoes", "key": "dark_subtract"},
-           help="Subtract the latched dark spectrum. With it on, an acquisition is "
-                "REFUSED unless a dark at the current integration time exists."),
-        _p("continuous", "Continuous scanning", "control", "bool", group="Scan", order=40,
-           read_path=["continuous"], set={"verb": "set_continuous", "arg": "on"},
-           settle={"policy": "echoes", "key": "continuous"},
-           help="Scan on its own between acquisitions, like a live view."),
-        _p("scan_time", "Scan time", "indicator", "float", unit="s", group="Scan",
-           order=50, decimals=4, read_path=["scan_time_s"],
-           help="Time one CCD scan takes: integration time plus a fixed 4 ms read-out. Read-only."),
+        # -- camera settings ----------------------------------------------------------
+        _p("exposure", "Exposure", "control", "float", unit="ms", group="Camera",
+           order=10, decimals=3, step=1.0, min=exp_lo, max=exp_hi,
+           read_path=["exposure_ms"],
+           set={"verb": "set_exposure", "arg": "exposure_ms"},
+           settle=applied("exposure_set_ms", 1e-6),
+           help="Exposure time of one frame, in ms, as the camera reports it (it "
+                "rounds to its own step). The longest allowed exposure follows "
+                "the frame rate."),
+        _p("gain", "Gain", "control", "int", group="Camera", order=20, step=1,
+           min=g_lo, max=g_hi, read_path=["gain"],
+           set={"verb": "set_gain", "arg": "gain"}, settle=applied("gain_set", 0.5),
+           help="uEye master (hardware) gain, 0..100: a percentage of the sensor's "
+                "gain range, not a multiplication factor. More gain = brighter "
+                "picture and more noise."),
+        _p("frame_rate", "Frame rate", "control", "float", unit="fps", group="Camera",
+           order=30, decimals=2, step=1.0, min=fps_lo, max=fps_hi,
+           read_path=["frame_rate_fps"],
+           set={"verb": "set_frame_rate", "arg": "fps"},
+           settle=applied("frame_rate_set_fps", 1e-6),
+           help="Frame-rate setting of the camera (frames/s). It sets the longest "
+                "possible exposure (about 1/frame rate); lowering it allows longer "
+                "exposures. The live view runs slower than this (each frame is a "
+                "separate snapshot)."),
+        _p("pixel_clock", "Pixel clock", "indicator", "float", unit="MHz", group="Camera",
+           order=40, decimals=1, read_path=["pixel_clock_MHz"],
+           help="Sensor read-out clock as the camera reports it (MHz). Read only: "
+                "the module leaves it at the camera's setting."),
+        _p("live", "Live view", "control", "bool", group="Camera", order=50,
+           read_path=["live"], set={"verb": "set_live", "arg": "on"},
+           settle={"policy": "echoes", "key": "live"},
+           help="On = take frames back to back for viewers (the GUI). Changes no "
+                "camera setting. Snapshots work either way."),
+        _p("image_binning", "Scan image binning", "control", "int", group="Camera",
+           order=60, step=1, min=1, max=max(1, int(cfg.limits.binning_max)),
+           read_path=["image_binning"],
+           set={"verb": "set_image_binning", "arg": "binning"},
+           settle={"policy": "echoes", "key": "image_binning", "tol": 0.5},
+           help="b: the scan's `image` detector sums b x b pixels into one "
+                "(1 = full resolution, 4 = 320 x 256 from 1280 x 1024). Changes "
+                "the image's size and maximum (255 x b^2)."),
 
-        # -- analysis window ---------------------------------------------------------------
-        _p("window_min", "Window start", "control", "float", unit="nm", group="Analysis",
-           order=10, decimals=2, step=1.0, min=wlo_lo, max=wlo_hi,
-           read_path=["window_min_nm"], set={"verb": "set_window_min", "arg": "nm"},
-           settle={"policy": "echoes", "key": "window_min_nm", "tol": 1e-6},
-           help="Peak and integrated intensity look only inside the window."),
-        _p("window_max", "Window end", "control", "float", unit="nm", group="Analysis",
-           order=20, decimals=2, step=1.0, min=whi_lo, max=whi_hi,
-           read_path=["window_max_nm"], set={"verb": "set_window_max", "arg": "nm"},
-           settle={"policy": "echoes", "key": "window_max_nm", "tol": 1e-6},
-           help="Upper end of the analysis window (nm). Peak and integrated intensity look only inside the window; it must stay above the start."),
-
-        # -- measurement: the scan detectors (one acquisition feeds all of them) ------
-        _p("spectrum", "Spectrum", "indicator", "array", unit="full scale",
-           group="Measurement", order=10, acquire=acquire, dtype="float",
-           shape=["wavelength"], dims=wl_dim,
-           read={"verb": "get_trace", "key": "spectrum", "args": {"which": "sample"}},
-           help="Intensity per pixel as a fraction of full scale (1.0 = saturated), "
-                "averaged over the acquisition, dark-subtracted when that is on."),
-        _p("peak_wavelength", "Peak wavelength", "indicator", "float", unit="nm",
-           group="Measurement", order=20, decimals=3,
-           read_path=["sample", "peak_nm"], acquire=acquire,
-           help="Highest point inside the analysis window, refined to a fraction "
-                "of a pixel with a parabola through three points."),
-        _p("peak_intensity", "Peak intensity", "indicator", "float", unit="full scale",
-           group="Measurement", order=21, decimals=4,
-           read_path=["sample", "peak_intensity"], acquire=acquire,
-           help="Height of the peak found inside the analysis window, as a fraction of full scale. FRESH: taken from the acquisition the scan triggers at each point."),
-        _p("integrated_intensity", "Integrated intensity", "indicator", "float",
-           unit="full scale nm", group="Measurement", order=22, decimals=4,
-           read_path=["sample", "integrated"], acquire=acquire,
-           help="Area under the spectrum inside the analysis window (trapezoid in nm)."),
-        _p("saturated", "Saturated", "indicator", "bool", group="Measurement", order=23,
+        # -- measurement: one snapshot feeds all of these -------------------------------
+        _p("image", "Image", "indicator", "int", unit="counts", group="Measurement",
+           order=10, min=0, max=top, acquire=acquire, dtype="int",
+           bits=int(top).bit_length(), bits_per_pixel=8,
+           dims=[{"name": "image_y", "label": "image y", "unit": "px", "length": int(ih),
+                  "coord_verb": "image_coords", "coord_key": "y",
+                  "attrs": {"binning": b}},
+                 {"name": "image_x", "label": "image x", "unit": "px", "length": int(iw),
+                  "coord_verb": "image_coords", "coord_key": "x",
+                  "attrs": {"binning": b}}],
+           read={"verb": "get_image", "key": "image", "args": {"which": "sample"},
+                 "binary": True},
+           help="FRESH frame per scan point (a snapshot taken after the point was "
+                "set): intensity in counts with b x b pixels summed (scan image "
+                "binning), 0 .. 255 x b^2. A colour camera's R, G, B are averaged. "
+                "Coordinates are sensor pixel centres."),
+        _p("mean", "Mean intensity", "indicator", "float", unit="counts",
+           group="Measurement", order=20, decimals=2, min=0, max=FULL_SCALE,
+           read_path=["sample", "mean"], acquire=acquire,
+           help="FRESH: mean pixel value (0..255) of the snapshot taken at this "
+                "scan point, over the analysis ROI (Settings > analysis; whole "
+                "frame by default)."),
+        _p("max", "Max intensity", "indicator", "int", unit="counts", group="Measurement",
+           order=21, min=0, max=FULL_SCALE, read_path=["sample", "max"], acquire=acquire,
+           help="FRESH: brightest pixel (0..255) of the snapshot taken at this scan "
+                "point, over the analysis ROI. 255 = saturated."),
+        _p("saturated", "Saturated", "indicator", "bool", group="Measurement", order=22,
            read_path=["sample", "saturated"], acquire=acquire,
-           help="A pixel reached full scale in one of the averaged scans: the "
-                "intensities are clipped and not to be trusted."),
-        _p("acquire", "Acquire spectrum", "action", "action", group="Measurement", order=1,
-           help="Average the next fresh scans and latch the result."),
-        # a SAFETY verb (control.py): a viewer may always cancel an acquisition
-        _p("abort", "Abort acquisition", "action", "action", group="Measurement", order=2,
-           help="Cancel a running acquisition or dark. Allowed for anyone, also "
-                "a viewer."),
-        _p("acquiring", "Acquiring", "indicator", "bool", group="Measurement",
+           help="FRESH: True if a pixel of the snapshot (in the ROI) reached 255: "
+                "the picture is clipped; shorten the exposure or lower the gain."),
+        _p("snapshot", "Snapshot", "action", "action", group="Measurement", order=1,
+           wait={"target_key": "acq_id", "ready": ready, "timeout_s": timeout},
+           help="Take ONE new frame (exposed after the button press and after any "
+                "setting change) and keep it as the sample: what Save and the scan "
+                "detectors use. Takes about one exposure."),
+        # a SAFETY verb (control.py): a viewer may always cancel a snapshot
+        _p("abort", "Abort snapshot", "action", "action", group="Measurement", order=2,
+           help="Cancel a running snapshot. Allowed for anyone, also a viewer."),
+        _p("acquiring", "Taking snapshot", "indicator", "bool", group="Measurement",
            order=3, read_path=["acquiring"],
-           help="True while an acquisition (or a dark) is running. Scans wait for it to clear."),
-        # counters that start at 0 and only count up: min=0 is a promise
-        _p("acq_id", "Acquisition #", "indicator", "int", group="Measurement",
+           help="True while a snapshot is being taken. Scans wait for it to clear."),
+        # a counter that starts at 0 and only counts up: min=0 is a promise
+        _p("acq_id", "Snapshot #", "indicator", "int", group="Measurement",
            order=4, min=0, read_path=["acq_id"],
-           help="Number of the latest acquisition; counts up. A scan waits for the number it triggered, so it never reads a stale spectrum."),
+           help="Number of the latest snapshot; counts up. A scan waits for the "
+                "number it triggered, so it never reads a stale picture."),
+        # Saved NEXT TO the measurement when run as a scan routine: scan-core
+        # fills {data_dir} / {data_stem} / {moment}. Done when the command
+        # replies, so the wait is `immediate`.
+        _p("save_frame", "Save picture", "action", "action", group="Measurement", order=5,
+           args=[{"name": "folder", "label": "Folder", "type": "string",
+                  "default": "{data_dir}"},
+                 {"name": "name", "label": "File name", "type": "string",
+                  "default": "{data_stem}_{moment}_ueye"},
+                 {"name": "which", "label": "Frame", "type": "enum",
+                  "options": ["latest", "sample"], "default": "latest"}],
+           wait={"ready": {"policy": "immediate"}, "timeout_s": 10.0},
+           help="Save a frame as a lossless 8-bit PNG plus a .json record "
+                "(exposure, gain, time). 'latest' = the newest frame (live view), "
+                "'sample' = the last snapshot. In a scan routine it goes into the "
+                "measurement's folder; empty folder = the module's pictures folder."),
 
-        # -- dark -----------------------------------------------------------------------------
-        _p("take_dark", "Take dark", "action", "action", group="Dark", order=1,
-           wait={"target_key": "acq_id",
-                 "ready": {"policy": "adopt_then_flag", "setpoint_key": "acq_id",
-                           "flag_key": "acquiring", "invert": True},
-                 "timeout_s": timeout},
-           help="Acquire like `acquire` and keep the mean as the dark spectrum. "
-                "BLOCK THE LIGHT FIRST: the module cannot tell a dark from a spectrum."),
-        _p("clear_dark", "Clear dark", "action", "action", group="Dark", order=2,
-           wait={"ready": {"policy": "immediate"}},
-           help="Forget the latched dark spectrum (takes effect at once). With 'Subtract dark' on, acquisitions are refused until a new dark is taken."),
-        _p("dark_present", "Dark present", "indicator", "bool", group="Dark", order=10,
-           read_path=["dark", "present"],
-           help="True if a dark spectrum is latched."),
-        _p("dark_matches", "Dark fits integration time", "indicator", "bool", group="Dark",
-           order=11, read_path=["dark", "matches"],
-           help="True if the latched dark was taken at the current integration time (a dark only fits the time it was taken at)."),
-        _p("dark_integration_time", "Dark integration time", "indicator", "float",
-           unit="ms", scale=1e-3, group="Dark", order=12, decimals=3,
-           read_path=["dark", "integration_time_s"],
-           help="Integration time at which the latched dark was taken."),
-
-        # -- live -------------------------------------------------------------------------------
-        _p("live_peak_wavelength", "Peak wavelength (live)", "indicator", "float",
-           unit="nm", group="Live", order=10, decimals=3, plottable=True,
-           read_path=["peak_nm"],
-           help="Peak wavelength of the most recent continuous scan. LIVE status value, for panels, not for scan points; use 'Peak wavelength' (fresh acquisition) in a scan."),
-        _p("live_peak_intensity", "Peak intensity (live)", "indicator", "float",
-           unit="full scale", group="Live", order=11, decimals=4, plottable=True,
-           read_path=["peak_intensity"],
-           help="Peak height of the most recent continuous scan, fraction of full scale. LIVE status value, for panels, not for scan points; use 'Peak intensity' in a scan."),
-        _p("live_integrated", "Integrated intensity (live)", "indicator", "float",
-           unit="full scale nm", group="Live", order=12, decimals=4, plottable=True,
-           read_path=["integrated"],
-           help="Integrated intensity inside the analysis window for the most recent continuous scan. LIVE status value, for panels, not for scan points; use 'Integrated intensity' in a scan."),
-        _p("exposure", "Exposure (highest raw pixel)", "indicator", "float",
-           unit="full scale", group="Live", order=13, decimals=3, plottable=True,
-           read_path=["exposure"],
-           help="Aim for 0.5 - 0.9: brighter saturates, dimmer wastes dynamic range."),
+        # -- live (the newest frame; for panels, not for scan points) -------------------
+        _p("live_mean", "Mean intensity (live)", "indicator", "float", unit="counts",
+           group="Live", order=10, decimals=2, plottable=True, read_path=["mean"],
+           help="Mean pixel value (0..255, ROI) of the newest frame. LIVE status "
+                "value, for panels, not for scan points; use 'Mean intensity' in a scan."),
+        _p("live_max", "Max intensity (live)", "indicator", "float", unit="counts",
+           group="Live", order=11, decimals=0, plottable=True, read_path=["max"],
+           help="Brightest pixel (0..255, ROI) of the newest frame. LIVE status "
+                "value, for panels, not for scan points."),
         _p("live_saturated", "Saturated (live)", "indicator", "bool", group="Live",
-           order=14, read_path=["saturated"],
-           help="True if a pixel hit full scale in the most recent continuous scan. LIVE status value, for panels, not for scan points."),
-        _p("scans", "Scans", "indicator", "int", group="Live", order=15,
-           min=0, read_path=["scans"],
-           help="Completed CCD scans since the service started (a counter)."),
+           order=12, read_path=["saturated"],
+           help="True if the newest frame has a pixel at 255. LIVE status value."),
+        _p("fps_measured", "Frames per second", "indicator", "float", unit="fps",
+           group="Live", order=13, decimals=1, plottable=True, read_path=["fps_measured"],
+           help="Frames actually received per second (smoothed) while live. LIVE "
+                "status value."),
+        _p("frames_received", "Frames", "indicator", "int", group="Live", order=14,
+           min=0, read_path=["frames_received"],
+           help="Frames received since the service started (a counter)."),
 
-        # -- status ----------------------------------------------------------------------------
-        _p("connected", "Connected", "indicator", "bool", group="Status",
-           order=1, read_path=["connected"],
-           help="True while the spectrometer (or its simulator) is connected."),
-        _p("idn", "Instrument", "indicator", "string", group="Status", order=2,
-           read_path=["idn"],
-           help="Identification string reported by the instrument."),
-        _p("hw_error", "Error", "indicator", "string", group="Status",
-           order=3, read_path=["hw_error"],
+        # -- status ----------------------------------------------------------------------
+        _p("connected", "Connected", "indicator", "bool", group="Status", order=1,
+           read_path=["connected"],
+           help="True while the camera (or its simulator) is open."),
+        _p("model", "Model", "indicator", "string", group="Status", order=2,
+           read_path=["model"], help="Camera model as reported by the uEye driver."),
+        _p("serial", "Serial", "indicator", "string", group="Status", order=3,
+           read_path=["serial"], help="Camera serial number as reported by the driver."),
+        _p("width", "Sensor width", "indicator", "int", unit="px", group="Status",
+           order=4, min=0, read_path=["width"], help="Frame width in pixels."),
+        _p("height", "Sensor height", "indicator", "int", unit="px", group="Status",
+           order=5, min=0, read_path=["height"], help="Frame height in pixels."),
+        _p("color", "Colour", "indicator", "bool", group="Status", order=6,
+           read_path=["color"],
+           help="True if frames are delivered in RGB (a colour sensor); the "
+                "detectors then use the mean of R, G and B."),
+        _p("settings_pending", "Settings pending", "indicator", "bool", group="Status",
+           order=7, read_path=["settings_pending"],
+           help="True between a setting request and the moment it is sent to the "
+                "camera (between two frames)."),
+        _p("hw_error", "Error", "indicator", "string", group="Status", order=8,
+           read_path=["hw_error"],
            help="Last hardware error message; empty when all is well."),
     ]
-
-    if simulated:
-        params += [
-            _p("light_on", "Light on input", "control", "bool", group="Light (simulation)",
-               order=1, read_path=["light_on"], set={"verb": "set_light", "arg": "on"},
-               settle={"policy": "echoes", "key": "light_on"},
-               help="Off = the fibre is capped: what take_dark needs."),
-            sim_ctrl("lamp_level_per_s", "Lamp level", "FS/s", 10, 2,
-                     "The lamp continuum at its maximum, full scale per second."),
-            sim_ctrl("lamp_temperature_K", "Lamp temperature", "K", 20, 0,
-                     "Colour temperature of the lamp (tungsten ~2800-3200 K)."),
-            sim_ctrl("line_level_per_s", "Line level", "FS/s", 30, 2,
-                     "The brightest emission line (Hg 546.07 nm) at its peak."),
-            sim_ctrl("line_fwhm_nm", "Resolution (FWHM)", "nm", 40, 2,
-                     "Instrument line width; the CCS200 is < 2 nm at 633 nm."),
-            sim_ctrl("dark_rate_per_s", "Dark current", "FS/s", 50, 4,
-                     "Grows linearly with integration time."),
-            sim_ctrl("offset", "Offset", "full scale", 60, 4, "Electronic offset."),
-            sim_ctrl("read_noise", "Read noise", "full scale", 70, 4, "rms per pixel per scan."),
-        ]
 
     # Bounds that are not known must not appear as NaN.
     for d in params:
@@ -297,8 +284,8 @@ def build_manifest(ueye) -> dict:
             if k in d and not (isinstance(d[k], (int, float)) and math.isfinite(d[k])):
                 del d[k]
 
-    label = ("CCD spectrometer CCS200 (simulated)" if simulated
-             else "Thorlabs CCS200/M spectrometer")
+    label = ("uEye camera (simulated)" if simulated
+             else f"IDS uEye {st.model or 'camera'}")
     manifest = {"schema": SCHEMA_VERSION, "module": "ueye", "label": label,
                 "parameters": params}
     manifest["revision"] = manifest_revision(manifest)

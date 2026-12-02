@@ -1,21 +1,18 @@
-"""Control GUI for the Thorlabs CCS200 spectrometer, or the simulator.
+"""Control GUI for the IDS uEye camera, or the simulator.
 
     uv run scripts/run_gui.py                  # local simulator
-    uv run scripts/run_gui.py --real           # the CCS200, in this process
+    uv run scripts/run_gui.py --real           # the uEye, in this process
     uv run scripts/run_gui.py --connect HOST   # a running service (either kind)
 
-The window holds a Spectrometer-like object (an in-process Spectrometer or a
-UeyeClient facade) and never cares which. A 60 ms timer reads status(); a new
-spectrum is fetched only when `trace_id` moved, and at most ~7 times a second
-(a 10 ms integration makes ~70 scans a second -- nobody reads that fast).
-Events cross into the GUI thread on a Qt signal.
+The window holds a Camera-like object (an in-process Camera or a UeyeClient
+facade) and never cares which. A 60 ms timer reads status(); a new picture is
+fetched only when `frames_received` (or the snapshot number) moved, at most
+~10 times a second, shrunk to half size (the mean of 2 x 2 pixels): a viewer
+does not need 1.3 MB per frame.
 
-Signature widget: PrismIndicator -- the spectrum as the eye would see it
-through a spectroscope: a strip from 200 to 1000 nm in which every wavelength
-glows in its own colour, as bright as the light there. Emission lines are
-bright bars, the lamp a faint rainbow, UV and IR (which the eye cannot see) in
-neutral tones. Beside it an exposure gauge: the highest raw pixel against full
-scale, red at the top where the CCD saturates.
+Signature widget: FrameView -- the picture itself, with an exposure gauge on
+its right edge (mean and max of the frame against 255, red where it clips)
+and saturated pixels painted red, so "too much light" is visible at a glance.
 """
 
 from __future__ import annotations
@@ -26,16 +23,18 @@ import time
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import imaging
 from .theme import COLORS, build_stylesheet, apply_palette, set_theme
 from .settings_dialog import SettingsDialog
 from .control_bar import ControlBar, mark_always
 
-SHOW = ("Latest scan", "Last acquisition", "Dark spectrum")
-_WHICH = ("last", "sample", "dark")
+SHOW = ("Live (latest frame)", "Last snapshot")
+_WHICH = ("latest", "sample")
+PREVIEW_SCALE = 0.5
 
 
 class Bridge(QtCore.QObject):
-    """Carries spectrometer events across the thread boundary into the GUI."""
+    """Carries camera events across the thread boundary into the GUI."""
     event = QtCore.Signal(str, str)
 
 
@@ -56,172 +55,96 @@ def _fmt(v, fmt: str, none: str = "--") -> str:
     return format(v, fmt) if isinstance(v, (int, float)) and math.isfinite(v) else none
 
 
-def _age(seconds) -> str:
-    if not (isinstance(seconds, (int, float)) and math.isfinite(seconds)):
-        return "--"
-    if seconds < 90:
-        return f"{seconds:.0f} s ago"
-    if seconds < 5400:
-        return f"{seconds / 60:.0f} min ago"
-    return f"{seconds / 3600:.1f} h ago"
-
-
-def wavelength_rgb(nm: float) -> tuple[int, int, int]:
-    """The colour of monochromatic light, roughly as the eye sees it (Dan
-    Bruton's piecewise approximation). Outside 380-780 nm the eye sees nothing,
-    so UV is drawn a dim violet-grey and IR a dim red-grey: still visible as
-    "light is here", not pretending to be a colour.
-
-    These are PHYSICAL colours, not theme colours -- the same in both themes,
-    like a real rainbow."""
-    if nm < 380:
-        return (120, 100, 150)
-    if nm > 780:
-        return (150, 95, 95)
-    if nm < 440:
-        r, g, b = -(nm - 440) / 60, 0.0, 1.0
-    elif nm < 490:
-        r, g, b = 0.0, (nm - 440) / 50, 1.0
-    elif nm < 510:
-        r, g, b = 0.0, 1.0, -(nm - 510) / 20
-    elif nm < 580:
-        r, g, b = (nm - 510) / 70, 1.0, 0.0
-    elif nm < 645:
-        r, g, b = 1.0, -(nm - 645) / 65, 0.0
-    else:
-        r, g, b = 1.0, 0.0, 0.0
-    # the eye's sensitivity falls off at both ends of the visible band
-    f = 0.3 + 0.7 * (nm - 380) / 40 if nm < 420 else (
-        0.3 + 0.7 * (780 - nm) / 80 if nm > 700 else 1.0)
-    return tuple(int(round(255 * (c * f) ** 0.8)) for c in (r, g, b))
+def to_qimage(img: np.ndarray, mark_saturated: bool = True) -> QtGui.QImage:
+    """uint8 HxW (grey) or HxWx3 (RGB) -> a QImage that owns its pixels.
+    Saturated pixels (255) are painted red: physical meaning, so the same
+    colour in both themes."""
+    a = np.ascontiguousarray(img)
+    if a.ndim == 2:
+        if mark_saturated and a.size and a.max() >= 255:
+            rgb = np.repeat(a[:, :, None], 3, axis=2)
+            rgb[a >= 255] = (230, 40, 40)
+            a = np.ascontiguousarray(rgb)
+        else:
+            h, w = a.shape
+            return QtGui.QImage(a.data, w, h, w, QtGui.QImage.Format_Grayscale8).copy()
+    elif mark_saturated:
+        a = a.copy()
+        a[(a >= 255).any(axis=2)] = (230, 40, 40)
+    h, w = a.shape[:2]
+    return QtGui.QImage(a.data, w, h, 3 * w, QtGui.QImage.Format_RGB888).copy()
 
 
 # ------------------------------------------------------------- the indicator
 
-class PrismIndicator(QtWidgets.QWidget):
-    """The spectrum as coloured light, plus an exposure gauge."""
+class FrameView(QtWidgets.QWidget):
+    """The picture, scaled to fit with its aspect ratio, plus an exposure gauge."""
 
-    BINS = 200                        # columns of the strip (downsampled by MAX)
-    WL_LO, WL_HI = 200.0, 1000.0
+    GAUGE_W = 26
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(280, 130)
-        self._levels = np.zeros(self.BINS)
-        self._exposure = math.nan
-        self._saturated = False
-        self._peak_nm = math.nan
-        self._scanning = False
-        self._phase = 0.0
-        self._colors = [QtGui.QColor(*wavelength_rgb(self._bin_nm(i))) for i in range(self.BINS)]
-        self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(33)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start()
+        self.setMinimumSize(360, 300)
+        self._img: QtGui.QImage | None = None
+        self._mean = math.nan
+        self._max = math.nan
+        self._caption = "no frame yet"
 
-    def _bin_nm(self, i: int) -> float:
-        return self.WL_LO + (i + 0.5) * (self.WL_HI - self.WL_LO) / self.BINS
+    def set_frame(self, img: QtGui.QImage | None, caption: str = ""):
+        self._img = img
+        self._caption = caption
+        self.update()
 
-    def set_spectrum(self, wl_nm, spectrum):
-        """Bin the spectrum onto the strip. MAX per bin, not mean: a 1.5 nm
-        emission line is narrower than a bin and must not be averaged away."""
-        wl = np.asarray(wl_nm, dtype=float)
-        y = np.asarray(spectrum, dtype=float)
-        if wl.size == 0 or wl.size != y.size:
-            return
-        idx = np.clip(((wl - self.WL_LO) / (self.WL_HI - self.WL_LO) * self.BINS).astype(int),
-                      0, self.BINS - 1)
-        levels = np.zeros(self.BINS)
-        np.maximum.at(levels, idx, np.nan_to_num(y, nan=0.0))
-        top = max(float(levels.max()), 0.05)     # normalise, but let a dim spectrum look dim
-        self._levels = np.clip(levels / top, 0.0, 1.0)
-
-    def set_state(self, exposure, saturated, peak_nm, scanning):
-        self._exposure = exposure
-        self._saturated = bool(saturated)
-        self._peak_nm = peak_nm
-        self._scanning = bool(scanning)
-
-    def _tick(self):
-        if not self.isVisible():
-            return
-        self._phase = (self._phase + 0.05) % 1.0
+    def set_levels(self, mean, mx):
+        self._mean, self._max = mean, mx
         self.update()
 
     def paintEvent(self, ev):
         p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
         w, h = self.width(), self.height()
-        gauge_w = 30
-        left, top, bottom = 6, 8, 20
-        sw = w - left - gauge_w - 18
-        sh = h - top - bottom
-        if sw < 40 or sh < 20:
-            p.end()
-            return
-
-        # the strip: every bin glows in its own colour, alpha = its brightness
-        frame = QtCore.QRectF(left, top, sw, sh)
+        area = QtCore.QRectF(0, 0, w - self.GAUGE_W - 10, h - 18)
         p.setPen(QtGui.QPen(QtGui.QColor(COLORS["border"]), 1))
         p.setBrush(QtGui.QColor(COLORS["code_bg"]))
-        p.drawRoundedRect(frame, 4, 4)
-        bw = sw / self.BINS
-        p.setPen(QtCore.Qt.NoPen)
-        for i, lvl in enumerate(self._levels):
-            if lvl < 0.01:
-                continue
-            c = QtGui.QColor(self._colors[i])
-            c.setAlpha(int(40 + 215 * lvl))
-            # the brighter the light, the taller the bar: a line stands out
-            # even in a greyscale print of the panel
-            bh = sh * (0.35 + 0.65 * lvl)
-            p.setBrush(c)
-            p.drawRect(QtCore.QRectF(left + i * bw, top + (sh - bh) / 2, bw + 0.6, bh))
-
-        # the peak marker
-        if math.isfinite(self._peak_nm):
-            x = left + (self._peak_nm - self.WL_LO) / (self.WL_HI - self.WL_LO) * sw
-            p.setBrush(QtGui.QColor(COLORS["accent_hi"]))
-            tri = QtGui.QPolygonF([QtCore.QPointF(x - 5, top + sh + 7), QtCore.QPointF(x + 5, top + sh + 7),
-                                   QtCore.QPointF(x, top + sh + 1)])
-            p.drawPolygon(tri)
-
-        # axis labels
+        p.drawRoundedRect(area, 4, 4)
+        if self._img is not None and not self._img.isNull():
+            iw, ih = self._img.width(), self._img.height()
+            k = min((area.width() - 4) / iw, (area.height() - 4) / ih)
+            tw, th = iw * k, ih * k
+            target = QtCore.QRectF(area.x() + (area.width() - tw) / 2,
+                                   area.y() + (area.height() - th) / 2, tw, th)
+            p.drawImage(target, self._img)
+        else:
+            p.setPen(QtGui.QColor(COLORS["muted"]))
+            p.drawText(area, QtCore.Qt.AlignCenter, "no picture")
         p.setPen(QtGui.QColor(COLORS["muted"]))
-        f = p.font(); f.setPointSize(7); p.setFont(f)
-        for nm in (200, 400, 600, 800, 1000):
-            x = left + (nm - self.WL_LO) / (self.WL_HI - self.WL_LO) * sw
-            align = QtCore.Qt.AlignLeft if nm == 200 else (
-                QtCore.Qt.AlignRight if nm == 1000 else QtCore.Qt.AlignHCenter)
-            rx = x if nm == 200 else (x - 40 if nm == 1000 else x - 20)
-            p.drawText(QtCore.QRectF(rx, top + sh + 7, 40, 12), align, f"{nm}")
+        f = p.font(); f.setPointSize(8); p.setFont(f)
+        p.drawText(QtCore.QRectF(0, h - 16, area.width(), 16),
+                   QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, self._caption)
 
-        # the exposure gauge: 0 at the bottom, full scale at the top, the top
-        # tenth red because that is where the CCD clips
-        gx = left + sw + 12
-        g = QtCore.QRectF(gx, top, gauge_w, sh)
+        # the gauge: 0 at the bottom, 255 at the top; the bar is the MEAN, the
+        # tick the MAX; the top 5 % red because that is where pixels clip
+        gx = w - self.GAUGE_W
+        g = QtCore.QRectF(gx, 0, self.GAUGE_W, h - 18)
         p.setPen(QtGui.QPen(QtGui.QColor(COLORS["border"]), 1))
         p.setBrush(QtGui.QColor(COLORS["code_bg"]))
         p.drawRoundedRect(g, 4, 4)
         red = QtGui.QColor(COLORS["danger"]); red.setAlpha(60)
         p.setPen(QtCore.Qt.NoPen); p.setBrush(red)
-        p.drawRect(QtCore.QRectF(gx + 1, top + 1, gauge_w - 2, sh * 0.1))
-        e = self._exposure
-        if isinstance(e, (int, float)) and math.isfinite(e):
-            e = min(max(e, 0.0), 1.0)
-            col = QtGui.QColor(COLORS["danger"] if self._saturated or e >= 0.9 else COLORS["accent"])
-            if self._scanning:
-                # a gentle pulse while light is being collected; never pale
-                # enough to vanish on the light theme's white
-                col.setAlpha(int(225 + 30 * math.sin(2 * math.pi * self._phase)))
-            p.setBrush(col)
-            fh = (sh - 4) * e
-            p.drawRoundedRect(QtCore.QRectF(gx + 4, top + sh - 2 - fh, gauge_w - 8, fh), 2, 2)
+        p.drawRect(QtCore.QRectF(gx + 1, 1, self.GAUGE_W - 2, g.height() * 0.05))
+        gh = g.height() - 4
+        if math.isfinite(self._mean):
+            fh = gh * min(max(self._mean / 255.0, 0.0), 1.0)
+            p.setBrush(QtGui.QColor(COLORS["accent"]))
+            p.drawRoundedRect(QtCore.QRectF(gx + 5, 2 + gh - fh, self.GAUGE_W - 10, fh), 2, 2)
+        if math.isfinite(self._max):
+            y = 2 + gh * (1 - min(max(self._max / 255.0, 0.0), 1.0))
+            col = COLORS["danger"] if self._max >= 255 else COLORS["accent_hi"]
+            p.setPen(QtGui.QPen(QtGui.QColor(col), 2))
+            p.drawLine(QtCore.QPointF(gx + 2, y), QtCore.QPointF(gx + self.GAUGE_W - 2, y))
         p.setPen(QtGui.QColor(COLORS["muted"]))
-        cap = "SAT" if self._saturated else (f"{100 * e:.0f}%" if isinstance(e, float)
-                                             and math.isfinite(e) else "--")
-        p.drawText(QtCore.QRectF(gx - 6, top + sh + 7, gauge_w + 12, 12),
-                   QtCore.Qt.AlignHCenter, cap)
+        p.drawText(QtCore.QRectF(gx - 8, h - 16, self.GAUGE_W + 8, 16), QtCore.Qt.AlignRight,
+                   "SAT" if (math.isfinite(self._max) and self._max >= 255) else "")
         p.end()
 
 
@@ -234,16 +157,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg = cfg
         self._remote = remote
         self._simulated = None           # learnt from the first status
-        self.setWindowTitle("Spectrometer" + ("  (remote)" if remote else ""))
-        self.resize(1240, 800)
+        self.setWindowTitle("uEye camera" + ("  (remote)" if remote else ""))
+        self.resize(1180, 780)
 
-        self._trace = None
-        self._trace_id = -1
+        self._shown_key = None           # (which, frame or snapshot number) on screen
         self._last_fetch = 0.0
         self._last_acq = 0
-        self._dark_id = None
-        self._fetch_error = ""
-        self._window = (math.nan, math.nan)
 
         root = QtWidgets.QWidget(); root.setObjectName("root")
         outer = QtWidgets.QHBoxLayout(root)
@@ -251,8 +170,7 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.addWidget(self._build_sidebar(), 0)
         outer.addWidget(self._build_main(), 1)
         # Control or viewer (control_bar.py): a bar across the top, only for a
-        # GUI on a service whose client knows about control -- a local GUI
-        # owns its spectrometer and has nobody to share it with.
+        # GUI on a service -- a local GUI owns its camera.
         self._control_bar = None
         if remote and hasattr(self.ctrl, "take_control"):
             central = QtWidgets.QWidget(); central.setObjectName("root")
@@ -273,30 +191,24 @@ class MainWindow(QtWidgets.QMainWindow):
             self.ctrl.start()
         except Exception as exc:          # show it, don't crash
             self._on_event("error", f"start failed: {exc}")
-        try:
-            self._wl = np.asarray(self.ctrl.wavelengths(), dtype=float)
-        except Exception:
-            self._wl = np.zeros(0)
         self._sync_inputs(force=True)
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(60)
         self.timer.timeout.connect(self._refresh)
         self.timer.start()
 
-        # The first GUI to connect gets control; a later one opens as a viewer
-        # (control_bar.py). Only once the log exists, so the bar can say so.
         if self._control_bar is not None:
             self._control_bar.claim_if_free()
 
     # ---- layout ----------------------------------------------------------
 
     def _build_sidebar(self) -> QtWidgets.QWidget:
-        panel = QtWidgets.QWidget(); panel.setFixedWidth(340)
+        panel = QtWidgets.QWidget(); panel.setFixedWidth(320)
         col = QtWidgets.QVBoxLayout(panel)
         col.setContentsMargins(0, 0, 0, 0); col.setSpacing(12)
 
         header = QtWidgets.QHBoxLayout()
-        title = QtWidgets.QLabel("CCS200")
+        title = QtWidgets.QLabel("uEye")
         title.setStyleSheet(f"color:{COLORS['accent']}; font-size:20px; font-weight:800; letter-spacing:2px;")
         header.addWidget(title)
         self.kind_label = QtWidgets.QLabel(""); self.kind_label.setObjectName("hint")
@@ -310,106 +222,63 @@ class MainWindow(QtWidgets.QMainWindow):
         ccard, clay = _card()
         self.conn_dot = QtWidgets.QLabel("●  connecting")
         clay.addWidget(self.conn_dot)
+        self.model_label = QtWidgets.QLabel(""); self.model_label.setObjectName("hint")
+        self.model_label.setWordWrap(True)
+        clay.addWidget(self.model_label)
         col.addWidget(ccard)
 
-        # scan settings
-        scard, slay = _card("Scan")
+        # camera settings
+        scard, slay = _card("Camera")
         form = QtWidgets.QFormLayout(); form.setSpacing(6)
-        lim = self.cfg.limits
-        self.int_spin = self._dspin(lim.integration_min_s * 1e3, lim.integration_max_s * 1e3,
-                                    3, "  ms", 1.0)
-        self.avg_spin = QtWidgets.QSpinBox(); self.avg_spin.setRange(lim.averages_min, lim.averages_max)
-        form.addRow("Integration", self.int_spin)
-        form.addRow("Averages", self.avg_spin)
+        self.exp_spin = self._dspin(0.0, 10000.0, 3, "  ms", 1.0)
+        self.gain_spin = QtWidgets.QSpinBox(); self.gain_spin.setRange(0, 100)
+        self.fps_spin = self._dspin(0.1, 1000.0, 2, "  fps", 1.0)
+        form.addRow("Exposure", self.exp_spin)
+        form.addRow("Gain", self.gain_spin)
+        form.addRow("Frame rate", self.fps_spin)
         slay.addLayout(form)
         row = QtWidgets.QHBoxLayout()
-        self.scan_time_label = QtWidgets.QLabel("—"); self.scan_time_label.setObjectName("hint")
-        row.addWidget(self.scan_time_label, 1)
+        self.limits_label = QtWidgets.QLabel("—"); self.limits_label.setObjectName("hint")
+        self.limits_label.setWordWrap(True)
+        row.addWidget(self.limits_label, 1)
         apply = QtWidgets.QPushButton("Apply"); apply.setObjectName("primary")
-        apply.clicked.connect(self._apply_scan)
+        apply.clicked.connect(self._apply_camera)
         row.addWidget(apply)
         slay.addLayout(row)
-        self.cont_chk = QtWidgets.QCheckBox("Continuous scanning")
-        # .clicked fires for USER clicks only, so a status update cannot echo back (gotcha #13)
-        self.cont_chk.clicked.connect(lambda on: self._call(self.ctrl.set_continuous, on))
-        slay.addWidget(self.cont_chk)
         col.addWidget(scard)
 
+        # EDITED BUT NOT APPLIED (developer notes gotcha #45): a box the user
+        # changed is "dirty" -- the status poll leaves it alone, it gets an
+        # amber outline, and Apply (or Enter in it) sends it.
+        self._dirty: set = set()
+        self._syncing = False            # True while the POLL sets values
+        self._watch_edits((self.exp_spin, self.gain_spin, self.fps_spin), self._apply_camera)
+
         # acquisition
-        acard, alay = _card("Acquire (scan-safe spectrum)")
+        acard, alay = _card("Acquire")
+        self.live_chk = QtWidgets.QCheckBox("Live view")
+        # .clicked fires for USER clicks only, so a status update cannot echo back (gotcha #13)
+        self.live_chk.clicked.connect(lambda on: self._call(self.ctrl.set_live, on))
+        alay.addWidget(self.live_chk)
         row = QtWidgets.QHBoxLayout()
-        self.acq_btn = QtWidgets.QPushButton("Acquire"); self.acq_btn.setObjectName("primary")
-        self.acq_btn.setMinimumHeight(34)
-        self.acq_btn.clicked.connect(lambda: self._call(self.ctrl.acquire))
+        self.snap_btn = QtWidgets.QPushButton("Snapshot"); self.snap_btn.setObjectName("primary")
+        self.snap_btn.setMinimumHeight(34)
+        self.snap_btn.clicked.connect(lambda: self._call(self.ctrl.snapshot))
         self.abort_btn = QtWidgets.QPushButton("Abort")
         self.abort_btn.clicked.connect(lambda: self._call(self.ctrl.abort))
         mark_always(self.abort_btn)  # the SAFETY verb: works for a viewer too
-        row.addWidget(self.acq_btn, 1); row.addWidget(self.abort_btn)
+        row.addWidget(self.snap_btn, 1); row.addWidget(self.abort_btn)
         alay.addLayout(row)
-        self.acq_bar = QtWidgets.QProgressBar(); self.acq_bar.setRange(0, 100)
-        self.acq_bar.setTextVisible(False); self.acq_bar.setFixedHeight(6)
-        alay.addWidget(self.acq_bar)
-        self.sample_label = QtWidgets.QLabel("no acquisition yet"); self.sample_label.setObjectName("hint")
+        self.save_btn = QtWidgets.QPushButton("Save picture")
+        self.save_btn.setToolTip("Save the frame shown (live or the last snapshot) as a "
+                                 "lossless PNG plus a .json record")
+        self.save_btn.clicked.connect(self._save)
+        mark_always(self.save_btn)   # writes a file, changes nothing on the camera
+        alay.addWidget(self.save_btn)
+        self.sample_label = QtWidgets.QLabel("no snapshot yet"); self.sample_label.setObjectName("hint")
         self.sample_label.setWordWrap(True)
         alay.addWidget(self.sample_label)
         col.addWidget(acard)
-
-        # dark
-        dcard, dlay = _card("Dark spectrum")
-        row = QtWidgets.QHBoxLayout()
-        self.dark_btn = QtWidgets.QPushButton("Take dark")
-        self.dark_btn.setToolTip("Block the light first (cap the fibre). Acquires with the "
-                                 "same averaging and keeps the mean as the dark.")
-        self.dark_btn.clicked.connect(lambda: self._call(self.ctrl.take_dark))
-        self.clear_dark_btn = QtWidgets.QPushButton("Clear")
-        self.clear_dark_btn.clicked.connect(lambda: self._call(self.ctrl.clear_dark))
-        row.addWidget(self.dark_btn, 1); row.addWidget(self.clear_dark_btn)
-        dlay.addLayout(row)
-        self.sub_chk = QtWidgets.QCheckBox("Subtract dark")
-        self.sub_chk.clicked.connect(lambda on: self._call(self.ctrl.set_dark_subtract, on))
-        dlay.addWidget(self.sub_chk)
-        self.dark_label = QtWidgets.QLabel("none"); self.dark_label.setObjectName("hint")
-        self.dark_label.setWordWrap(True)
-        dlay.addWidget(self.dark_label)
-        col.addWidget(dcard)
-
-        # analysis window
-        wcard, wlay = _card("Analysis window")
-        row = QtWidgets.QHBoxLayout()
-        self.wmin_spin = self._dspin(150.0, 1100.0, 1, "  nm", 1.0)
-        self.wmax_spin = self._dspin(150.0, 1100.0, 1, "  nm", 1.0)
-        b = QtWidgets.QPushButton("Set")
-        b.setToolTip("Peak and integrated intensity look only inside this window")
-        b.clicked.connect(self._apply_window)
-        row.addWidget(self.wmin_spin, 1); row.addWidget(QtWidgets.QLabel("to"))
-        row.addWidget(self.wmax_spin, 1); row.addWidget(b)
-        wlay.addLayout(row)
-        col.addWidget(wcard)
-
-        # EDITED BUT NOT APPLIED. The status poll keeps the boxes following
-        # changes made elsewhere (console, scan) -- but it used to skip only
-        # the box with keyboard focus, so a value typed into Integration was
-        # put back the moment you clicked into Averages, and Apply sent the old
-        # one (the signalhound bug, Lukas 2026-10-01; developer notes gotcha
-        # #45). A box the user changed is now "dirty": the poll leaves it
-        # alone, it gets an amber outline, and its button (or Enter in it)
-        # sends it and clears it.
-        self._dirty: set = set()
-        self._syncing = False            # True while the POLL sets values
-        self._watch_edits((self.int_spin, self.avg_spin), self._apply_scan)
-        self._watch_edits((self.wmin_spin, self.wmax_spin), self._apply_window)
-
-        # the simulated light (hidden on the real instrument)
-        self.sim_card, simlay = _card("Simulated light")
-        self.light_chk = QtWidgets.QCheckBox("Light on the input fibre")
-        self.light_chk.setToolTip("Untick to 'cap the fibre' before Take dark")
-        self.light_chk.clicked.connect(lambda on: self._call(self.ctrl.set_light, on))
-        simlay.addWidget(self.light_chk)
-        hint = QtWidgets.QLabel("A lamp continuum plus Hg/Ar lines. Levels, dark current "
-                                "and noise: Settings > Sim.")
-        hint.setObjectName("hint"); hint.setWordWrap(True)
-        simlay.addWidget(hint)
-        col.addWidget(self.sim_card)
         col.addStretch(1)
         return panel
 
@@ -426,77 +295,42 @@ class MainWindow(QtWidgets.QMainWindow):
 
         rcard, rlay = _card("Readout")
         row = QtWidgets.QHBoxLayout(); row.setSpacing(24)
-        self.big, self.big_cap = {}, {}
-        for key, label, unit in (("peak", "PEAK", "nm"), ("height", "PEAK HEIGHT", "FS"),
-                                 ("area", "INTEGRATED", "FS nm")):
+        self.big = {}
+        for key, label, unit in (("mean", "MEAN", "counts"), ("max", "MAX", "counts"),
+                                 ("fps", "RATE", "fps")):
             box = QtWidgets.QVBoxLayout(); box.setSpacing(0)
-            box.addStretch(1)                 # keep caption and number together, centred
             cap = QtWidgets.QLabel(label); cap.setObjectName("hint")
             box.addWidget(cap)
             line = QtWidgets.QHBoxLayout(); line.setSpacing(6)
             v = QtWidgets.QLabel("—"); v.setObjectName("bigValue")
-            v.setMinimumWidth(130); v.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            v.setMinimumWidth(110); v.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
             u = QtWidgets.QLabel(unit); u.setObjectName("unit")
             line.addWidget(v); line.addWidget(u, 0, QtCore.Qt.AlignBottom)
             box.addLayout(line)
-            box.addStretch(1)
-            self.big[key], self.big_cap[key] = v, cap
+            self.big[key] = v
             row.addLayout(box)
         row.addStretch(1)
-        self.indicator = PrismIndicator(); self.indicator.setFixedWidth(330)
-        row.addWidget(self.indicator)
         rlay.addLayout(row)
         colw.addWidget(rcard)
 
-        tcard, tlay = _card("Spectrum")
+        icard, ilay = _card("Picture")
         bar = QtWidgets.QHBoxLayout()
         bar.addWidget(QtWidgets.QLabel("Show"))
         self.show_combo = QtWidgets.QComboBox()
         self.show_combo.addItems(list(SHOW))
         self.show_combo.currentIndexChanged.connect(lambda _i: self._force_fetch())
+        mark_always(self.show_combo)     # which frame THIS window shows: fine for a viewer
         bar.addWidget(self.show_combo)
-        self.log_chk = QtWidgets.QCheckBox("Log scale")
-        self.log_chk.toggled.connect(self._set_log)
-        # which trace to show and a log axis change only this window's view:
-        # fine for a viewer
-        mark_always(self.show_combo, self.log_chk)
-        bar.addWidget(self.log_chk)
         bar.addStretch(1)
-        self.trace_label = QtWidgets.QLabel(""); self.trace_label.setObjectName("hint")
-        bar.addWidget(self.trace_label)
-        tlay.addLayout(bar)
-        import pyqtgraph as pg
-        pg.setConfigOptions(antialias=True)
-        self.plot = pg.PlotWidget(background=COLORS["code_bg"])
-        self.plot.setMinimumHeight(200)
-        pen = pg.mkPen(COLORS["muted"])
-        for axis in ("left", "bottom"):
-            ax = self.plot.getAxis(axis); ax.setPen(pen); ax.setTextPen(pen)
-            ax.enableAutoSIPrefix(False)
-        self.plot.setLabel("left", "intensity", units="full scale")
-        self.plot.setLabel("bottom", "wavelength", units="nm")
-        self.plot.showGrid(x=True, y=True, alpha=0.15)
-        # the analysis window, shaded (drawn first, so the curve sits on top)
-        band = QtGui.QColor(COLORS["accent"]); band.setAlpha(28)
-        self.window_region = pg.LinearRegionItem(values=(200, 1000), movable=False,
-                                                 brush=pg.mkBrush(band),
-                                                 pen=pg.mkPen(COLORS["accent_dim"]))
-        self.plot.addItem(self.window_region)
-        self.curve = self.plot.plot([], [], pen=pg.mkPen(COLORS["accent"], width=1.4))
-        self.peak_line = pg.InfiniteLine(angle=90, movable=False,
-                                         pen=pg.mkPen(COLORS["accent_hi"], width=1,
-                                                      style=QtCore.Qt.DashLine))
-        self.sat_line = pg.InfiniteLine(pos=1.0, angle=0, movable=False,
-                                        pen=pg.mkPen(COLORS["danger"], width=1,
-                                                     style=QtCore.Qt.DotLine))
-        self.plot.addItem(self.peak_line); self.plot.addItem(self.sat_line)
-        tlay.addWidget(self.plot, 1)
-        colw.addWidget(tcard, 1)
+        ilay.addLayout(bar)
+        self.view = FrameView()
+        ilay.addWidget(self.view, 1)
+        colw.addWidget(icard, 1)
 
         lcard, llay = _card("Status log")
         self.log = QtWidgets.QPlainTextEdit(); self.log.setObjectName("log")
         self.log.setReadOnly(True); self.log.setMaximumBlockCount(500)
-        self.log.setMaximumHeight(120)
+        self.log.setMaximumHeight(110)
         llay.addWidget(self.log)
         colw.addWidget(lcard, 0)
         return panel
@@ -508,26 +342,30 @@ class MainWindow(QtWidgets.QMainWindow):
             r = fn(*args)
             if isinstance(r, dict) and r.get("ok") is False:
                 self._on_event("warn", r.get("error", "refused"))
+            return r
         except Exception as exc:
             self._on_event("warn", f"refused: {exc}")
+            return None
 
-    def _apply_scan(self):
-        """Send only what changed: each change restarts a running acquisition
-        and logs an event."""
+    def _apply_camera(self):
+        """Send only what changed. Frame rate first: it bounds the exposure."""
         s = self.ctrl.status()
-        want_t = self.int_spin.value() / 1e3
-        if not (math.isfinite(s.integration_time_s)
-                and math.isclose(want_t, s.integration_time_s, rel_tol=1e-9)):
-            self._call(self.ctrl.set_integration_time, want_t)
-        if int(self.avg_spin.value()) != int(s.averages):
-            self._call(self.ctrl.set_averages, int(self.avg_spin.value()))
-        # sent: the boxes follow the instrument again (a refused value is put
-        # back by the next poll, and the log says why)
-        self._clear_dirty(self.int_spin, self.avg_spin)
+        want_fps, want_exp, want_gain = (self.fps_spin.value(), self.exp_spin.value(),
+                                         int(self.gain_spin.value()))
+        if not (math.isfinite(s.frame_rate_set_fps)
+                and math.isclose(want_fps, s.frame_rate_set_fps, rel_tol=1e-6)):
+            self._call(self.ctrl.set_frame_rate, want_fps)
+        if not (math.isfinite(s.exposure_set_ms)
+                and math.isclose(want_exp, s.exposure_set_ms, rel_tol=1e-6, abs_tol=5e-4)):
+            self._call(self.ctrl.set_exposure, want_exp)
+        if want_gain != int(s.gain_set):
+            self._call(self.ctrl.set_gain, want_gain)
+        self._clear_dirty(self.exp_spin, self.gain_spin, self.fps_spin)
 
-    def _apply_window(self):
-        self._call(self.ctrl.set_window, self.wmin_spin.value(), self.wmax_spin.value())
-        self._clear_dirty(self.wmin_spin, self.wmax_spin)
+    def _save(self):
+        r = self._call(self.ctrl.save_frame, "", "", _WHICH[self.show_combo.currentIndex()])
+        if isinstance(r, dict) and r.get("path"):
+            self._on_event("info", f"saved {r['path']}")
 
     def _watch_edits(self, spins, apply_fn):
         """A user change marks a box dirty; Enter in it sends its group."""
@@ -540,7 +378,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return                       # the poll set it, or already marked
         self._dirty.add(spin)
         spin.setStyleSheet(f"border: 1px solid {COLORS['accent']};")
-        spin.setToolTip("changed here, not sent yet -- press Apply / Set (or Enter)")
+        spin.setToolTip("changed here, not sent yet -- press Apply (or Enter)")
 
     def _clear_dirty(self, *spins):
         for spin in spins:
@@ -548,10 +386,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._dirty.discard(spin)
                 spin.setStyleSheet("")
                 spin.setToolTip("")
-
-    def _set_log(self, on: bool):
-        self.plot.setLogMode(y=bool(on))
-        self._redraw()
 
     def _open_settings(self):
         self.ctrl.get_config()          # no-op locally; fetch over the socket if remote
@@ -568,10 +402,8 @@ class MainWindow(QtWidgets.QMainWindow):
             f'<span style="color:{color}">{msg}</span>')
 
     def _sync_inputs(self, force: bool = False):
-        """Input boxes follow settings changed ELSEWHERE (console, scan), but
-        never while the user is typing in them, and never a box the user
-        changed and has not applied yet (``_dirty``). ``force`` (after the
-        Settings dialog) puts every box back to the instrument's value."""
+        """Boxes follow the camera (limits AND values), but never while the
+        user is typing in one, and never a box changed and not yet applied."""
         s = self.ctrl.status()
         if force:
             self._clear_dirty(*list(self._dirty))
@@ -581,151 +413,99 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._syncing = True             # these setValue calls are not user edits
         try:
-            for spin, val in ((self.int_spin, s.integration_time_s * 1e3),
-                              (self.wmin_spin, s.window_min_nm), (self.wmax_spin, s.window_max_nm)):
+            for spin, lo, hi in ((self.exp_spin, s.exposure_min_ms, s.exposure_max_ms),
+                                 (self.fps_spin, s.frame_rate_min_fps, s.frame_rate_max_fps)):
+                if math.isfinite(lo) and math.isfinite(hi) and free(spin):
+                    spin.setRange(lo, hi)
+            for spin, val in ((self.exp_spin, s.exposure_set_ms),
+                              (self.fps_spin, s.frame_rate_set_fps)):
                 if isinstance(val, (int, float)) and math.isfinite(val) and free(spin):
                     spin.setValue(val)
-            if free(self.avg_spin):
-                self.avg_spin.setValue(int(s.averages))
+            if free(self.gain_spin):
+                self.gain_spin.setValue(int(s.gain_set))
         finally:
             self._syncing = False
-        for chk, val in ((self.cont_chk, s.continuous), (self.sub_chk, s.dark_subtract),
-                         (self.light_chk, s.light_on)):
-            chk.blockSignals(True)
-            chk.setChecked(bool(val))
-            chk.blockSignals(False)
+        self.live_chk.blockSignals(True)
+        self.live_chk.setChecked(bool(s.live))
+        self.live_chk.blockSignals(False)
 
     def _force_fetch(self):
-        self._trace_id = -1
+        self._shown_key = None
         self._last_fetch = 0.0
 
-    def _set_simulated(self, simulated: bool):
-        """Things that depend on WHICH instrument this is, set once it is known."""
+    def _set_simulated(self, simulated: bool, model: str):
         if simulated == self._simulated:
             return
         self._simulated = simulated
-        self.kind_label.setText("SIMULATED" if simulated else "CCS200/M")
-        self.setWindowTitle(("Spectrometer - simulated CCS200" if simulated
-                             else "Spectrometer - Thorlabs CCS200/M")
+        self.kind_label.setText("SIMULATED" if simulated else "REAL")
+        self.setWindowTitle(f"uEye camera - {model or 'uEye'}"
                             + ("  (remote)" if self._remote else ""))
-        self.sim_card.setVisible(simulated)
 
     def _refresh(self):
         if self._control_bar is not None:
             self._control_bar.refresh()
         s = self.ctrl.status()
         now = time.monotonic()
-        self._set_simulated(bool(getattr(s, "simulated", True)))
+        self._set_simulated(bool(getattr(s, "simulated", True)), s.model)
 
-        # connection
         if s.hw_error:
             self.conn_dot.setText("●  error"); self.conn_dot.setToolTip(s.hw_error)
             self.conn_dot.setStyleSheet(f"color:{COLORS['danger']}; font-weight:700;")
         elif s.connected:
-            self.conn_dot.setText("●  scanning" if s.scanning else "●  idle")
+            self.conn_dot.setText("●  live" if s.live else "●  idle")
             self.conn_dot.setStyleSheet(f"color:{COLORS['ok']}; font-weight:700;")
-            self.conn_dot.setToolTip(s.idn)
+            self.conn_dot.setToolTip("")
         else:
             self.conn_dot.setText("●  offline")
             self.conn_dot.setStyleSheet(f"color:{COLORS['danger']}; font-weight:700;")
-
-        self.scan_time_label.setText(f"{_fmt(s.scan_time_s * 1e3, '.4g')} ms per scan, "
-                                     f"{s.scans} scans")
+        self.model_label.setText(
+            f"{s.model}  S/N {s.serial}\n{s.width} x {s.height} px, "
+            f"{'colour' if s.color else 'mono'}, pixel clock {_fmt(s.pixel_clock_MHz, '.0f')} MHz")
+        self.limits_label.setText(
+            f"now {_fmt(s.exposure_ms, '.3f')} ms, gain {s.gain}, {_fmt(s.frame_rate_fps, '.2f')} fps"
+            + ("  (applying...)" if s.settings_pending else "")
+            + f"\nexposure {_fmt(s.exposure_min_ms, '.3f')} .. {_fmt(s.exposure_max_ms, '.1f')} ms")
         self._sync_inputs()
 
-        # the analysis window, shaded on the plot
-        win = (s.window_min_nm, s.window_max_nm)
-        if win != self._window and all(math.isfinite(x) for x in win):
-            self._window = win
-            self.window_region.setRegion(win)
-            # shade only a REAL restriction: a window over the whole range would
-            # just tint the entire plot and say nothing
-            full = (win[0] <= s.wl_min_nm + 0.5 and win[1] >= s.wl_max_nm - 0.5)
-            self.window_region.setVisible(not full)
+        which = _WHICH[self.show_combo.currentIndex()]
+        smp = s.sample or {}
+        if which == "sample":
+            levels = (smp.get("mean", math.nan), smp.get("max", math.nan))
+        else:
+            levels = (s.mean, s.max)
+        self.big["mean"].setText(_fmt(levels[0], ".1f"))
+        self.big["max"].setText(_fmt(levels[1], ".0f"))
+        self.big["fps"].setText(_fmt(s.fps_measured, ".1f") if s.live else "--")
+        self.view.set_levels(*levels)
 
-        # acquisition
-        self.acq_bar.setValue(int(100 * s.acq_progress) if s.acquiring else 0)
-        self.acq_btn.setEnabled(bool(s.connected) and not s.acquiring)
-        self.dark_btn.setEnabled(bool(s.connected) and not s.acquiring)
+        self.snap_btn.setEnabled(bool(s.connected) and not s.acquiring)
         self.abort_btn.setEnabled(bool(s.acquiring))
-        smp = s.sample
         if smp and smp.get("acq_id") != self._last_acq:
             self._last_acq = smp.get("acq_id")
-            what = "dark" if smp.get("dark") else "acquisition"
             if smp.get("aborted"):
-                self.sample_label.setText(f"#{smp.get('acq_id')}: {what} aborted")
-            elif smp.get("error"):
-                self.sample_label.setText(f"#{smp.get('acq_id')}: {smp.get('error')}")
+                self.sample_label.setText(f"#{smp.get('acq_id')}: aborted")
             else:
                 self.sample_label.setText(
-                    f"#{smp.get('acq_id')} {what}: {smp.get('averages')} x "
-                    f"{_fmt(smp.get('integration_time_s', math.nan) * 1e3, '.4g')} ms, peak "
-                    f"{_fmt(smp.get('peak_nm'), '.2f')} nm = {_fmt(smp.get('peak_intensity'), '.3f')} FS"
-                    + (", dark subtracted" if smp.get("dark_applied") else "")
-                    + ("  SATURATED" if smp.get("saturated") else ""))
-            if self.show_combo.currentIndex() == 1:
-                self._force_fetch()
+                    f"#{smp.get('acq_id')}: {_fmt(smp.get('exposure_ms'), '.3f')} ms, gain "
+                    f"{smp.get('gain')}, mean {_fmt(smp.get('mean'), '.1f')}, max "
+                    f"{_fmt(smp.get('max'), '.0f')}" + ("  SATURATED" if smp.get("saturated") else ""))
 
-        # dark
-        d = s.dark or {}
-        if s.acquiring and getattr(s, "acq_is_dark", False):
-            self.dark_label.setText(f"taking dark #{s.acq_id} ... (is the light blocked?)")
-        elif d.get("present"):
-            fits = "fits" if d.get("matches") else "does NOT fit the integration time"
-            self.dark_label.setText(
-                f"#{d.get('acq_id')}: {_fmt(d.get('integration_time_s', math.nan) * 1e3, '.4g')} ms, "
-                f"{d.get('averages')} scans, {_age(d.get('age_s'))} -- {fits}")
-        else:
-            self.dark_label.setText("none" + ("  (subtraction is ON: acquire is refused)"
-                                              if s.dark_subtract else ""))
-        dark_id = d.get("acq_id") if d.get("present") else None
-        if dark_id != self._dark_id:
-            self._dark_id = dark_id
-            if self.show_combo.currentIndex() == 2:
-                self._force_fetch()
-
-        # the indicator follows the LIVE scan whatever the plot shows
-        self.indicator.set_state(s.exposure, s.saturated, s.peak_nm, s.scanning)
-
-        # spectrum: fetch only when there is a new one, and not more than ~7 per second
-        which = _WHICH[self.show_combo.currentIndex()]
-        new = s.trace_id != self._trace_id if which == "last" else self._trace_id == -1
-        if new and now - self._last_fetch > 0.14:
+        key = (which, s.frames_received if which == "latest" else s.acq_id)
+        if which == "sample" and s.acquiring:
+            key = self._shown_key            # keep the old one until the new is latched
+        if key != self._shown_key and now - self._last_fetch > 0.1:
             self._last_fetch = now
             try:
-                self._trace = self.ctrl.get_trace(which)
-                self._fetch_error = ""
-                self._trace_id = s.trace_id
-                self._redraw()
+                f = self.ctrl.get_frame(which, "raw", PREVIEW_SCALE)
+                img = imaging.array_from_wire(f["image"])
+                cap = (f"frame {f.get('frame_id')}" + (f", snapshot #{f.get('acq_id')}"
+                                                       if which == "sample" else "")
+                       + f": {_fmt(f.get('exposure_ms'), '.3f')} ms, gain {f.get('gain')}")
+                self.view.set_frame(to_qimage(img), cap)
+                self._shown_key = key
             except Exception as exc:
-                self._fetch_error = str(exc)    # nothing measured yet, or no dark
-                self._trace_id = s.trace_id if which == "last" else 0
-                self.trace_label.setText(self._fetch_error)
-
-    def _redraw(self):
-        t = self._trace
-        if t is None:
-            return
-        wl = t.get("wavelengths_nm")
-        y = t.get("spectrum")
-        if wl is None or y is None or len(wl) != len(y):
-            return
-        yy = np.clip(y, 1e-5, None) if self.log_chk.isChecked() else y
-        self.curve.setData(wl, yy)
-        self.indicator.set_spectrum(wl, y)
-        label = (f"{_fmt(t.get('integration_time_s', math.nan) * 1e3, '.4g')} ms"
-                 f" x {t.get('averages', 1)}"
-                 + (", dark subtracted" if t.get("dark_applied") else ", raw")
-                 + ("  SATURATED" if t.get("saturated") else ""))
-        self.trace_label.setText(label)
-        peak = t.get("peak_nm", math.nan)
-        ok = isinstance(peak, (int, float)) and math.isfinite(peak)
-        self.peak_line.setVisible(ok)
-        if ok:
-            self.peak_line.setPos(peak)
-        self.big["peak"].setText(_fmt(peak, ".2f"))
-        self.big["height"].setText(_fmt(t.get("peak_intensity"), ".3f"))
-        self.big["area"].setText(_fmt(t.get("integrated"), ".2f"))
+                self.view.set_frame(None, str(exc))   # nothing taken yet
+                self._shown_key = key
 
     def closeEvent(self, ev: QtGui.QCloseEvent):
         self.timer.stop()
@@ -734,8 +514,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def run_app(ctrl, cfg, remote: bool = False) -> int:
-    """Start the Qt app with a Spectrometer-like object. The theme is chosen
-    ONCE here, from cfg.ui.theme, BEFORE any widget is built."""
+    """Start the Qt app with a Camera-like object. The theme is chosen ONCE
+    here, from cfg.ui.theme, BEFORE any widget is built."""
     set_theme(getattr(cfg.ui, "theme", "dark"))
     # '.' decimal point and no thousands separator whatever the Windows locale
     # (suite gotcha #18).
@@ -761,8 +541,8 @@ def main(theme: str | None = None) -> int:
     cfg = Config()
     if theme:
         cfg.ui.theme = theme
-    spec, _ = build_sim_system(cfg)
-    return run_app(spec, cfg)
+    cam, _ = build_sim_system(cfg)
+    return run_app(cam, cfg)
 
 
 if __name__ == "__main__":

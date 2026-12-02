@@ -1,6 +1,6 @@
 """shutdown{keep_outputs} (Lukas, 2026-10-06).
 
-A spectrometer has no output: the flag changes nothing.
+A camera has no output: the flag changes nothing.
 Either way the instrument is closed and released.
 """
 
@@ -14,14 +14,16 @@ from ueye.config import Config
 from ueye.net.service import UeyeService
 from ueye.sim_system import build_sim_system
 
-CMD, PUB = 26230, 26231          # a port block no other ueye test uses
+CMD, PUB = 19182, 19183          # a port block no other ueye test uses
 # backend calls that CHANGE the instrument (reads are not logged)
-WRITES = ("set_", "setup_", "start_zero", "cancel_zero")
+WRITES = ("set_",)
 OUTPUTS = []         # what a plain stop sends to make outputs safe
 
 
 def _service():
-    brain, sim = build_sim_system(Config(), realtime=False, seed=4)
+    cfg = Config()
+    cfg.view.live_at_start = False
+    brain, sim = build_sim_system(cfg, realtime=False, seed=4)
     svc = UeyeService(brain, host="127.0.0.1", cmd_port=CMD, pub_port=PUB)
     svc.start()
     time.sleep(0.3)

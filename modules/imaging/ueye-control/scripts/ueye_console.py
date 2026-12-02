@@ -1,28 +1,23 @@
-"""A tiny external console for the spectrometer service (real CCS200 or simulator).
+"""A tiny external console for the uEye camera service (real or simulator).
 
 It speaks the raw wire protocol -- only `pyzmq` and `json`, NO `ueye` imports --
 so this one file can be copied to any machine with pyzmq.
 
-    uv run scripts/ccs200_console.py                     # interactive, localhost
-    uv run scripts/ccs200_console.py --connect 192.168.1.42
-    uv run scripts/ccs200_console.py acquire              # one command, then exit
+    uv run scripts/ueye_console.py                       # interactive, localhost
+    uv run scripts/ueye_console.py --connect 192.168.1.42
+    uv run scripts/ueye_console.py snap                  # one command, then exit
 
 Commands
-    acquire                 trigger fresh scans, wait for them, print the peak
-    dark                    take a dark (block the light first!), wait for it
-    cleardark               forget the dark
-    abort                   cancel a running acquisition
-    int <ms>                integration time
-    avg <n>                 scans averaged per acquisition
-    sub on|off              dark subtraction
-    cont on|off             continuous scanning
-    window <nm> <nm>        analysis window for peak / integrated intensity
-    light on|off            SIMULATOR only: light on the input fibre
-    sim <name> <value>      SIMULATOR only, e.g. sim line_level_per_s 120
-                            (lamp_level_per_s lamp_temperature_K line_level_per_s
-                             line_fwhm_nm dark_rate_per_s offset read_noise)
+    snap                    take a snapshot, wait for it, print mean / max
+    save [folder] [name]    save the latest frame as PNG (+ .json)
+    abort                   cancel a running snapshot
+    exp <ms>                exposure
+    gain <0..100>           master gain
+    fps <frames/s>          frame rate (bounds the longest exposure)
+    live on|off             live view
+    bin <b>                 scan image binning
     status                  print one status snapshot
-    watch [seconds]         stream peak / exposure from the status broadcast (default 5 s)
+    watch [seconds]         stream mean / max / fps from the status broadcast (default 5 s)
     help                    show this list
     quit / exit             leave
 
@@ -60,7 +55,7 @@ def _load_secure():
     path = Path(__file__).resolve().parents[1] / "src" / "ueye" / "secure.py"
     if not path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("ccs200_console_secure", path)
+    spec = importlib.util.spec_from_file_location("ueye_console_secure", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod          # its dataclasses look themselves up there
     spec.loader.exec_module(mod)
@@ -150,19 +145,18 @@ class Console:
         w, args = words[0].lower(), words[1:]
         num = lambda i=0: float(args[i])          # noqa: E731
         simple = {
-            "int": lambda: self.cmd(cmd="set_integration_time", integration_time_s=num() / 1e3),
-            "avg": lambda: self.cmd(cmd="set_averages", averages=int(num())),
-            "sub": lambda: self.cmd(cmd="set_dark_subtract", on=_on(args[0])),
-            "cont": lambda: self.cmd(cmd="set_continuous", on=_on(args[0])),
-            "window": lambda: self.cmd(cmd="set_window", min_nm=num(0), max_nm=num(1)),
-            "light": lambda: self.cmd(cmd="set_light", on=_on(args[0])),
-            "sim": lambda: self.cmd(cmd="set_sim", name=args[0], value=num(1)),
+            "exp": lambda: self.cmd(cmd="set_exposure", exposure_ms=num()),
+            "gain": lambda: self.cmd(cmd="set_gain", gain=int(num())),
+            "fps": lambda: self.cmd(cmd="set_frame_rate", fps=num()),
+            "live": lambda: self.cmd(cmd="set_live", on=_on(args[0])),
+            "bin": lambda: self.cmd(cmd="set_image_binning", binning=int(num())),
             "abort": lambda: self.cmd(cmd="abort"),
+            "save": lambda: self.cmd(cmd="save_frame", folder=args[0] if args else "",
+                                     name=args[1] if len(args) > 1 else ""),
             "take": lambda: self.cmd(cmd="take_control", force=False),
             "take!": lambda: self.cmd(cmd="take_control", force=True),
             "release": lambda: self.cmd(cmd="release_control"),
             "clients": lambda: json.dumps(self.cmd(cmd="clients"), indent=1),
-            "cleardark": lambda: self.cmd(cmd="clear_dark"),
         }
         try:
             if w in ("quit", "exit"):
@@ -173,10 +167,8 @@ class Console:
                 print(simple[w]())
             elif w == "status":
                 print(json.dumps(self.cmd(cmd="status").get("status"), indent=1))
-            elif w == "acquire":
-                self.acquire()
-            elif w == "dark":
-                self.acquire(verb="take_dark")
+            elif w == "snap":
+                self.snap()
             elif w == "watch":
                 self.watch(float(args[0]) if args else 5.0)
             else:
@@ -185,31 +177,28 @@ class Console:
             print(f"bad arguments for {w!r}; try help")
         return True
 
-    def acquire(self, verb="acquire"):
-        r = self.cmd(cmd=verb)
+    def snap(self):
+        r = self.cmd(cmd="snapshot")
         if not r.get("ok"):
             print(r)
             return
         n = r["acq_id"]
         # Wait for THIS id to be finished: the status right after the trigger
         # may still be the frame from before it (gotcha #17).
-        deadline = time.monotonic() + 600
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             st = self.cmd(cmd="status").get("status") or {}
             if st.get("acq_id") == n and not st.get("acquiring"):
                 smp = st.get("sample") or {}
-                if smp.get("aborted") or smp.get("error"):
-                    print(f"#{n}: {'aborted' if smp.get('aborted') else smp.get('error')}")
+                if smp.get("aborted"):
+                    print(f"#{n}: aborted")
                     return
-                what = "dark" if verb != "acquire" else "spectrum"
-                print(f"#{n} {what}: {smp.get('averages')} x {_f(smp.get('integration_time_s', 0) * 1e3, '.3f')} ms, "
-                      f"peak {_f(smp.get('peak_nm'), '.3f')} nm = {_f(smp.get('peak_intensity'))} FS, "
-                      f"integrated {_f(smp.get('integrated'))} FS nm"
-                      f"{', dark subtracted' if smp.get('dark_applied') else ''}"
+                print(f"#{n}: {_f(smp.get('exposure_ms'), '.3f')} ms, gain {smp.get('gain')}, "
+                      f"mean {_f(smp.get('mean'), '.2f')}, max {smp.get('max')}"
                       f"{'  SATURATED' if smp.get('saturated') else ''}")
                 return
             time.sleep(0.05)
-        print(f"acquisition {n} did not finish")
+        print(f"snapshot {n} did not finish")
 
     def watch(self, seconds: float):
         sub = self.ctx.socket(zmq.SUB)
@@ -226,16 +215,16 @@ class Console:
                     if topic == b"event":
                         print(f"  [{d.get('level')}] {d.get('msg')}")
                     else:
-                        print(f"  peak {_f(d.get('peak_nm'), '8.3f')} nm  "
-                              f"{_f(d.get('peak_intensity'))} FS  exposure "
-                              f"{_f(d.get('exposure'), '.3f')}  scans {d.get('scans')}"
+                        print(f"  mean {_f(d.get('mean'), '7.2f')}  max {d.get('max')}  "
+                              f"{_f(d.get('fps_measured'), '.1f')} fps  frames "
+                              f"{d.get('frames_received')}"
                               f"{'  SATURATED' if d.get('saturated') else ''}")
         finally:
             sub.close(0)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="console for the CCS200 spectrometer service")
+    ap = argparse.ArgumentParser(description="console for the uEye camera service")
     ap.add_argument("--connect", default="localhost", metavar="HOST")
     ap.add_argument("--cmd-port", type=int, default=CMD_PORT)
     ap.add_argument("--pub-port", type=int, default=PUB_PORT)

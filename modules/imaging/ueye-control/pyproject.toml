@@ -2,24 +2,26 @@
 name = "ueye-control"
 version = "0.3.0"
 license = "MIT"
-description = "Thorlabs CCS200/M compact CCD spectrometer (or a simulator): spectra, dark subtraction, peak analysis"
+description = "IDS uEye USB camera (UI-124x and similar, uEye API) or a simulator: image acquisition with exposure, gain and frame rate"
 requires-python = ">=3.11"
 dependencies = [
     "pyzmq>=25",    # the control service + client
-    "numpy>=1.26",  # spectra, averaging, and the simulator's model
+    "numpy>=1.26",  # frames, binning, the simulator's scene
 ]
 
 # Optional parts, each asked for by name:
-#   uv sync --extra gui       the GUI (the headless core installs light)
+#   uv sync --extra gui                 the GUI (the headless core installs light)
+#   uv sync --extra gui --extra real    + pyueye, for --real (gotcha #29: name
+#                                         EVERY extra you want, uv removes the rest)
 #
-# There is NO `real` extra: the real backend (backends/tlccs.py) calls Thorlabs'
-# TLCCS_64.dll through Python's built-in ctypes, like pm16's TLPMX backend. The
-# only thing a PC needs for --real is the Thorlabs CCS driver installed (it
-# brings the DLL and the USB driver), not a pip package.
+# pyueye is IDS's ctypes wrapper of ueye_api_64.dll. It installs on any PC,
+# but works only where the IDS Software Suite (uEye driver) is installed.
 [project.optional-dependencies]
 gui = [
     "PySide6>=6.7",
-    "pyqtgraph>=0.13",   # the spectrum plot
+]
+real = [
+    "pyueye>=4.96",     # VERIFY: the version that matches the installed IDS Software Suite
 ]
 
 [tool.setuptools.packages.find]

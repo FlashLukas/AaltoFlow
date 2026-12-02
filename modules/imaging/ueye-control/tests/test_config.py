@@ -5,34 +5,34 @@ from ueye.config import Config, _cast
 
 def test_ini_round_trip(tmp_path):
     cfg = Config()
-    cfg.scan.integration_time_s = 0.0375
-    cfg.scan.averages = 12
-    cfg.scan.dark_subtract = True
-    cfg.scan.continuous = False
-    cfg.analysis.window_min_nm = 540.0
-    cfg.sim.light_on = False
-    cfg.hardware.resource = "USB0::0x1313::0x8089::M00000000::RAW"
-    cfg.hardware.calibration = "user"
+    cfg.view.live_at_start = False
+    cfg.scan.image_binning = 8
+    cfg.analysis.roi_w = 100
+    cfg.acquisition.timeout_s = 12.5
+    cfg.saving.folder = r"C:\data\pics"
+    cfg.sim.spot_sigma_px = 22.0
+    cfg.hardware.serial = "4002000001"
+    cfg.hardware.color = "mono"
+    cfg.limits.gain_max = 80
     cfg.ui.theme = "light"
     path = tmp_path / "ueye.ini"
     cfg.save(str(path))
     back = Config.load(str(path))
-    assert back.scan.integration_time_s == 0.0375
-    assert back.scan.averages == 12 and isinstance(back.scan.averages, int)
-    # the bools: bool("False") is True, so these would all be True if cast naively
-    assert back.scan.dark_subtract is True and back.scan.continuous is False
-    assert back.sim.light_on is False
-    assert back.analysis.window_min_nm == 540.0
-    assert back.hardware.resource.endswith("::RAW") and back.hardware.calibration == "user"
-    assert back.ui.theme == "light"
+    # the bool: bool("False") is True, so this would be True if cast naively
+    assert back.view.live_at_start is False
+    assert back.scan.image_binning == 8 and isinstance(back.scan.image_binning, int)
+    assert back.analysis.roi_w == 100 and back.acquisition.timeout_s == 12.5
+    assert back.saving.folder == r"C:\data\pics" and back.sim.spot_sigma_px == 22.0
+    assert back.hardware.serial == "4002000001" and back.hardware.color == "mono"
+    assert back.limits.gain_max == 80 and back.ui.theme == "light"
 
 
 def test_missing_groups_and_keys_keep_defaults(tmp_path):
     path = tmp_path / "partial.ini"
-    path.write_text("[scan]\naverages = 3\n", encoding="utf-8")
+    path.write_text("[scan]\nimage_binning = 2\n", encoding="utf-8")
     cfg = Config.load(str(path))
-    assert cfg.scan.averages == 3
-    assert cfg.scan.integration_time_s == 0.01 and cfg.sim.light_on is True
+    assert cfg.scan.image_binning == 2
+    assert cfg.view.live_at_start is True and cfg.hardware.camera_id == 0
 
 
 def test_cast_bools():

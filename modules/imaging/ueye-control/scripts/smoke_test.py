@@ -2,9 +2,9 @@
 
     uv run scripts/smoke_test.py
 
-Takes a dark with the light off, then acquires dark-subtracted spectra at three
-integration times and checks the brightest line is found where it is (Hg
-546.07 nm) and grows with the exposure.
+Takes snapshots at three exposures and checks the picture gets brighter with
+the exposure, each snapshot gets its own number, and the scan image has the
+binned shape.
 
 Output is ASCII only: mission-control captures stdout through a pipe, where
 anything outside cp1252 raises (suite gotcha #14).
@@ -23,35 +23,26 @@ from ueye.config import Config
 from ueye.sim_system import build_sim_system
 
 
-def _wait(spec):
-    while spec.status().acquiring:
-        spec.step()
-
-
 def main() -> int:
     cfg = Config()
-    cfg.scan.continuous = False
-    spec, _ = build_sim_system(cfg, realtime=False, seed=1)
-    spec.start(run=False)
-    ok = True
-    spec.set_dark_subtract(True)
-    last = 0.0
-    for t_ms in (2.0, 5.0, 10.0):
-        spec.set_integration_time(t_ms / 1e3)
-        spec.set_light(False)                  # cap the fibre
-        spec.take_dark()
-        _wait(spec)
-        spec.set_light(True)
-        n = spec.acquire()
-        _wait(spec)
-        t = spec.get_trace("sample")
-        good = (t["acq_id"] == n and t["dark_applied"] and abs(t["peak_nm"] - 546.07) < 0.3
-                and t["peak_intensity"] > last and not t["saturated"])
-        last = t["peak_intensity"]
+    cfg.view.live_at_start = False
+    cam, _ = build_sim_system(cfg, realtime=False, seed=1)
+    cam.start(run=False)
+    ok, last = True, -1.0
+    for ms in (1.0, 2.0, 4.0):
+        cam.set_exposure(ms)
+        n = cam.snapshot()
+        while cam.status().acquiring:
+            cam.step()
+        st = cam.status()
+        img = cam.image_array("sample")
+        good = (st.sample["acq_id"] == n and st.sample["mean"] > last
+                and img.shape == (256, 320) and abs(st.exposure_ms - ms) < 0.01)
+        last = st.sample["mean"]
         ok &= good
-        print(f"  {t_ms:5.1f} ms: peak {t['peak_nm']:.3f} nm, {t['peak_intensity']:.4f} FS, "
-              f"integrated {t['integrated']:.3f} FS nm  {'ok' if good else 'FAIL'}")
-    spec.shutdown()
+        print(f"  {ms:4.1f} ms: snapshot #{n}, mean {st.sample['mean']:.2f}, "
+              f"max {st.sample['max']}  {'ok' if good else 'FAIL'}")
+    cam.shutdown()
     print("smoke test", "passed" if ok else "FAILED")
     return 0 if ok else 1
 

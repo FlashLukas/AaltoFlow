@@ -1,87 +1,88 @@
-"""One spectrometer, one service: the real backend claims its USB resource
-(suite hwlock) before tlccs_init, and gives it back on close or on a failed
-open. The simulator claims nothing. Runs offline against the fake DLL; the
-lock folder is a per-test temp folder (conftest)."""
+"""One camera, one service: the real backend claims CAMERA::<serial> (the same
+spelling as camera-control) BEFORE is_InitCamera, and gives it back on close or
+on a failed open. The simulator claims nothing. Runs offline against the fake
+pyueye; the lock folder is a per-test temp folder (conftest)."""
+
+import sys
 
 import pytest
 
-from fake_tlccs import FakeTlccs
+from fake_pyueye import FakeUeye, install
 from ueye import hwlock
-from ueye.backends.sim import SimulatedSpectrometer
-from ueye.backends.tlccs import TLCCSError, TlccsSpectrometer
+from ueye.backends.sim import SimulatedCamera
+from ueye.backends.ueye import UeyeCamera, UeyeError
 from ueye.config import Config
 
-RES = "USB0::0x1313::0x8089::M00412345::RAW"
 
-
-def _backend(resource=RES, **kw):
-    dll = FakeTlccs(**kw)
-    return TlccsSpectrometer(resource=resource, dll=dll), dll
-
-
-def test_second_open_of_the_same_spectrometer_is_refused():
-    a, _ = _backend()
+def test_second_open_of_the_same_camera_is_refused(monkeypatch):
+    fake = FakeUeye()
+    install(monkeypatch, fake)
+    a = UeyeCamera()
     a.open()
-    b, dll_b = _backend()
+    fake.calls.clear()
+    b = UeyeCamera(serial="4002000001")
     with pytest.raises(hwlock.HardwareBusy, match="ueye"):
         b.open()
-    assert "init" not in dll_b.calls          # not one byte went to the device
+    assert "is_InitCamera" not in fake.calls       # not one byte went to the camera
     a.close()
 
 
-def test_the_same_unit_spelt_differently_still_conflicts():
-    a, _ = _backend("USB0::0x1313::0x8089::M00412345::RAW")
-    a.open()
-    b, _ = _backend("usb::0x1313::0x8089::m00412345")
-    with pytest.raises(hwlock.HardwareBusy):
-        b.open()
-    a.close()
+def test_the_claim_is_the_camera_modules_spelling(monkeypatch):
+    install(monkeypatch, FakeUeye())
+    other = hwlock.claim("CAMERA::4002000001", "camera")    # camera-control holds it
+    with pytest.raises(hwlock.HardwareBusy, match="camera"):
+        UeyeCamera().open()
+    other.release()
 
 
-def test_a_different_unit_is_not_blocked():
-    a, _ = _backend("USB0::0x1313::0x8089::M00412345::RAW")
-    b, _ = _backend("USB0::0x1313::0x8089::M00499999::RAW")
+def test_a_different_camera_is_not_blocked(monkeypatch):
+    install(monkeypatch, FakeUeye(cameras=[(1, "4002000001", "A"), (2, "4002000002", "B")]))
+    a, b = UeyeCamera(serial="4002000001"), UeyeCamera(serial="4002000002")
     a.open()
     b.open()
     a.close()
     b.close()
 
 
-def test_close_releases_the_claim():
-    a, _ = _backend()
+def test_close_releases_the_claim(monkeypatch):
+    fake = FakeUeye()
+    install(monkeypatch, fake)
+    a = UeyeCamera()
     a.open()
     assert len(hwlock.held()) == 1
     a.close()
     assert hwlock.held() == []
-    b, _ = _backend()
-    b.open()                                  # free again
+    assert fake.calls[-2:] == ["is_FreeImageMem", "is_ExitCamera"]
+    b = UeyeCamera()
+    b.open()                                       # free again
     b.close()
 
 
-def test_a_failed_init_releases_the_claim():
-    a, _ = _backend(fail_init=True)
-    with pytest.raises(TLCCSError):
-        a.open()
+def test_a_failed_init_releases_the_claim_and_writes_nothing(monkeypatch):
+    fake = FakeUeye(fail_init=True)
+    install(monkeypatch, fake)
+    with pytest.raises(UeyeError, match="IS_CANT_OPEN_DEVICE"):
+        UeyeCamera().open()
     assert hwlock.held() == []
-    b, _ = _backend()
-    b.open()
-    b.close()
+    assert "is_SetColorMode" not in fake.calls and "is_AllocImageMem" not in fake.calls
+    assert not any(c in fake.calls for c in FakeUeye.WRITES)
 
 
-def test_a_failure_after_init_closes_the_session_and_releases(monkeypatch):
-    a, dll = _backend()
+def test_a_failure_after_init_exits_the_camera_and_releases(monkeypatch):
+    fake = FakeUeye()
+    install(monkeypatch, fake)
 
-    def boom(*args):
-        raise TLCCSError("wavelengths unreadable")
-    monkeypatch.setattr(a, "_read_wavelengths", boom)
-    with pytest.raises(TLCCSError):
-        a.open()
-    assert dll.calls[-1] == "close"            # the TLCCS session was closed
+    def boom(*a):
+        raise RuntimeError("no memory")
+    monkeypatch.setattr(sys.modules["pyueye.ueye"], "is_AllocImageMem", boom)
+    with pytest.raises(RuntimeError):
+        UeyeCamera().open()
+    assert fake.calls[-1] == "is_ExitCamera"
     assert hwlock.held() == []
 
 
 def test_the_simulator_claims_nothing():
-    s = SimulatedSpectrometer(Config())
+    s = SimulatedCamera(Config())
     s.open()
     assert hwlock.held() == []
     s.close()

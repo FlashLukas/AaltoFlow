@@ -1,7 +1,7 @@
 """Settings dialog: every config group, generated from the dataclasses.
 
 Nothing here talks to hardware: it edits `cfg` in place and calls
-`ueye.apply_config()`, so a local spectrometer and a remote service behave
+`apply_config()`, so a local camera and a remote service behave
 the same.
 
 The forms are GENERATED from the dataclass fields -- one tab per group, a
@@ -18,27 +18,30 @@ from dataclasses import fields as dataclass_fields
 
 from PySide6 import QtWidgets
 
+from ..camera import COLOR_CHOICES
 from ..config import Config, _cast
 
-_TABS = [("scan", "Scan"), ("analysis", "Analysis"), ("acquisition", "Acquisition"),
-         ("sim", "Sim"), ("hardware", "Hardware"), ("limits", "Limits"),
-         ("ui", "Appearance")]
+_TABS = [("view", "View"), ("scan", "Scan image"), ("analysis", "Analysis"),
+         ("acquisition", "Acquisition"), ("saving", "Saving"), ("sim", "Sim"),
+         ("hardware", "Hardware"), ("limits", "Limits"), ("ui", "Appearance")]
 
 _HINTS = {
-    "scan": "Applied at the next scan. A change of integration time or averages during "
-            "an acquisition restarts it. dark_subtract needs a dark taken at the SAME "
-            "integration time, or acquire is refused.",
-    "analysis": "The window (nm) the peak and integrated-intensity detectors look at. "
-                "The spectrum itself is always the full range.",
-    "acquisition": "timeout_s: the least a client waits for one acquisition; long "
-                   "integrations x averages get more automatically.",
-    "sim": "SIMULATOR only. Levels in full scale per second of integration. light_on off = "
-           "the fibre is capped (take the dark like that). dark_rate grows with integration "
-           "time; offset does not.",
-    "hardware": "REAL CCS200 only (--real), read when it connects: restart the service after "
-                "a change. resource: USB0::0x1313::0x8089::M<serial>::RAW, empty = first found. "
-                "calibration: factory or user.",
-    "limits": "The envelope every setpoint is clamped to.",
+    "view": "live_at_start: start the live view when the module starts. Exposure, gain "
+            "and frame rate are NOT here: they live in the camera (set them on the panel).",
+    "scan": "image_binning: the scan's image detector sums b x b pixels into one "
+            "(1 = full 1280 x 1024 frame per point; 4 = 320 x 256).",
+    "analysis": "Region (sensor pixels) the mean / max detectors look at; "
+                "roi_w or roi_h = 0 means the whole frame.",
+    "acquisition": "timeout_s: the least a client waits for one snapshot; long "
+                   "exposures get more automatically.",
+    "saving": "folder: where Save picture writes when no folder is given "
+              "(empty = the module's pictures folder).",
+    "sim": "SIMULATOR only: the pretend scene, in counts per ms of exposure at gain 0.",
+    "hardware": "REAL camera only (--real), read when it connects: restart the service "
+                "after a change. serial wins over camera_id (0 = first camera). "
+                "color: auto, mono or rgb.",
+    "limits": "The envelope every setpoint is clamped to, on top of the camera's own "
+              "live limits.",
     "ui": "theme: dark or light. Applies the next time the GUI starts.",
 }
 
@@ -50,7 +53,7 @@ _HINTS = {
 # EXACTLY as the code expects them.
 _CHOICES = {
     ("ui", "theme"): ["dark", "light"],
-    ("hardware", "calibration"): ["factory", "user"],   # spectrometer._check_config
+    ("hardware", "color"): list(COLOR_CHOICES),          # camera._sanitise_config
 }
 
 

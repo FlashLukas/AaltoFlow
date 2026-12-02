@@ -1,11 +1,11 @@
-"""The client: talk to a UeyeService, present a Spectrometer-compatible facade.
+"""The client: talk to a UeyeService, present a Camera-compatible facade.
 
-A GUI or script can hold a UeyeClient exactly where it would hold a
-Spectrometer: same method names, same status() attributes, same
-get_config()/apply_config() and `_on_event` hook. Only the address changes.
+A GUI or script can hold a UeyeClient exactly where it would hold a Camera:
+same method names, same status() attributes, same get_config()/apply_config()
+and `_on_event` hook. Only the address changes.
 
-It adds `acquire_blocking()` and `take_dark_blocking()` for scripts: trigger,
-wait for THIS acquisition, return its spectrum.
+It adds `snapshot_blocking()` for scripts: trigger, wait for THIS snapshot,
+return its frame as a numpy array.
 """
 
 from __future__ import annotations
@@ -21,39 +21,36 @@ from ..config import Config
 from ..control import ControlClient
 from .. import secure
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
-                       TOPIC_EVENT, config_to_dict, apply_config_dict, trace_from_wire)
+                       TOPIC_EVENT, config_to_dict, apply_config_dict)
+from .. import imaging
 
 _NAN = float("nan")
 
 
 class RemoteStatus:
-    """Same attributes a caller reads off the Spectrometer's Status. JSON null
-    (no value) comes back as NaN, so arithmetic and formatting just work."""
+    """Same attributes a caller reads off the Camera's Status. JSON null (no
+    value) comes back as NaN, so arithmetic and formatting just work."""
 
-    _DEFAULTS = {"connected": False, "idn": "", "hw_error": "", "pixels": 0,
-                 "averages": 1, "continuous": True, "dark_subtract": False,
-                 "scanning": False, "scan_progress": 0.0, "scans": 0, "trace_id": 0,
-                 "saturated": False, "live_dark_applied": False, "light_on": False,
-                 "acq_id": 0, "acquiring": False, "acq_progress": 0.0,
-                 "simulated": True, "acq_is_dark": False}
+    _DEFAULTS = {"connected": False, "simulated": True, "hw_error": "", "model": "",
+                 "serial": "", "sensor": "", "width": 0, "height": 0, "color": False,
+                 "gain_set": 0, "gain": 0, "settings_pending": False, "image_binning": 4,
+                 "live": False, "grabbing": False, "frames_received": 0,
+                 "saturated": False, "acq_id": 0, "acquiring": False}
 
     def __init__(self, d: dict):
         for k, default in self._DEFAULTS.items():
             v = d.get(k, default)
             setattr(self, k, default if v is None else v)
         for k, v in d.items():
-            if k not in self._DEFAULTS and k not in ("sample", "dark"):
+            if k not in self._DEFAULTS and k != "sample":
                 setattr(self, k, _NAN if v is None else v)
         self.sample = {k: (_NAN if v is None else v) for k, v in (d.get("sample") or {}).items()}
-        self.dark = {k: (_NAN if v is None else v)
-                     for k, v in (d.get("dark") or {"present": False}).items()}
         self.describe_rev = d.get("describe_rev")
 
     def __getattr__(self, name):
-        # A float field the service has not sent yet (first frame) reads as NaN
+        # A number the service has not sent yet (first frame) reads as NaN
         # rather than crashing the GUI's first refresh.
-        if name.endswith(("_nm", "_s", "_K", "_per_s")) or name in (
-                "peak_intensity", "integrated", "exposure", "offset", "read_noise"):
+        if name.endswith(("_ms", "_fps", "_MHz")) or name in ("mean", "max", "fps_measured"):
             return _NAN
         raise AttributeError(name)
 
@@ -87,12 +84,11 @@ class UeyeClient(ControlClient):
         self._stop = threading.Event()
         self.cfg = Config()          # kept in sync with the service via get/set_config
         self._on_event = lambda level, msg: None
-        self._wl = None              # wavelength grid, fetched once
 
         self._sub_t = threading.Thread(target=self._listen, name="cli-sub", daemon=True)
         self._sub_t.start()
 
-    # ---- Spectrometer-compatible surface ------------------------------------------
+    # ---- Camera-compatible surface -----------------------------------------------
 
     def start(self) -> dict:
         """Fetch static info and pull the service's config into self.cfg."""
@@ -117,76 +113,55 @@ class UeyeClient(ControlClient):
     def status(self) -> RemoteStatus:
         return RemoteStatus(self._status_dict())
 
-    def set_integration_time(self, s):  return self._cmd({"cmd": "set_integration_time",
-                                                          "integration_time_s": float(s)})
-    def set_averages(self, n):        return self._cmd({"cmd": "set_averages", "averages": int(n)})
-    def set_dark_subtract(self, on):  return self._cmd({"cmd": "set_dark_subtract", "on": bool(on)})
-    def set_continuous(self, on):     return self._cmd({"cmd": "set_continuous", "on": bool(on)})
-    def set_window_min(self, nm):     return self._cmd({"cmd": "set_window_min", "nm": float(nm)})
-    def set_window_max(self, nm):     return self._cmd({"cmd": "set_window_max", "nm": float(nm)})
-    def set_window(self, lo, hi):     return self._cmd({"cmd": "set_window", "min_nm": float(lo),
-                                                        "max_nm": float(hi)})
-    def set_light(self, on):          return self._checked({"cmd": "set_light", "on": bool(on)})
-    def clear_dark(self):             return self._cmd({"cmd": "clear_dark"})
+    def set_exposure(self, ms):        return self._cmd({"cmd": "set_exposure", "exposure_ms": float(ms)})
+    def set_gain(self, g):             return self._cmd({"cmd": "set_gain", "gain": int(g)})
+    def set_frame_rate(self, fps):     return self._cmd({"cmd": "set_frame_rate", "fps": float(fps)})
+    def set_live(self, on):            return self._cmd({"cmd": "set_live", "on": bool(on)})
+    def set_image_binning(self, b):    return self._cmd({"cmd": "set_image_binning", "binning": int(b)})
+    def abort(self):                   return self._cmd({"cmd": "abort"})
 
     def set_sim(self, name: str, value: float):
         return self._checked({"cmd": "set_sim", "name": str(name), "value": float(value)})
 
-    def acquire(self) -> int:
-        """Start an acquisition; returns its id (or raises ValueError if refused,
-        e.g. dark subtraction on with no matching dark)."""
-        return int(self._checked({"cmd": "acquire"})["acq_id"])
+    def snapshot(self) -> int:
+        """Start a snapshot; returns its id."""
+        return int(self._checked({"cmd": "snapshot"})["acq_id"])
 
-    def take_dark(self) -> int:
-        """Start a dark acquisition; returns its id. Block the light first."""
-        return int(self._checked({"cmd": "take_dark"})["acq_id"])
+    def get_frame(self, which: str = "latest", fmt: str = "raw", scale: float = 1.0) -> dict:
+        """A frame for a viewer, exactly as Camera.get_frame returns it."""
+        r = self._checked({"cmd": "get_frame", "which": which, "format": fmt,
+                           "scale": float(scale)})
+        r.pop("ok", None)
+        return r
 
-    def abort(self):
-        return self._cmd({"cmd": "abort"})
+    def image_array(self, which: str = "sample", binning: int | None = None) -> np.ndarray:
+        """The scan detector's binned intensity image (uint16)."""
+        d = {"cmd": "get_image", "which": which}
+        if binning:
+            d["binning"] = int(binning)
+        return imaging.array_from_wire(self._checked(d)["image"])
 
-    def get_sample(self) -> dict:
-        return self._cmd({"cmd": "get_sample"}).get("sample", {})
+    def save_frame(self, folder: str = "", name: str = "", which: str = "latest") -> dict:
+        r = self._checked({"cmd": "save_frame", "folder": folder, "name": name, "which": which})
+        return {"path": r.get("path")}
 
-    def wavelengths(self) -> np.ndarray:
-        """nm of every pixel. Fetched once and cached: the calibration of the
-        instrument does not change while the service runs."""
-        if self._wl is None:
-            self._wl = np.asarray(self._checked({"cmd": "get_wavelengths"})["values"],
-                                  dtype=float)
-        return self._wl.copy()
-
-    def get_trace(self, which: str = "sample") -> dict:
-        """The spectrum as numpy (`spectrum`, `wavelengths_nm`) and its
-        conditions. Raises ValueError when the service has none (or it was
-        aborted -- the message says which)."""
-        d = self._checked({"cmd": "get_trace", "which": which})
-        return trace_from_wire(d, self.wavelengths())
-
-    def acquire_blocking(self, timeout_s: float | None = None, poll_s: float = 0.02) -> dict:
-        """Trigger, wait for THIS acquisition to finish, return its spectrum.
+    def snapshot_blocking(self, timeout_s: float | None = None, poll_s: float = 0.02) -> np.ndarray:
+        """Trigger, wait for THIS snapshot, return the full frame (uint8).
 
         The wait checks the id before the flag: right after the trigger the
         cached status can still be the frame from BEFORE it, saying "not
-        acquiring", and trusting that would return the previous spectrum.
-        """
-        return self._wait_for(self.acquire(), timeout_s, poll_s)
-
-    def take_dark_blocking(self, timeout_s: float | None = None, poll_s: float = 0.02) -> dict:
-        """Take a dark and wait for it; returns the dark spectrum."""
-        self._wait_for(self.take_dark(), timeout_s, poll_s)
-        return self.get_trace("dark")
-
-    def _wait_for(self, n: int, timeout_s, poll_s) -> dict:
+        acquiring", and trusting that would return the previous picture."""
+        n = self.snapshot()
         limit = timeout_s if timeout_s is not None else self.cfg.acquisition.timeout_s
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
             st = self._status_dict()
             if st.get("acq_id") == n and not st.get("acquiring", True):
-                trace = self.get_trace("sample")
-                if trace.get("acq_id") == n:
-                    return trace
+                f = self.get_frame("sample")
+                if f.get("acq_id") == n:
+                    return imaging.array_from_wire(f["image"])
             time.sleep(poll_s)
-        raise TimeoutError(f"acquisition {n} did not finish within {limit:g} s")
+        raise TimeoutError(f"snapshot {n} did not finish within {limit:g} s")
 
     def shutdown(self):
         """Close the client. Does NOT stop the remote service."""
@@ -257,7 +232,7 @@ class UeyeClient(ControlClient):
                     if not (flipped and attempt == 1):
                         return {"ok": False, "error": "service did not respond (timeout)"}
         # Refused because another PC holds control: RAISE (ControlRefused),
-        # never a quiet {"ok": false} -- a script must not believe the spectrometer
+        # never a quiet {"ok": false} -- a script must not believe the camera
         # took a setting it refused. Other failures keep their error-dict shape.
         if not reply.get("ok", False):
             self._raise_refusal(reply)

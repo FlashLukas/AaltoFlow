@@ -7,7 +7,7 @@ scan-core ("machine") bypasses it; a script must take control. Control belongs
 to a PC, so every test client sits at its OWN PC (identity host "user@pcN")
 unless the test says otherwise.
 
-Wire tests use ports 18440/18441.
+Wire tests use ports 19184/19185.
 """
 
 from __future__ import annotations
@@ -20,14 +20,16 @@ import pytest
 from ueye.config import Config
 from ueye.sim_system import build_sim_system
 
-CMD, PUB = 18440, 18441
+CMD, PUB = 19184, 19185
 zmq = pytest.importorskip("zmq")
 
 
 @pytest.fixture
 def svc():
     from ueye.net.service import UeyeService
-    spec, _ = build_sim_system(Config(), realtime=False, seed=4)
+    cfg = Config()
+    cfg.view.live_at_start = False          # no frames needed: keep the CPU free
+    spec, _ = build_sim_system(cfg, realtime=False, seed=4)
     s = UeyeService(spec, host="127.0.0.1", cmd_port=CMD, pub_port=PUB, status_hz=20)
     s.start()
     yield s
@@ -81,8 +83,8 @@ def _wait(pred, timeout=3.0):
 
 def test_without_a_holder_everything_works_as_before(svc, clients):
     a = clients()
-    assert a.set_averages(3)["ok"]
-    assert _raw({"cmd": "set_averages", "averages": 2})["ok"]
+    assert a.set_gain(3)["ok"]
+    assert _raw({"cmd": "set_gain", "gain": 2})["ok"]
 
 
 def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
@@ -91,24 +93,21 @@ def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
     b = clients(name="ueye GUI B")
     assert a.take_control() is True
     assert b.take_control() is False                  # not forced: stays a viewer
-    assert a.set_averages(3)["ok"]
+    assert a.set_gain(3)["ok"]
     with pytest.raises(ControlRefused, match="ueye GUI A"):
-        b.set_averages(2)
+        b.set_gain(2)
     with pytest.raises(ControlRefused):
-        b.acquire()                                   # a trigger: not safety
+        b.snapshot()                                  # a trigger: not safety
     with pytest.raises(ControlRefused):
-        b.clear_dark()                                # throws data away: not safety
-    with pytest.raises(ControlRefused):
-        b.set_continuous(True)                        # can switch scanning ON
+        b.set_live(True)                              # changes what the camera does
     with pytest.raises(ControlRefused):
         b.apply_config()                              # settings too
-    r = _raw({"cmd": "set_averages", "averages": 2})  # anonymous script
+    r = _raw({"cmd": "set_gain", "gain": 2})  # anonymous script
     assert r["ok"] is False and r["refused"] == "control"
     # a viewer may always read, and stop
     assert b.abort()["ok"]
     assert b.info()
-    assert len(b.wavelengths()) > 0
-    assert isinstance(b.get_sample(), dict)
+    assert b.status().width == 1280
 
 
 def test_abort_is_a_describe_action_a_viewer_keeps(svc, clients):
@@ -125,14 +124,14 @@ def test_machines_bypass_and_a_script_must_take_control(svc, clients):
     a = clients(name="ueye GUI A")
     a.take_control()
     scan = clients(kind="machine", name="scan-core")
-    assert scan.set_averages(4)["ok"]                 # a running scan goes on
+    assert scan.set_gain(4)["ok"]                 # a running scan goes on
     script = clients(kind="script", name="notebook")
     with pytest.raises(ControlRefused):
-        script.set_averages(2)
+        script.set_gain(2)
     assert script.take_control(force=True)            # deliberate, visible
-    assert script.set_averages(2)["ok"]
+    assert script.set_gain(2)["ok"]
     with pytest.raises(ControlRefused, match="notebook"):
-        a.set_averages(3)
+        a.set_gain(3)
 
 
 def test_a_take_over_is_announced_and_seen_in_status(svc, clients):
@@ -156,7 +155,7 @@ def test_a_silent_holder_loses_control(svc, clients):
     a.take_control()
     a.stop_heartbeat()                                 # crashed window: no more heartbeats
     assert _wait(lambda: svc.control.status()["holder"] is None, timeout=4)
-    assert b.set_averages(3)["ok"]                     # free again
+    assert b.set_gain(3)["ok"]                     # free again
 
 
 # --------------------------------------------------------------------------- #
@@ -197,11 +196,11 @@ def test_gui_first_window_controls_second_is_a_viewer(qapp, svc, clients, monkey
 
         wb.timer.stop()                                  # keep Abort enabled for the click
         wb.abort_btn.setEnabled(True)
-        wb.acq_btn.setEnabled(True)
+        wb.snap_btn.setEnabled(True)
         calls = []
-        monkeypatch.setattr(b, "acquire", lambda *x: calls.append(("acquire", x)))
+        monkeypatch.setattr(b, "snapshot", lambda *x: calls.append(("snapshot", x)))
         monkeypatch.setattr(b, "abort", lambda *x: calls.append(("abort", x)))
-        QTest.mouseClick(wb.acq_btn, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(wb.snap_btn, Qt.MouseButton.LeftButton)
         _pump(qapp, 0.1)
         assert calls == []                               # blocked in the viewer
         QTest.mouseClick(wb.abort_btn, Qt.MouseButton.LeftButton)

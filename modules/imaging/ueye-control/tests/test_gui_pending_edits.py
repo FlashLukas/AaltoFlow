@@ -1,16 +1,14 @@
-"""Edited settings are not overwritten before Apply (2026-10-03).
+"""Edited settings are not overwritten before Apply (developer notes gotcha #45).
 
-The same bug as signalhound's (Lukas, 2026-10-01: "whenever I change any
-settings it comes back to the original ones"): the status poll rewrote every
-box that did not have keyboard focus, while the values are sent only by Apply
-(or Set) -- so a value typed into Integration reverted as soon as the user
-clicked into Averages, and Apply then sent the old one.
+The status poll keeps the boxes following the camera, but a value the user
+typed and has not applied yet must survive it -- otherwise a value typed into
+Exposure reverts as soon as the user clicks into Gain, and Apply sends the old
+one.
 """
 
 import pytest
 
 pytest.importorskip("PySide6")
-pytest.importorskip("pyqtgraph")
 
 from ueye.config import Config  # noqa: E402
 from ueye.sim_system import build_sim_system  # noqa: E402
@@ -24,61 +22,39 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def test_scan_edits_survive_the_poll_until_apply(app):
+def test_camera_edits_survive_the_poll_until_apply(app):
     from ueye.apps.gui import MainWindow
     cfg = Config()
-    spec, _ = build_sim_system(cfg, realtime=False, seed=3)
-    win = MainWindow(_NoThread(spec), cfg)
+    cfg.view.live_at_start = False
+    cam, _ = build_sim_system(cfg, realtime=False, seed=3)
+    win = MainWindow(_NoThread(cam), cfg)
     try:
         win._refresh()
-        old_t, old_avg = spec.status().integration_time_s, spec.status().averages
-        new_t_ms, new_avg = old_t * 1e3 * 2 + 1.0, old_avg + 3
-        # the user types both; neither box keeps focus (offscreen: none has it)
-        win.int_spin.setValue(new_t_ms)
-        win.avg_spin.setValue(new_avg)
+        win.exp_spin.setValue(7.0)
+        win.gain_spin.setValue(25)
         for _ in range(3):
             win._refresh()                          # the status poll runs meanwhile
-        assert win.int_spin.value() == pytest.approx(new_t_ms)
-        assert win.avg_spin.value() == new_avg
-        assert win.int_spin in win._dirty and "border" in win.int_spin.styleSheet()
-        assert spec.status().integration_time_s == pytest.approx(old_t)   # nothing sent yet
+        assert win.exp_spin.value() == pytest.approx(7.0)
+        assert win.gain_spin.value() == 25
+        assert win.exp_spin in win._dirty and "border" in win.exp_spin.styleSheet()
+        assert cam.status().exposure_set_ms == pytest.approx(12.5)   # nothing sent yet
 
-        win._apply_scan()                           # BOTH reach the spectrometer
-        assert spec.status().integration_time_s == pytest.approx(new_t_ms / 1e3)
-        assert spec.status().averages == new_avg
-        assert not win._dirty and win.int_spin.styleSheet() == ""
+        win._apply_camera()                         # BOTH reach the camera
+        st = cam.status()
+        assert st.exposure_set_ms == pytest.approx(7.0) and st.gain_set == 25
+        assert not win._dirty and win.exp_spin.styleSheet() == ""
 
         # after Apply the boxes follow changes made elsewhere again
-        spec.set_averages(old_avg)
+        cam.set_gain(5)
         win._refresh()
-        assert win.avg_spin.value() == old_avg
-    finally:
-        win.close()
+        assert win.gain_spin.value() == 5
 
-
-def test_window_edits_survive_the_poll_until_set(app):
-    from ueye.apps.gui import MainWindow
-    cfg = Config()
-    spec, _ = build_sim_system(cfg, realtime=False, seed=3)
-    win = MainWindow(_NoThread(spec), cfg)
-    try:
-        win._refresh()
-        win.wmin_spin.setValue(500.0)
-        win.wmax_spin.setValue(600.0)
-        win._refresh()
-        assert win.wmin_spin.value() == pytest.approx(500.0)
-        win._apply_window()
-        st = spec.status()
-        assert st.window_min_nm == pytest.approx(500.0) and st.window_max_nm == pytest.approx(600.0)
-        assert not win._dirty
-
-        # Enter in a box sends its group; the Settings dialog's force sync
-        # puts an unsent edit back to the instrument's value
-        win.avg_spin.setValue(spec.status().averages + 1)
-        win.avg_spin.lineEdit().returnPressed.emit()
-        assert spec.status().averages == win.avg_spin.value() and not win._dirty
-        win.wmin_spin.setValue(450.0)
+        # Enter sends; a forced sync puts an unsent edit back
+        win.gain_spin.setValue(9)
+        win.gain_spin.lineEdit().returnPressed.emit()
+        assert cam.status().gain_set == 9 and not win._dirty
+        win.exp_spin.setValue(2.0)
         win._sync_inputs(force=True)
-        assert win.wmin_spin.value() == pytest.approx(500.0) and not win._dirty
+        assert win.exp_spin.value() == pytest.approx(7.0) and not win._dirty
     finally:
         win.close()

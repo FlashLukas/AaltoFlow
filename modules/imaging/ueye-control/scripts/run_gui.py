@@ -1,11 +1,11 @@
-"""Launch the spectrometer GUI.
+"""Launch the uEye camera GUI.
 
 Local simulator (default):
     uv sync --extra gui
     uv run scripts/run_gui.py
 
-The real CCS200, driven from this process (no service):
-    uv run scripts/run_gui.py --real [--resource "USB0::0x1313::0x8089::M<serial>::RAW"]
+The real uEye, driven from this process (no service):
+    uv run scripts/run_gui.py --real [--serial 4002xxxxxx]
 
 Connect to a running service (same PC or across the lab network):
     uv run scripts/run_gui.py --connect localhost
@@ -27,14 +27,14 @@ from ueye.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="CCS200 spectrometer GUI (real or simulator)")
+    ap = argparse.ArgumentParser(description="uEye camera GUI (real or simulator)")
     ap.add_argument("--connect", metavar="HOST", default=None,
-                    help="connect to a service at HOST instead of running the spectrometer here")
+                    help="connect to a service at HOST instead of running the camera here")
     ap.add_argument("--cmd-port", type=int, default=DEFAULT_CMD_PORT)
     ap.add_argument("--pub-port", type=int, default=DEFAULT_PUB_PORT)
     ap.add_argument("--real", action="store_true",
-                    help="without --connect: drive the real CCS200 from this process")
-    ap.add_argument("--resource", default=None, help="VISA resource for --real")
+                    help="without --connect: drive the real uEye from this process")
+    ap.add_argument("--serial", default=None, help="camera serial for --real")
     ap.add_argument("--theme", choices=["dark", "light"], default=None,
                     help="override the start-up theme for this launch")
     args = ap.parse_args()
@@ -57,11 +57,11 @@ def main() -> int:
     if args.theme:
         cfg.ui.theme = args.theme
     if args.real:
-        from ueye.spectrometer import Spectrometer
+        from ueye.camera import Camera
         from ueye.backends import real_backend
-        if args.resource:
-            cfg.hardware.resource = args.resource
-        return run_app(Spectrometer(real_backend(cfg), cfg), cfg)
+        if args.serial:
+            cfg.hardware.serial = args.serial
+        return run_app(Camera(real_backend(cfg), cfg), cfg)
     from ueye.sim_system import build_sim_system
     spec, _ = build_sim_system(cfg)
     return run_app(spec, cfg)

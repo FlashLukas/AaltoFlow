@@ -4,11 +4,11 @@ Two ZeroMQ sockets, same design as every module in the suite:
   * commands  -- REQ/REP, JSON in, JSON out. Every reply is {"ok": bool, ...}.
   * telemetry -- PUB/SUB, multipart [topic, json]. Topics: b"status", b"event".
 
-A SPECTRUM never rides in the status stream (3648 numbers ten times a second
-would be ~70 kB/s of mostly repeated data). It is fetched on request with
-`get_trace`, as a plain JSON list of floats (null for NaN). The wavelength grid
-is not sent with every spectrum either: it is fixed by the instrument's
-calibration and fetched once with `get_wavelengths`.
+Pixels never ride in the status stream (a 1280 x 1024 frame ten times a second
+would be 13 MB/s). They are fetched on request: `get_frame` (a viewer's 8-bit
+picture, raw or PNG) and `get_image` (the scan detector, binned), each as an
+array {"dtype", "shape", "b64"} inside the JSON, or as a binary reply part when
+the request says "binary": true (guide section 6b, "Binary replies").
 """
 
 from __future__ import annotations
@@ -26,12 +26,9 @@ DEFAULT_PUB_PORT = 5646
 TOPIC_STATUS = b"status"
 TOPIC_EVENT = b"event"
 
-#: the array keys a trace dict can carry
-TRACE_ARRAYS = ("spectrum", "wavelengths_nm")
-
 
 def status_to_dict(status) -> dict:
-    """Spectrometer Status dataclass -> plain JSON-safe dict for the wire."""
+    """Camera Status dataclass -> plain JSON-safe dict for the wire."""
     return json_safe(asdict(status))
 
 
@@ -50,28 +47,6 @@ def json_safe(v):
     if isinstance(v, (list, tuple)):
         return [json_safe(x) for x in v]
     return v
-
-
-def decode_array(values) -> np.ndarray:
-    """[..., null, ...] -> float array (null -> nan)."""
-    return np.array([math.nan if v is None else v for v in values], dtype=float)
-
-
-def trace_to_wire(trace: dict) -> dict:
-    """A trace dict from the Spectrometer -> JSON-safe. The wavelength grid is
-    left out (get_wavelengths serves it once)."""
-    return json_safe({k: v for k, v in trace.items() if k != "wavelengths_nm"})
-
-
-def trace_from_wire(d: dict, wavelengths_nm: np.ndarray | None = None) -> dict:
-    """The inverse: the array back to numpy, NaN for nulls."""
-    out = {k: (math.nan if v is None else v) for k, v in d.items() if k != "spectrum"}
-    out.pop("ok", None)
-    if "spectrum" in d:
-        out["spectrum"] = decode_array(d["spectrum"])
-    if wavelengths_nm is not None:
-        out["wavelengths_nm"] = np.asarray(wavelengths_nm, dtype=float)
-    return out
 
 
 # ---- config (Settings) over the wire ---------------------------------------

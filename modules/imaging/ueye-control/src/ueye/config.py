@@ -3,26 +3,22 @@
 Same idea as the other modules -- dataclasses with sensible defaults, saved to /
 loaded from a plain-text .ini file so nothing is lost across a restart.
 
-Units are in every field name: times in s, wavelengths in nm. Intensities have
-no physical unit: the CCS200 reports each pixel as a fraction of its FULL SCALE
-(1.0 = the pixel is saturated), and this module keeps that convention, so
-"0.6" means "60 % of the way to saturation" on the simulator and the real
-instrument alike.
+What is deliberately NOT here: the camera's exposure, gain and frame rate.
+Those live in the CAMERA (Lukas's rule, 2026-09-27: a module adopts what the
+instrument is doing at start and changes nothing). The brain reads them at
+start and changes them only when someone asks (setter, GUI, scan). A config
+value would either be pushed at start (breaking that rule) or go stale.
 
 Groups:
-  * `scan`        -- what the spectrometer does: integration time, how many
-                     scans one acquisition averages, dark subtraction on/off,
-                     continuous scanning for the front panel.
-  * `analysis`    -- the wavelength window the scalar detectors (peak,
-                     integrated intensity) look at.
-  * `acquisition` -- how long a client waits for an acquisition, at least.
-  * `sim`         -- the PRETEND light on the fibre: a halogen-like lamp plus a
-                     few Hg/Ar emission lines, and the CCD's dark signal. Used
-                     only by the simulator; changeable live, because "what does
-                     a longer integration do to the dark" is a fair question to
-                     ask a simulator.
-  * `hardware`    -- the real CCS200 (used only with --real).
-  * `limits`      -- the envelope every setpoint is clamped to.
+  * `view`        -- what the module does on its own: live view on at start.
+  * `scan`        -- how the `image` scan detector is shaped (binning).
+  * `analysis`    -- the region the `mean` / `max` detectors look at.
+  * `acquisition` -- how long a client waits for a snapshot, at least.
+  * `saving`      -- where `save_frame` writes when no folder is given.
+  * `sim`         -- the PRETEND scene in front of the simulated camera.
+  * `hardware`    -- the real uEye (used only with --real).
+  * `limits`      -- the envelope every setpoint is clamped to (on top of
+                     the camera's own live limits).
 """
 
 from __future__ import annotations
@@ -32,102 +28,99 @@ from dataclasses import dataclass, asdict, fields
 
 
 @dataclass
-class Scan:
-    """What the spectrometer does. Every one is changeable live over the wire."""
+class View:
+    """live_at_start -- start grabbing frames continuously when the module
+    starts (a live view). Grabbing changes no camera setting."""
 
-    # 10 ms, the driver's own default (TLCCS_DEF_INT_TIME). Since 2026-09-27
-    # this is NOT pushed at start: the brain adopts whatever the instrument is
-    # already set to and overwrites this field with it; it is sent only when
-    # the user sets a time (setter, GUI, set_config).
-    integration_time_s: float = 0.01
-    averages: int = 1                  # scans averaged per acquisition
-    dark_subtract: bool = False        # subtract the latched dark spectrum
-    continuous: bool = True            # scan on its own between acquisitions (front panel)
+    live_at_start: bool = True
+
+
+@dataclass
+class Scan:
+    """The `image` scan detector. A full 1280 x 1024 frame per scan point is
+    1.3 MB; summing b x b pixels into one makes it b^2 times smaller.
+    image_binning -- b (1 = full resolution). Sums, so a binned pixel counts
+    up to 255 x b^2 (fits uint16 up to b = 16)."""
+
+    image_binning: int = 4
 
 
 @dataclass
 class Analysis:
-    """The window the scalar detectors look at. The spectrum itself is always
-    the full 200-1000 nm; only peak / integrated intensity use the window, so a
-    scan can follow ONE line while the rest of the spectrum is recorded too."""
+    """Region of interest for the `mean` / `max` detectors, in sensor pixels.
+    roi_w or roi_h = 0 means the whole frame."""
 
-    window_min_nm: float = 200.0
-    window_max_nm: float = 1000.0
+    roi_x: int = 0
+    roi_y: int = 0
+    roi_w: int = 0
+    roi_h: int = 0
 
 
 @dataclass
 class Acquisition:
-    """The scan-safe read (`acquire`): `averages` scans that all STARTED after
-    the trigger, averaged and latched as the sample."""
+    """timeout_s -- the least a client waits for one snapshot; long exposures
+    get more automatically (describe)."""
 
-    timeout_s: float = 30.0            # at least this; long integrations get more (describe)
+    timeout_s: float = 10.0
+
+
+@dataclass
+class Save:
+    """folder -- where save_frame writes when no folder is given ("" = the
+    `pictures` folder of this module)."""
+
+    folder: str = ""
 
 
 @dataclass
 class Sim:
-    """The SIMULATED light on the input fibre and the CCD's dark signal.
+    """The SIMULATED scene: a bright Gaussian spot on a faint grid of dots,
+    with photon-like noise. Brightness is in counts per ms of exposure at
+    gain 0 (so at 10 ms the spot peaks at 10 x spot_counts_per_ms).
 
-    Intensity scales as rate x integration time, in full-scale units per second:
-    with the defaults and 10 ms, the brightest emission line reaches ~0.6 of
-    full scale and the lamp continuum ~0.15, and at 20 ms the line saturates.
-
-    light_on          -- light reaches the fibre. Switch it OFF before `take_dark`
-                         (on the real instrument: cap the fibre / close a shutter).
-    lamp_level_per_s  -- the broad lamp (a blackbody at lamp_temperature_K,
-                         seen through the CCD's response), at its maximum.
-    lamp_temperature_K -- colour temperature of that lamp (tungsten ~2800-3200 K).
-    line_level_per_s  -- the brightest emission line (Hg 546.07 nm) at its peak.
-    line_fwhm_nm      -- instrument resolution. The CCS200 datasheet: < 2 nm FWHM
-                         at 633 nm.
-    dark_rate_per_s   -- dark current: grows LINEARLY with integration time,
-                         with a fixed per-pixel pattern -- which is what makes a
-                         dark taken at another integration time wrong.
-    offset            -- electronic offset, present at any integration time.
-    read_noise        -- rms noise per pixel per scan, full-scale units.
+    spot_counts_per_ms -- peak of the spot
+    background_counts_per_ms -- the faint grid / background
+    spot_sigma_px     -- spot size (1/e^2 radius / 2)
+    dark_counts       -- offset present at any exposure
+    read_noise        -- rms counts per pixel
     """
 
-    light_on: bool = True
-    lamp_level_per_s: float = 15.0
-    lamp_temperature_K: float = 2900.0
-    line_level_per_s: float = 60.0
-    line_fwhm_nm: float = 1.5
-    dark_rate_per_s: float = 0.05
-    offset: float = 0.004
-    read_noise: float = 0.001
+    spot_counts_per_ms: float = 15.0
+    background_counts_per_ms: float = 2.0
+    spot_sigma_px: float = 40.0
+    dark_counts: float = 3.0
+    read_noise: float = 1.5
 
 
 @dataclass
 class Hardware:
-    """The real CCS200 (used only with --real).
+    """The real uEye (used only with --real).
 
-    resource    -- the VISA resource of the spectrometer,
-                   "USB0::0x1313::0x8089::M<serial>::RAW". Empty = the first
-                   CCS200 the VISA library can find.
-    dll_path    -- "" = TLCCS_64.dll where Thorlabs' installer puts it
-                   (C:\\Program Files\\IVI Foundation\\VISA\\Win64\\Bin).
-    calibration -- "factory" or "user": which wavelength calibration stored in
-                   the instrument maps pixels to nm.
-    scan_timeout_s -- how long past the integration time to wait for a scan
-                   before calling it a hardware error.
+    camera_id -- the uEye "camera ID" set in IDS Camera Manager; 0 = the first
+                 camera found.
+    serial    -- the camera's serial number; when set, it wins over camera_id.
+    color     -- "auto" (colour sensor -> RGB, mono -> MONO8), "mono" (a colour
+                 sensor delivers 8-bit grey) or "rgb".
+    grab_timeout_s -- how long past the exposure to wait for a frame before
+                 calling it a hardware error.
     """
 
-    resource: str = ""
-    dll_path: str = ""
-    calibration: str = "factory"
-    scan_timeout_s: float = 5.0
+    camera_id: int = 0
+    serial: str = ""
+    color: str = "auto"
+    grab_timeout_s: float = 5.0
 
 
 @dataclass
 class Limits:
-    """Hard envelope. Setpoints outside it are clamped and the clamp is announced
-    as a warn event. The integration time range is the driver's own
-    (TLCCS_MIN_INT_TIME .. TLCCS_MAX_INT_TIME = 10 us .. 60 s)."""
+    """Hard envelope, on top of the camera's own (live) limits. Setpoints
+    outside it are clamped and the clamp is announced as a warn event."""
 
-    integration_min_s: float = 1e-5
-    integration_max_s: float = 60.0
-    averages_min: int = 1
-    averages_max: int = 1000
-    min_window_nm: float = 1.0          # narrowest analysis window
+    exposure_min_ms: float = 0.0
+    exposure_max_ms: float = 10000.0
+    gain_min: int = 0
+    gain_max: int = 100
+    binning_max: int = 16
 
 
 @dataclass
@@ -141,9 +134,11 @@ class UI:
 class Config:
     """The whole configuration, one object to pass around."""
 
+    view: View = None
     scan: Scan = None
     analysis: Analysis = None
     acquisition: Acquisition = None
+    saving: Save = None
     sim: Sim = None
     hardware: Hardware = None
     limits: Limits = None
@@ -151,20 +146,18 @@ class Config:
 
     def __post_init__(self):
         # dataclasses can't use a mutable default directly, so fill in here.
-        self.scan = self.scan or Scan()
-        self.analysis = self.analysis or Analysis()
-        self.acquisition = self.acquisition or Acquisition()
-        self.sim = self.sim or Sim()
-        self.hardware = self.hardware or Hardware()
-        self.limits = self.limits or Limits()
-        self.ui = self.ui or UI()
+        for name, klass in self._GROUPS.items():
+            if getattr(self, name) is None:
+                setattr(self, name, klass())
 
     # ---- plain-text persistence (INI format, human-editable) --------------
 
     _GROUPS = {
+        "view": View,
         "scan": Scan,
         "analysis": Analysis,
         "acquisition": Acquisition,
+        "saving": Save,
         "sim": Sim,
         "hardware": Hardware,
         "limits": Limits,

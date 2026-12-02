@@ -1,33 +1,38 @@
-"""End-to-end over ZeroMQ: a service (simulated spectrometer) and a client on
-loopback. Ports 17260/17261 -- this module's own test range, so it never
+"""End-to-end over ZeroMQ: a service (simulated camera) and a client on
+loopback. Ports 19180/19181 -- this module's own test range, so it never
 collides with a running service or a sibling module's tests."""
 
+import json
 import time
 
 import numpy as np
 import pytest
+import zmq
 
+from ueye import imaging
 from ueye.config import Config
 from ueye.sim_system import build_sim_system
 from ueye.net.service import UeyeService
 from ueye.net.client import UeyeClient
 
-CMD_PORT = 17260
-PUB_PORT = 17261
+CMD_PORT = 19180
+PUB_PORT = 19181
 
 
 @pytest.fixture
 def service_and_client():
     cfg = Config()
-    ueye, _ = build_sim_system(cfg, realtime=False, seed=4)
-    svc = UeyeService(ueye, host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT,
-                        status_hz=20.0)
+    cam, _ = build_sim_system(cfg, realtime=True, seed=4)    # real pace: ~70 fps at most
+    svc = UeyeService(cam, host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT,
+                      status_hz=20.0)
     svc.start()
-    cli = UeyeClient(host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT, timeout_ms=2000)
+    cli = UeyeClient(host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT, timeout_ms=3000)
     time.sleep(0.3)                 # let PUB/SUB connect so status frames flow
     yield svc, cli
     cli.shutdown()
     svc.stop()
+    svc._cmd_t.join(timeout=2.0)
+    svc._pub_t.join(timeout=2.0)
     time.sleep(0.2)
 
 
@@ -41,67 +46,82 @@ def _wait(pred, cli, timeout=3.0):
     return cli.status()
 
 
-def test_info_and_config(service_and_client):
+def test_info_and_adopted_settings(service_and_client):
     _, cli = service_and_client
     info = cli.start()
-    assert info["simulated"] is True and info["pixels"] == 3648
-    assert info["integration_min_s"] == 1e-5 and info["integration_max_s"] == 60.0
-    # the service ADOPTED the sim instrument's own 5 ms, not the config's 10 ms
-    assert cli.cfg.scan.integration_time_s == 0.005
-    assert cli.status().integration_time_s == 0.005
+    assert info["simulated"] is True and (info["width"], info["height"]) == (1280, 1024)
+    s = cli.status()
+    assert s.exposure_ms == 12.5 and s.gain == 0 and s.frame_rate_fps == 20.0
 
 
-def test_continuous_scans_arrive(service_and_client):
+def test_live_frames_arrive_and_a_viewer_frame_decodes(service_and_client):
     _, cli = service_and_client
-    s = _wait(lambda s: s.scans > 3, cli)
-    assert s.connected and s.scans > 3
-    last = cli.get_trace("last")
-    assert last["spectrum"].shape == (3648,) and last["wavelengths_nm"].shape == (3648,)
+    s = _wait(lambda s: s.frames_received > 3, cli)
+    assert s.live and s.frames_received > 3 and s.mean > 0
+    f = cli.get_frame("latest", "raw", 0.25)
+    assert imaging.array_from_wire(f["image"]).shape == (256, 320)
+    f = cli.get_frame("latest", "png", 0.5)
+    import base64
+    assert imaging.decode_png(base64.b64decode(f["png_b64"])).shape == (512, 640)
 
 
-def test_the_wire_spectrum_is_the_brain_spectrum(service_and_client):
+def test_snapshot_is_fresh_and_the_wire_frame_is_the_brain_frame(service_and_client):
     svc, cli = service_and_client
-    cli.set_continuous(False)
-    t = cli.acquire_blocking(timeout_s=5)
-    local = svc.ueye.get_trace("sample")
-    assert t["acq_id"] == local["acq_id"]
-    assert np.array_equal(t["spectrum"], local["spectrum"])
-    assert np.array_equal(cli.wavelengths(), svc.ueye.wavelengths())
-    assert t["peak_nm"] == pytest.approx(546.07, abs=0.3)
+    cli.set_live(False)
+    _wait(lambda s: not s.live, cli)
+    frame = cli.snapshot_blocking(timeout_s=5)
+    local, meta = svc.ueye._frame("sample")
+    assert np.array_equal(frame, local) and meta["acq_id"] == cli.status().acq_id
+    img = cli.image_array("sample")
+    assert img.shape == (256, 320) and np.array_equal(img, svc.ueye.image_array("sample"))
 
 
-def test_acquire_ids_increase_and_follow_settings(service_and_client):
+def test_a_setting_settles_by_echo_and_pending_flag(service_and_client):
     _, cli = service_and_client
-    cli.set_integration_time(0.004)
-    _wait(lambda s: s.integration_time_s == 0.004, cli)
-    a = cli.acquire_blocking(timeout_s=5)
-    b = cli.acquire_blocking(timeout_s=5)
-    assert b["acq_id"] == a["acq_id"] + 1 and b["integration_time_s"] == 0.004
+    cli.set_exposure(4.0)
+    s = _wait(lambda s: s.exposure_set_ms == 4.0 and not s.settings_pending, cli)
+    assert s.exposure_ms == pytest.approx(4.0)
+    a = cli.snapshot_blocking(timeout_s=5)
+    st = cli.status()
+    assert st.sample["exposure_ms"] == pytest.approx(4.0)
+    assert a.shape == (1024, 1280)
 
 
-def test_dark_round_trip_and_refusal(service_and_client):
+def test_get_image_binary_reply_matches_the_json_one(service_and_client):
     _, cli = service_and_client
-    cli.set_dark_subtract(True)
-    _wait(lambda s: s.dark_subtract, cli)
-    with pytest.raises(ValueError, match="no dark"):
-        cli.acquire()
-    cli.set_light(False)
-    _wait(lambda s: s.light_on is False, cli)
-    dark = cli.take_dark_blocking(timeout_s=5)
-    assert dark["spectrum"].mean() < 0.01
-    s = _wait(lambda s: s.dark.get("present") is True, cli)
-    assert s.dark["matches"] is True
-    cli.set_light(True)
-    t = cli.acquire_blocking(timeout_s=5)
-    assert t["dark_applied"] is True
-    cli.clear_dark()
-    assert _wait(lambda s: s.dark.get("present") is False, cli).dark["present"] is False
+    cli.snapshot_blocking(timeout_s=5)
+    ctx = zmq.Context.instance()
+    s = ctx.socket(zmq.REQ)
+    s.setsockopt(zmq.RCVTIMEO, 3000)
+    s.setsockopt(zmq.LINGER, 0)
+    s.connect(f"tcp://127.0.0.1:{CMD_PORT}")
+    try:
+        s.send_json({"cmd": "get_image", "which": "sample", "binary": True})
+        parts = s.recv_multipart()
+        head = json.loads(parts[0])
+        assert head["ok"] and head["binary"][0]["key"] == "image" and len(parts) == 2
+        spec = head["binary"][0]
+        arr = np.frombuffer(parts[1], dtype=spec["dtype"]).reshape(spec["shape"])
+        s.send_json({"cmd": "get_image", "which": "sample"})
+        plain = s.recv_json()
+    finally:
+        s.close(0)
+    assert np.array_equal(arr, imaging.array_from_wire(plain["image"]))
+    coords = cli._cmd({"cmd": "image_coords"})
+    assert len(coords["x"]) == spec["shape"][1] and len(coords["y"]) == spec["shape"][0]
 
 
-def test_describe_rev_follows_the_window(service_and_client):
+def test_save_frame_over_the_wire(service_and_client, tmp_path):
+    _, cli = service_and_client
+    _wait(lambda s: s.frames_received > 0, cli)
+    p = cli.save_frame(str(tmp_path), "wire")["path"]
+    assert p.endswith("wire.png") and imaging.decode_png(open(p, "rb").read()).shape == (1024, 1280)
+
+
+def test_describe_rev_follows_the_frame_rate(service_and_client):
     _, cli = service_and_client
     rev0 = cli.describe()["revision"]
-    cli.set_window(540.0, 560.0)
+    cli.set_frame_rate(10.0)
     s = _wait(lambda s: s.describe_rev not in (None, rev0), cli, timeout=3.0)
     assert s.describe_rev != rev0
     assert s.describe_rev == cli.describe()["revision"]
@@ -111,16 +131,17 @@ def test_refusals_are_errors_not_crashes(service_and_client):
     _, cli = service_and_client
     with pytest.raises(ValueError):
         cli.set_sim("gravity", 9.81)
-    assert cli._cmd({"cmd": "set_integration_time"})["ok"] is False    # missing argument
-    assert cli._cmd({"cmd": "get_trace", "which": "later"})["ok"] is False
+    assert cli._cmd({"cmd": "set_exposure"})["ok"] is False             # missing argument
+    assert cli._cmd({"cmd": "get_frame", "which": "later"})["ok"] is False
+    assert cli._cmd({"cmd": "get_image", "which": "sample"})["ok"] is False   # none yet
     assert cli._cmd({"cmd": "nonsense"})["ok"] is False
-    assert cli._cmd({"cmd": "status"})["ok"] is True                   # the loop survived
+    assert cli._cmd({"cmd": "status"})["ok"] is True                    # the loop survived
 
 
 def test_string_bools_are_parsed_not_truthy(service_and_client):
     _, cli = service_and_client
-    assert cli._cmd({"cmd": "set_continuous", "on": "off"})["ok"] is True
-    assert _wait(lambda s: s.continuous is False, cli).continuous is False
+    assert cli._cmd({"cmd": "set_live", "on": "off"})["ok"] is True
+    assert _wait(lambda s: s.live is False, cli).live is False
 
 
 def test_shutdown_verb_replies_then_stops(service_and_client):
