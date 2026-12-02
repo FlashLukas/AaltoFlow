@@ -1,52 +1,50 @@
-"""The declared TYPE of every detector is how scan-core STORES it (2026-10-04,
-developer notes 4b). An enum value outside its options is stored as "not
-measured", so each enum must cover every value status can show:
-  * `mode` comes from the box's cycle bit: "normal" or "cycle", both forced
-    here through the brain's own attribute;
-  * `sensor` is always one of config.SENSORS: the serial parser raises on any
-    other reply and set_sensor refuses others.
-"""
+"""The declared TYPE of every detector is how scan-core STORES it (developer
+notes 4b). An enum value outside its options is stored as "not measured", so
+each enum must cover every value status can show -- here forced through the
+states the brain can be in."""
 
-from ls331.config import SENSORS, Config
+from ls331.backends.base import HEATER_FAULTS, READING_STATES, reading_state
+from ls331.config import CONTROL_MODES, HEATER_RANGES, Config
 from ls331.net.describe import build_manifest
 from ls331.sim_system import build_sim_system
 
 
-def _brain(start=True):
-    built = build_sim_system(Config())
-    brain = built[0] if isinstance(built, tuple) else built
-    if start:
-        brain.start()
-    return brain
+def _brain():
+    ctrl, sim = build_sim_system(Config(), seed=1)
+    ctrl.start(poll=False)
+    return ctrl, sim
 
 
-def test_mode_and_sensor_enums_cover_every_value_status_can_show():
-    # not started: no poll thread that could overwrite _cycle under the test
-    brain = _brain(start=False)
+def test_enums_cover_every_value_status_can_show():
+    ctrl, sim = _brain()
     try:
-        p = {d["id"]: d for d in build_manifest(brain)["parameters"]}
-        assert p["mode"]["type"] == "enum"
+        p = {d["id"]: d for d in build_manifest(ctrl)["parameters"]}
+        # every RDGST bit combination maps onto an option
+        assert {reading_state(b) for b in range(256)} | {"unknown"} <= \
+            set(p["reading_a"]["options"])
+        assert set(p["reading_b"]["options"]) == set(READING_STATES)
+        assert set(p["heater_fault"]["options"]) == set(HEATER_FAULTS.values())
+        assert set(p["heater_range"]["options"]) == set(HEATER_RANGES)
+        assert set(p["mode_1"]["options"]) == set(CONTROL_MODES)
+        assert set(p["input_2"]["options"]) == {"A", "B"}
         seen = set()
-        for cycle in (False, True):
-            brain._cycle = cycle          # what the poll thread sets from the box
-            seen.add(brain.status().mode)
-        brain._cycle = False
-        assert seen == set(p["mode"]["options"])
-        assert p["sensor"]["type"] == "enum"
-        assert set(p["sensor"]["options"]) == set(SENSORS)
-        assert brain.status().sensor in SENSORS
+        for code in (0, 1, 2):
+            sim.load_fault = code
+            ctrl.poll_once()
+            seen.add(ctrl.status().heater_fault)
+        assert seen == set(p["heater_fault"]["options"])
     finally:
-        brain.shutdown()
+        ctrl.shutdown()
 
 
-def test_flags_are_bools_and_no_indicator_promises_an_int_range():
-    brain = _brain()
+def test_flags_are_bools_and_no_indicator_is_an_int():
+    ctrl, _ = _brain()
     try:
-        p = {d["id"]: d for d in build_manifest(brain)["parameters"]}
-        for flag in ("temperature_stable", "sensor_ok", "sensor_alarm",
-                     "tmax_alarm", "connected", "enabled"):
+        p = {d["id"]: d for d in build_manifest(ctrl)["parameters"]}
+        for flag in ("stable_1", "stable_2", "ramping_1", "ramping_2", "connected",
+                     "ramp_on_1", "output_2"):
             assert p[flag]["type"] == "bool", flag
         assert not [d["id"] for d in p.values()
                     if d["kind"] == "indicator" and d["type"] == "int"]
     finally:
-        brain.shutdown()
+        ctrl.shutdown()

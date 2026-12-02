@@ -12,10 +12,11 @@ THE RULE THAT KEEPS THIS HONEST: nothing here restates a value that lives
 somewhere else. Every limit is looked up from cfg or from the brain when the
 manifest is built, never copied into a literal.
 
-The setpoint ceiling is DYNAMIC: it is min(our limit, TMAX - margin, 200 C)
-and TMAX lives in the box (it can be changed on the front panel). `revision`
-travels in every status frame as `describe_rev`, so a client notices a moved
-ceiling without polling the whole manifest.
+The setpoint limits are the configured safety envelope (they change when
+limits change; `revision` travels in every status frame as `describe_rev`, so
+a client notices without polling the whole manifest). The STREAM channel a
+loop's sweep is binned by follows the loop's control input, so changing the
+input also moves the revision.
 """
 
 from __future__ import annotations
@@ -23,15 +24,18 @@ from __future__ import annotations
 import json
 import zlib
 
-from ..config import (D_GAIN_RANGE, I_GAIN_RANGE, P_GAIN_RANGE, PMAX_MIN_W, SENSORS,
-                      TMAX_MAX_C, TMAX_MIN_C)
+from ..backends.base import HEATER_FAULTS, READING_STATES
+from ..config import (CONTROL_MODES, D_RANGE, HEATER_RANGES, I_RANGE, INPUTS, LOOPS,
+                      MOUT_RANGE, P_RANGE)
 
 #: Bumped only if the descriptor FORMAT changes in a way clients must notice.
 SCHEMA_VERSION = 1
 
-#: The sweep pace a client is offered first, degC/s: 1 K/min -- slow enough
-#: for a heated block (tau ~ a minute or two) to stay close behind it.
-SWEEP_RATE_DEFAULT_C_PER_S = 1.0 / 60.0
+#: The sweep pace a client is offered first, K/s: 1 K/min.
+SWEEP_RATE_DEFAULT_K_PER_S = 1.0 / 60.0
+
+#: the stream group every temperature reading is recorded in (fly scans)
+STREAM_GROUP = "temperature"
 
 
 def _p(id, label, kind, type, *, unit="", group="", order=0, value=None,
@@ -92,153 +96,217 @@ def read_path(status: dict, path):
     return cur
 
 
-def settle_timeout(cfg, t_max_C: float) -> int:
+
+
+def settle_timeout(cfg) -> int:
     """How long a scan may wait for one temperature point, in seconds.
 
-    scan-core's default is 60 s; a heated block can need far longer, above all
-    when COOLING, which a heater cannot do: the block only drifts towards the
-    room, slower and slower. So the timeout is DERIVED -- the whole setpoint
-    range at the configured pessimistic rate, with a 50 % margin, plus the hold
-    time and a fixed allowance for the final approach -- never typed in."""
-    t = cfg.temperature
-    rate = max(float(t.slowest_rate_C_per_min), 1e-3) / 60.0
-    span = max(0.0, t_max_C - float(cfg.limits.temperature_min_C))
+    scan-core's default is 60 s; a cryostat can need far longer, above all
+    when COOLING, which no heater can do: the stage only drifts towards the
+    bath, slower and slower. So the timeout is DERIVED -- the whole setpoint
+    range at the configured pessimistic rate, with a 50 % margin, plus the
+    hold time and a fixed allowance for the final approach -- never typed in."""
+    t, lim = cfg.temperature, cfg.limits
+    rate = max(float(t.slowest_rate_K_per_min), 1e-3) / 60.0
+    span = max(0.0, float(lim.setpoint_max_K) - float(lim.setpoint_min_K))
     return round(1.5 * span / rate + float(t.stable_time_s) + 300.0)
 
 
-def build_manifest(heater) -> dict:
-    """The TC200: one closed-loop setpoint (the box runs the loop), the output
-    switch, the box's stored settings, and readbacks.
+def _input_params(inp: str) -> list:
+    k = inp.lower()
+    g = f"Input {inp}"
+    return [
+        _p(f"temperature_{k}", f"Temperature {inp}", "indicator", "float", unit="K",
+           group=g, order=10, decimals=3, plottable=True,
+           read_path=[f"temperature_{k}_K"],
+           stream={"group": STREAM_GROUP, "channel": f"temperature_{k}"},
+           help=f"Sensor input {inp} in kelvin (KRDG?), the LIVE value of the last "
+                f"poll (every poll_s, faster during a sweep) -- not a fresh reading "
+                f"taken for the scan point. NaN when the 331 flags the reading "
+                f"(see Reading {inp}). Also streamed for fly scans."),
+        _p(f"sensor_{k}", f"Sensor units {inp}", "indicator", "float", unit="",
+           group=g, order=20, decimals=5, plottable=True,
+           read_path=[f"sensor_{k}"],
+           help=f"Raw reading of input {inp} in the sensor's own units (SRDG?): volts "
+                "for a diode, ohms for a resistance thermometer. Live value of the "
+                "last poll; NaN when the units reading is invalid."),
+        _p(f"reading_{k}", f"Reading {inp}", "indicator", "enum", group=g, order=30,
+           options=list(READING_STATES), read_path=[f"reading_{k}"],
+           help=f"The 331's reading status of input {inp} (RDGST?): ok, invalid, "
+                "T under/over range, units zero/over range. Anything but ok makes "
+                "the temperature NaN."),
+    ]
 
-    The temperature settles with `adopt_then_flag`, the same rule as clMag's
-    field: the status must first show OUR setpoint (so a frame from the
-    previous point cannot pass), and only then is `temperature_stable`
-    believed. The brain clears the flag in the same critical section in which
-    it stores the setpoint, so the two can never be seen out of step.
-    """
-    cfg = heater.cfg
+
+def _loop_params(ctrl, n: int, cfg) -> list:
     lim, t = cfg.limits, cfg.temperature
-    t_lo = float(lim.temperature_min_C)
-    t_hi = heater.temperature_max()          # LIVE: follows the box's TMAX
-    pmax_hi = max(PMAX_MIN_W, float(lim.pmax_max_W))
-    r_lo, r_hi = heater.ramp_rate_limits()
+    sp_lo, sp_hi = ctrl.setpoint_limits()
+    r_lo, r_hi = ctrl.ramp_rate_limits()                  # K/min
+    st = ctrl.status()
+    inp = (getattr(st, f"input_{n}") or "A").lower()
+    g = "Loop 1 (heater)" if n == 1 else "Loop 2 (analog out)"
+    x = {"loop": n}
+    out_word = "the heater range is not off" if n == 1 else "loop 2's output is on"
     params = [
-        # ---- temperature -----------------------------------------------------
-        _p("temperature", "Temperature setpoint", "control", "float", unit="C",
-           group="Temperature", order=10, decimals=1, step=0.1, plottable=True,
-           min=t_lo, max=t_hi, read_path=["setpoint_C"],
-           set={"verb": "set_temperature", "arg": "temperature_C"},
-           settle={"policy": "adopt_then_flag", "setpoint_key": "setpoint_C",
-                   "flag_key": "temperature_stable"},
-           timeout_s=settle_timeout(cfg, t_hi),
-           # A CONTINUOUS SWEEP for fly scans (2026-10-10; guide 6b, "Ramps").
-           # A SOFTWARE ramp: the TC200's own ramps live only in its front-
-           # panel CYCLE program (no confirmed serial commands), so the
-           # service walks the setpoint in the box's 0.1 C steps. Binned by
-           # the MEASURED temperature, read fast by the poll thread while the
-           # sweep runs. The rate is C/s here (scan-core reads every ramp
-           # rate as unit/s); the GUI shows it as K/min.
-           ramp={"kind": "software",
-                 "start": {"verb": "ramp_temperature",
-                           "args": {"to": "temperature_C", "rate": "rate_C_per_s"}},
-                 "stop": {"verb": "ramp_stop"},
-                 "rate": {"unit": "C/s", "min": r_lo, "max": r_hi,
-                          "default": max(r_lo, min(r_hi, SWEEP_RATE_DEFAULT_C_PER_S))},
-                 "readback": {"stream": {"group": "temperature", "channel": "temperature"},
+        _p(f"setpoint_{n}", f"Setpoint {n}", "control", "float", unit="K",
+           group=g, order=10, decimals=3, step=0.1, plottable=True,
+           min=sp_lo, max=sp_hi, read_path=[f"setpoint_{n}_K"],
+           set={"verb": "set_setpoint", "arg": "setpoint_K", "extra": x},
+           settle={"policy": "adopt_then_flag", "setpoint_key": f"setpoint_{n}_K",
+                   "flag_key": f"stable_{n}"},
+           timeout_s=settle_timeout(cfg),
+           # A CONTINUOUS SWEEP for fly scans (guide 6b, "Ramps"): a HARDWARE
+           # ramp -- the 331 walks its own setpoint (RAMP <loop>,1,<rate>).
+           # Rate in K/s here (scan-core reads every ramp rate as unit/s); the
+           # 331 takes K/min, the brain converts. Binned by the MEASURED
+           # temperature of the loop's control input, streamed by the poll
+           # thread while the sweep runs.
+           ramp={"kind": "hardware",
+                 "start": {"verb": "ramp_setpoint",
+                           "args": {"to": "setpoint_K", "rate": "rate_K_per_s"},
+                           "extra": x},
+                 "stop": {"verb": "ramp_stop", "extra": x},
+                 "rate": {"unit": "K/s", "min": r_lo / 60.0, "max": r_hi / 60.0,
+                          "default": max(r_lo / 60.0,
+                                         min(r_hi / 60.0, SWEEP_RATE_DEFAULT_K_PER_S))},
+                 "readback": {"stream": {"group": STREAM_GROUP,
+                                         "channel": f"temperature_{inp}"},
                               "measured": True},
-                 "done": {"key": "ramping", "id_key": "ramp_id"}},
-           help=f"Reached = heater on and within {t.tolerance_C:g} C for "
-                f"{t.stable_time_s:g} s. Enable the heater first: the setpoint "
-                "alone heats nothing. A heater cannot cool -- going down is slow."),
-        _p("enabled", "Heater output", "control", "bool", group="Temperature",
-           order=20, read_path=["enabled"],
-           set={"verb": "set_enabled", "arg": "enabled"},
-           settle={"policy": "echoes", "key": "enabled"},
-           help="Refused while the box's sensor setting does not match the sensor "
-                "wired to it, on a sensor alarm, or in CYCLE mode."),
-        _p("measured_temperature", "Temperature", "indicator", "float", unit="C",
-           group="Temperature", order=30, decimals=2, plottable=True,
-           read_path=["temperature_C"],
-           stream={"group": "temperature", "channel": "temperature"},
-           help="Temperature the box reports now (last polled value), in C, as opposed to the setpoint. Use it as a detector; it is also streamed during a sweep."),
-        _p("ramping", "Sweeping", "indicator", "bool", group="Temperature", order=55,
-           read_path=["ramping"],
-           help="True while a temperature sweep (ramp_temperature) walks the setpoint."),
-        _p("temperature_error", "Temperature error", "indicator", "float", unit="C",
-           group="Temperature", order=40, decimals=2, plottable=True,
-           read_path=["temperature_error_C"],
-           help="Measured temperature minus temperature setpoint."),
-        _p("temperature_stable", "Temperature reached", "indicator", "bool",
-           group="Temperature", order=50, read_path=["temperature_stable"],
-           help="True once the heater is on and the temperature has stayed within tolerance of the setpoint for the hold time; a scan waits for it."),
-        _p("heater_off", "Heater off", "action", "action", group="Temperature",
-           order=60, wait={"ready": {"policy": "immediate"}},
-           help="Switch the output off (a safe end to a scan: use it in an "
-                "after-scan routine)."),
+                 "done": {"key": f"ramping_{n}", "id_key": f"ramp_id_{n}"}},
+           help=f"Control loop {n}'s setpoint in kelvin (SETP), clamped to "
+                f"{sp_lo:g}..{sp_hi:g} K. Reached = {out_word}, the control input reads a "
+                f"valid temperature within {t.tolerance_K:g} K of it for "
+                f"{t.stable_time_s:g} s, and the loop is not ramping. With the loop's "
+                "ramp on, the 331 approaches it at the ramp rate. Setting it does not "
+                "switch any output on."),
+        _p(f"input_{n}", f"Control input {n}", "control", "enum", group=g, order=20,
+           options=list(INPUTS), read_path=[f"input_{n}"],
+           set={"verb": "set_control_input", "arg": "input", "extra": x},
+           settle={"policy": "echoes", "key": f"input_{n}"},
+           help=f"Which sensor input loop {n} regulates on (CSET). Choosing it here "
+                "also sets the setpoint units to kelvin."),
+        _p(f"mode_{n}", f"Control mode {n}", "control", "enum", group=g, order=30,
+           options=list(CONTROL_MODES), read_path=[f"mode_{n}"],
+           set={"verb": "set_mode", "arg": "mode", "extra": x},
+           settle={"policy": "echoes", "key": f"mode_{n}"},
+           help=f"Loop {n}'s control mode (CMODE): manual PID, zone (PID from the "
+                "331's zone table), open loop (manual output only: never 'reached'), "
+                "or one of the AutoTune modes."),
+        _p(f"p_{n}", f"P {n}", "control", "float", group=g, order=40, decimals=1,
+           step=1.0, min=P_RANGE[0], max=P_RANGE[1], read_path=[f"p_{n}"],
+           set={"verb": "set_p", "arg": "value", "extra": x},
+           settle={"policy": "echoes", "key": f"p_{n}", "tol": 0.051},
+           help=f"Loop {n} proportional gain (PID P, 0.1..1000, as on the front panel)."),
+        _p(f"i_{n}", f"I {n}", "control", "float", group=g, order=41, decimals=1,
+           step=1.0, min=I_RANGE[0], max=I_RANGE[1], read_path=[f"i_{n}"],
+           set={"verb": "set_i", "arg": "value", "extra": x},
+           settle={"policy": "echoes", "key": f"i_{n}", "tol": 0.051},
+           help=f"Loop {n} integral (reset) gain, 0.1..1000 repeats per minute."),
+        _p(f"d_{n}", f"D {n}", "control", "float", group=g, order=42, decimals=0,
+           step=1.0, min=D_RANGE[0], max=D_RANGE[1], read_path=[f"d_{n}"],
+           set={"verb": "set_d", "arg": "value", "extra": x},
+           settle={"policy": "echoes", "key": f"d_{n}", "tol": 0.51},
+           help=f"Loop {n} derivative (rate) term, 0..200 percent."),
+        _p(f"manual_output_{n}", f"Manual output {n}", "control", "float", unit="%",
+           group=g, order=50, decimals=2, step=1.0, min=MOUT_RANGE[0],
+           max=min(MOUT_RANGE[1], float(lim.manual_output_max_pct)),
+           read_path=[f"manual_output_{n}_pct"],
+           set={"verb": "set_manual_output", "arg": "percent", "extra": x},
+           settle={"policy": "echoes", "key": f"manual_output_{n}_pct", "tol": 0.006},
+           help=f"Loop {n} manual output (MOUT) in percent of full output: the whole "
+                "output in open-loop mode, added to the PID output otherwise."),
+        _p(f"ramp_on_{n}", f"Ramp {n}", "control", "bool", group=g, order=60,
+           read_path=[f"ramp_on_{n}"],
+           set={"verb": "set_ramp", "arg": "on", "extra": x},
+           settle={"policy": "echoes", "key": f"ramp_on_{n}"},
+           help=f"The 331's setpoint ramp for loop {n}: when on, every new setpoint "
+                "is approached at the ramp rate instead of at once."),
+        _p(f"ramp_rate_{n}", f"Ramp rate {n}", "control", "float", unit="K/min",
+           group=g, order=61, decimals=1, step=0.1, min=r_lo, max=r_hi,
+           read_path=[f"ramp_rate_{n}_K_per_min"],
+           set={"verb": "set_ramp_rate", "arg": "rate_K_per_min", "extra": x},
+           settle={"policy": "echoes", "key": f"ramp_rate_{n}_K_per_min", "tol": 0.051},
+           help=f"Loop {n} setpoint ramp rate in K/min (the 331 takes 0.1..100). Keeps "
+                "the ramp on/off as it is."),
+        _p(f"control_temperature_{n}", f"Control temperature {n}", "indicator", "float",
+           unit="K", group=g, order=70, decimals=3, plottable=True,
+           read_path=[f"control_temperature_{n}_K"],
+           help=f"The temperature of loop {n}'s control input (A or B), in K: the live "
+                "value of the last poll, the one 'reached' is judged on."),
+        _p(f"error_{n}", f"Error {n}", "indicator", "float", unit="K", group=g,
+           order=71, decimals=3, plottable=True, read_path=[f"error_{n}_K"],
+           help=f"Loop {n}: control temperature minus setpoint, in K (live)."),
+        _p(f"stable_{n}", f"Reached {n}", "indicator", "bool", group=g, order=72,
+           read_path=[f"stable_{n}"],
+           help=f"True once loop {n} has held its setpoint within the tolerance for the "
+                "hold time, with its output on, a valid reading and no ramp running; "
+                "a scan waits for it."),
+        _p(f"ramping_{n}", f"Ramping {n}", "indicator", "bool", group=g, order=73,
+           read_path=[f"ramping_{n}"],
+           help=f"True while the 331 is still ramping loop {n}'s setpoint (RAMPST?)."),
+    ]
+    if n == 1:
+        params += [
+            _p("heater_range", "Heater range", "control", "enum", group=g, order=5,
+               options=list(HEATER_RANGES), read_path=["heater_range"],
+               set={"verb": "set_heater_range", "arg": "range"},
+               settle={"policy": "echoes", "key": "heater_range"},
+               help=f"Loop 1 heater output range (RANGE): off, low, medium, high "
+                    f"(50 ohm heater: 0.5 / 5 / 50 W full scale). 'off' stops heating. "
+                    f"Capped at {lim.max_heater_range} (limits); refused on a heater fault."),
+            _p("heater_output", "Heater output", "indicator", "float", unit="%", group=g,
+               order=80, decimals=1, plottable=True, read_path=["heater_1_pct"],
+               help="Loop 1 heater output in percent of the range's full scale (HTR?), "
+                    "live value of the last poll."),
+            _p("heater_fault", "Heater fault", "indicator", "enum", group=g, order=81,
+               options=sorted(set(HEATER_FAULTS.values())), read_path=["heater_fault"],
+               help="The 331's heater status (HTRST?): none, open load or short. On a "
+                    "fault the 331 switches the heater off, loop 1 is never 'reached' "
+                    "and switching the range on is refused."),
+        ]
+    else:
+        params += [
+            _p("output_2", "Loop 2 output", "control", "bool", group=g, order=5,
+               read_path=["output_2_on"],
+               set={"verb": "set_loop2_output", "arg": "on"},
+               settle={"policy": "echoes", "key": "output_2_on"},
+               help="Loop 2 drives the 331's analog output (0-10 V, ~1 W) as a second "
+                    "heater when on. Off: the analog output is not driven by the loop."),
+            _p("output_2_level", "Loop 2 output level", "indicator", "float", unit="%",
+               group=g, order=80, decimals=1, plottable=True, read_path=["output_2_pct"],
+               help="Loop 2 output in percent of 10 V (AOUT?), live value of the last poll."),
+        ]
+    return params
 
-        # ---- settings stored in the box -----------------------------------------
-        _p("p_gain", "P gain", "control", "int", group="Controller", order=10,
-           min=P_GAIN_RANGE[0], max=P_GAIN_RANGE[1], step=1, read_path=["p_gain"],
-           set={"verb": "set_p_gain", "arg": "p"},
-           settle={"policy": "echoes", "key": "p_gain"},
-           help="Unitless, as on the front panel. Changing a gain drops a TUNE offset."),
-        _p("i_gain", "I gain", "control", "int", group="Controller", order=20,
-           min=I_GAIN_RANGE[0], max=I_GAIN_RANGE[1], step=1, read_path=["i_gain"],
-           set={"verb": "set_i_gain", "arg": "i"},
-           settle={"policy": "echoes", "key": "i_gain"},
-           help="Start low (< 10): too much I overshoots and rings."),
-        _p("d_gain", "D gain", "control", "int", group="Controller", order=30,
-           min=D_GAIN_RANGE[0], max=D_GAIN_RANGE[1], step=1, read_path=["d_gain"],
-           set={"verb": "set_d_gain", "arg": "d"},
-           settle={"policy": "echoes", "key": "d_gain"},
-           help="Derivative gain of the box's PID loop, unitless as on the front panel; damps the response to fast changes."),
-        _p("pmax", "Power limit (PMAX)", "control", "float", unit="W",
-           group="Controller", order=40, decimals=1, step=0.1,
-           min=PMAX_MIN_W, max=pmax_hi, read_path=["pmax_W"],
-           set={"verb": "set_pmax", "arg": "pmax_W"},
-           settle={"policy": "echoes", "key": "pmax_W", "tol": 0.051},
-           help="Set it to the heater's rating."),
-        _p("tmax", "Trip temperature (TMAX)", "control", "float", unit="C",
-           group="Controller", order=50, decimals=1, step=0.1,
-           min=TMAX_MIN_C, max=TMAX_MAX_C, read_path=["tmax_C"],
-           set={"verb": "set_tmax", "arg": "tmax_C"},
-           settle={"policy": "echoes", "key": "tmax_C", "tol": 0.051},
-           danger=True,
-           help=f"The box's own over-temperature trip. The setpoint stays "
-                f"{lim.tmax_margin_C:g} C below it. Raising it removes a safety net."),
-        _p("sensor", "Sensor type", "control", "enum", group="Controller", order=60,
-           options=list(SENSORS), read_path=["sensor"],
-           set={"verb": "set_sensor", "arg": "sensor"},
-           settle={"policy": "immediate"}, danger=True,
-           help="Must match the sensor really wired (a PT100 here). A wrong type "
-                "makes the controller misread the temperature. Refused while heating."),
 
-        # ---- status ------------------------------------------------------------------
-        _p("sensor_ok", "Sensor setting matches", "indicator", "bool", group="Status",
-           order=1, read_path=["sensor_ok"],
-           help="True if the sensor type stored in the box matches the one configured here."),
-        _p("sensor_alarm", "Sensor alarm", "indicator", "bool", group="Status",
-           order=2, read_path=["sensor_alarm"],
-           help="True if the box reports a sensor fault (the heater cannot be enabled)."),
-        _p("tmax_alarm", "TMAX alarm", "indicator", "bool", group="Status",
-           order=3, read_path=["tmax_alarm"],
-           help="True if the box tripped its over-temperature limit (TMAX)."),
-        # An ENUM (scan-core stores it as a code + the names, developer notes
-        # 4b): heater.status() reports exactly these two, from the box's
-        # cycle-mode bit.
-        _p("mode", "Mode", "indicator", "enum", group="Status", order=4,
-           options=["normal", "cycle"], read_path=["mode"],
-           help="normal: the setpoint is held. cycle: the box runs its own front-panel CYCLE program (the heater cannot be enabled from here)."),
-        _p("connected", "Connected", "indicator", "bool", group="Status",
-           order=5, read_path=["connected"],
-           help="True if the controller is open and answering."),
-        _p("idn", "Instrument", "indicator", "string", group="Status", order=6,
-           read_path=["idn"], help="Identification string the controller reports."),
-        _p("hw_error", "Hardware error", "indicator", "string", group="Status",
-           order=7, read_path=["hw_error"],
-           help="Last hardware error message; empty when all is well."),
+def build_manifest(ctrl) -> dict:
+    """The 331: two inputs, two control loops (the 331 runs the loops), the
+    heater, and the status. Each setpoint settles with `adopt_then_flag`: the
+    status must first show OUR setpoint (so a frame from the previous point
+    cannot pass), and only then is `stable_<loop>` believed. The brain clears
+    the flag in the same critical section in which it stores the setpoint."""
+    cfg = ctrl.cfg
+    params = []
+    for inp in INPUTS:
+        params += _input_params(inp)
+    for n in LOOPS:
+        params += _loop_params(ctrl, n, cfg)
+    params += [
+        _p("heater_off", "Heater off", "action", "action", group="Loop 1 (heater)",
+           order=90, wait={"ready": {"policy": "immediate"}},
+           help="Switch BOTH outputs off at once (heater range off, loop 2 off): a "
+                "safe end to a scan in an after-scan routine. Takes effect at once."),
+        _p("connected", "Connected", "indicator", "bool", group="Status", order=1,
+           read_path=["connected"],
+           help="True if the 331 is open and answering."),
+        _p("idn", "Instrument", "indicator", "string", group="Status", order=2,
+           read_path=["idn"], help="Identification string the controller reports (*IDN?)."),
+        _p("hw_error", "Hardware error", "indicator", "string", group="Status", order=3,
+           read_path=["hw_error"],
+           help="Last communication error; empty when all is well. While set, every "
+                "temperature is NaN and nothing counts as reached."),
     ]
     manifest = {"schema": SCHEMA_VERSION, "module": "ls331",
-                "label": "TC200 heater", "parameters": params}
+                "label": "Lake Shore 331", "parameters": params}
     manifest["revision"] = manifest_revision(manifest)
     return manifest

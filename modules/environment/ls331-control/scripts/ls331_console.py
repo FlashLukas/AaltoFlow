@@ -1,35 +1,40 @@
-"""A tiny external console to talk to the TC200 heater service.
+"""A tiny external console to talk to the Lake Shore 331 service.
 
 It speaks the raw wire protocol directly -- only `pyzmq` and `json`, NO `ls331`
 imports -- so you can copy this one file to any machine (that has pyzmq) and
-drive the heater with it. Meant for poking at the communication by hand.
+drive the controller with it. Meant for poking at the communication by hand.
 
 Start the service first:
     uv run scripts/run_service.py
 
 Then either use it interactively:
-    uv run scripts/tc200_console.py                     # connects to localhost
-        ls331> temp 45
-        ls331> on
-        ls331> wait 600
+    uv run scripts/ls331_console.py                     # connects to localhost
+        ls331> range medium
+        ls331> setp 1 20
+        ls331> wait 1 600
         ls331> status
         ls331> off
         ls331> quit
 
 or fire a single command and exit (handy for scripts):
-    uv run scripts/tc200_console.py temp 40
-    uv run scripts/tc200_console.py status
+    uv run scripts/ls331_console.py setp 1 20
+    uv run scripts/ls331_console.py status
 
-Commands
-    temp <C>                   new setpoint in degC (the heater must be ON to heat)
-    on | off                   heater output on / off ('off' is the safety verb
+Commands (<loop> is 1 or 2)
+    setp <loop> <K>            new setpoint in kelvin
+    sweep <loop> <K> <K/min>   ramp the setpoint there with the 331's own ramp
+    stop [<loop>]              end a ramp where the temperature is (safety verb)
+    ramp <loop> on|off [K/min] the loop's setpoint ramp
+    range off|low|medium|high  loop 1 heater range
+    out2 on|off                loop 2 drives the analog output
+    off                        BOTH outputs off ('off' is the safety verb
                                heater_off: it works also while a GUI has control)
-    pid <P> <I> <D>            the box's PID gains
-    pmax <W>                   output power limit
-    tmax <C>                   the box's over-temperature trip
-    sensor ptc100|ptc1000|th10k   sensor type (refused while heating)
+    input <loop> A|B           which input the loop regulates on (sets units K)
+    mode <loop> <mode>         manual_pid | zone | open_loop | autotune_pid | ...
+    pid <loop> <P> <I> <D>     the loop's PID gains
+    mout <loop> <percent>      manual output
     status                     print one status snapshot
-    wait [s]                   poll until the setpoint is reached (default 3600 s)
+    wait <loop> [s]            poll until the loop's setpoint is reached (default 3600 s)
     info                       print static info (limits, instrument)
     watch [seconds]            stream the live status broadcast (default 5 s)
     help                       show this list
@@ -40,8 +45,8 @@ Control (who may change things -- docs/DEVELOPER_NOTES.md, "Control"):
     take!                      take it over from whoever has it (they become a viewer)
     release                    give it back
     clients                    who holds control, who is connected
-  While a GUI on another PC holds control, this console can read and switch
-  the heater 'off' but not change anything until it takes control.
+  While a GUI on another PC holds control, this console can read, 'stop' a
+  ramp and switch the heater 'off' but not change anything until it takes control.
 """
 
 from __future__ import annotations
@@ -69,7 +74,7 @@ def _load_secure():
     path = Path(__file__).resolve().parents[1] / "src" / "ls331" / "secure.py"
     if not path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("tc200_console_secure", path)
+    spec = importlib.util.spec_from_file_location("ls331_console_secure", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod          # its dataclasses look themselves up there
     spec.loader.exec_module(mod)
@@ -139,16 +144,18 @@ class Console:
 
     def show_status(self, s: dict):
         n = self._n
-        alarms = [a for a, k in (("SENSOR ALARM", "sensor_alarm"), ("TMAX ALARM", "tmax_alarm"))
-                  if s.get(k)]
-        if s.get("sensor") and not s.get("sensor_ok"):
-            alarms.append(f"WRONG SENSOR SETTING ({s.get('sensor')})")
-        print(f"  T={n(s.get('temperature_C'), '7.2f')} C"
-              f" (set {n(s.get('setpoint_C'), '.1f')},"
-              f" {'REACHED' if s.get('temperature_stable') else 'not reached'})"
-              f"   heater {'ON' if s.get('enabled') else 'off'}"
-              f"   PID {s.get('p_gain')}/{s.get('i_gain')}/{s.get('d_gain')}"
-              f"   PMAX {n(s.get('pmax_W'), '.1f')} W   TMAX {n(s.get('tmax_C'), '.1f')} C"
+        alarms = []
+        if s.get("heater_fault") not in (None, "", "none"):
+            alarms.append(f"HEATER FAULT ({s.get('heater_fault')})")
+        for k in ("a", "b"):
+            if s.get(f"reading_{k}") not in (None, "ok", "unknown"):
+                alarms.append(f"input {k.upper()}: {s.get(f'reading_{k}')}")
+        print(f"  A={n(s.get('temperature_a_K'), '8.3f')} K  B={n(s.get('temperature_b_K'), '8.3f')} K"
+              f"   loop1 set {n(s.get('setpoint_1_K'), '.3f')} on {s.get('input_1')}"
+              f" ({'REACHED' if s.get('stable_1') else 'ramping' if s.get('ramping_1') else 'not reached'})"
+              f" range {s.get('heater_range')} {n(s.get('heater_1_pct'), '.1f')} %"
+              f"   loop2 set {n(s.get('setpoint_2_K'), '.3f')} on {s.get('input_2')}"
+              f" out {'ON' if s.get('output_2_on') else 'off'}"
               + ("   " + ", ".join(alarms) if alarms else "")
               + (f"   HW ERROR: {s['hw_error']}" if s.get("hw_error") else ""))
 
@@ -176,7 +183,7 @@ class Console:
         finally:
             sub.close(0)
 
-    def wait(self, timeout_s: float):
+    def wait(self, loop: int, timeout_s: float):
         """The set -> wait-until-reached loop, the way scan-core does it. Here
         the setpoint was sent earlier, so the flag alone is checked; a scan
         also checks that the status shows ITS setpoint first (adopt_then_flag)."""
@@ -184,7 +191,7 @@ class Console:
         while time.monotonic() - t0 < timeout_s:
             r = self.send({"cmd": "status"})
             s = r.get("status", {})
-            if s.get("temperature_stable"):
+            if s.get(f"stable_{loop}"):
                 print(f"  reached after {time.monotonic() - t0:.1f} s")
                 self.show_status(s)
                 return
@@ -207,13 +214,39 @@ class Console:
             return True
 
         try:
-            if cmd == "temp":
-                print(self.send({"cmd": "set_temperature", "temperature_C": float(args[0])}))
-            elif cmd == "on":
-                print(self.send({"cmd": "set_enabled", "enabled": True}))
+            if cmd == "setp":
+                print(self.send({"cmd": "set_setpoint", "loop": int(args[0]),
+                                 "setpoint_K": float(args[1])}))
+            elif cmd == "sweep":
+                print(self.send({"cmd": "ramp_setpoint", "loop": int(args[0]),
+                                 "setpoint_K": float(args[1]),
+                                 "rate_K_per_s": float(args[2]) / 60.0}))
+            elif cmd == "stop":
+                # a SAFETY verb: allowed also while another PC has control
+                d = {"cmd": "ramp_stop"}
+                if args:
+                    d["loop"] = int(args[0])
+                print(self.send(d))
+            elif cmd == "ramp":
+                d = {"cmd": "set_ramp", "loop": int(args[0]), "on": args[1].lower() == "on"}
+                if len(args) > 2:
+                    d["rate_K_per_min"] = float(args[2])
+                print(self.send(d))
+            elif cmd == "range":
+                print(self.send({"cmd": "set_heater_range", "range": args[0]}))
+            elif cmd == "out2":
+                print(self.send({"cmd": "set_loop2_output", "on": args[0].lower() == "on"}))
             elif cmd == "off":
                 # the SAFETY verb: allowed also while another PC has control
                 print(self.send({"cmd": "heater_off"}))
+            elif cmd == "input":
+                print(self.send({"cmd": "set_control_input", "loop": int(args[0]),
+                                 "input": args[1]}))
+            elif cmd == "mode":
+                print(self.send({"cmd": "set_mode", "loop": int(args[0]), "mode": args[1]}))
+            elif cmd == "mout":
+                print(self.send({"cmd": "set_manual_output", "loop": int(args[0]),
+                                 "percent": float(args[1])}))
             elif cmd in ("take", "take!"):
                 print(self.send({"cmd": "take_control", "force": cmd == "take!"}))
             elif cmd == "release":
@@ -222,19 +255,14 @@ class Console:
                 r = self.send({"cmd": "clients"})
                 print("  " + json.dumps(r, indent=2).replace("\n", "\n  "))
             elif cmd == "pid":
-                print(self.send({"cmd": "set_pid", "p": int(args[0]), "i": int(args[1]),
-                                 "d": int(args[2])}))
-            elif cmd == "pmax":
-                print(self.send({"cmd": "set_pmax", "pmax_W": float(args[0])}))
-            elif cmd == "tmax":
-                print(self.send({"cmd": "set_tmax", "tmax_C": float(args[0])}))
-            elif cmd == "sensor":
-                print(self.send({"cmd": "set_sensor", "sensor": args[0]}))
+                print(self.send({"cmd": "set_pid", "loop": int(args[0]), "p": float(args[1]),
+                                 "i": float(args[2]), "d": float(args[3])}))
             elif cmd == "status":
                 r = self.send({"cmd": "status"})
                 self.show_status(r.get("status", {})) if r.get("ok") else print(r)
             elif cmd == "wait":
-                self.wait(float(args[0]) if args else 3600.0)
+                self.wait(int(args[0]) if args else 1,
+                          float(args[1]) if len(args) > 1 else 3600.0)
             elif cmd == "info":
                 r = self.send({"cmd": "info"})
                 print("  " + json.dumps(r.get("info", r), indent=2).replace("\n", "\n  "))
@@ -270,7 +298,7 @@ class Console:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="External console for the TC200 heater service")
+    ap = argparse.ArgumentParser(description="External console for the Lake Shore 331 service")
     ap.add_argument("--connect", default="localhost", help="service host (default: localhost)")
     ap.add_argument("--cmd-port", type=int, default=CMD_PORT)
     ap.add_argument("--pub-port", type=int, default=PUB_PORT)

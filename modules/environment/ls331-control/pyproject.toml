@@ -2,7 +2,7 @@
 name = "ls331-control"
 version = "0.3.0"
 license = "MIT"
-description = "Thorlabs TC200 heater controller (one heater, PT100 sensor) over USB serial, or a simulator"
+description = "Lake Shore 331 cryogenic temperature controller (2 inputs, 2 loops) over GPIB or RS-232, or a simulated cryostat"
 requires-python = ">=3.11"
 dependencies = [
     "pyzmq>=25",    # the control service + client (localhost / Ethernet)
@@ -10,9 +10,9 @@ dependencies = [
 
 # Optional parts, each asked for by name:
 #   uv sync --extra gui                  the GUI (the headless core installs light)
-#   uv sync --extra gui --extra real     + pyserial, for the real TC200 (--real)
+#   uv sync --extra gui --extra real     + pyvisa, for the real 331 (--real)
 #
-# Why pyserial is an EXTRA and not commented out: it is pure Python and installs
+# Why pyvisa is an EXTRA and not commented out: it is pure Python and installs
 # anywhere, so turning --real on should not mean editing (and committing) this
 # file. Trap (gotcha #29): `uv sync` REMOVES extras you do not name, so on the
 # lab PC always sync with both.
@@ -21,8 +21,13 @@ gui = [
     "PySide6>=6.7",
     "pyqtgraph>=0.13",   # the temperature history chart
 ]
+# pyvisa talks to the instrument; it uses NI-VISA / Keysight IO Libraries when
+# installed (needed for GPIB), else the pure-Python pyvisa-py, which needs
+# pyserial for RS-232. Imported only in backends/lakeshore331.py open().
 real = [
-    "pyserial>=3.5",     # the TC200's USB virtual COM port (backends/serial_tc200.py, imported only in open())
+    "pyvisa>=1.13",
+    "pyvisa-py>=0.7",
+    "pyserial>=3.5",
 ]
 
 # Importable code lives under src/ -- the "src layout", same as every module.

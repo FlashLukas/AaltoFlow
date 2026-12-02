@@ -1,4 +1,4 @@
-"""Launch the TC200 heater GUI.
+"""Launch the Lake Shore 331 GUI.
 
 Local simulator (default):
     uv sync --extra gui
@@ -24,7 +24,7 @@ from ls331.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="TC200 heater GUI")
+    ap = argparse.ArgumentParser(description="Lake Shore 331 temperature controller GUI")
     ap.add_argument("--connect", metavar="HOST", default=None,
                     help="connect to a service at HOST instead of the local simulator")
     ap.add_argument("--cmd-port", type=int, default=DEFAULT_CMD_PORT)
@@ -45,7 +45,7 @@ def main() -> int:
     info = client.start()      # also pulls the service's config into client.cfg
     if args.theme:             # a local override wins over the service's stored theme
         client.cfg.ui.theme = args.theme
-    print(f"connected to {args.connect}: {info.get('idn', 'TC200')}")
+    print(f"connected to {args.connect}: {info.get('idn', 'Lake Shore 331')}")
     return run_app(client, client.cfg, remote=True)
 
 

@@ -1,6 +1,7 @@
-"""The service: wrap the Heater brain and expose it over ZeroMQ.
+"""The service: wrap the Ls331Controller brain and expose it over ZeroMQ.
 
-One process owns the TC200's serial port (or the simulator) and the Heater. It runs
+One process owns the Lake Shore 331's VISA session (or the simulator) and the
+brain. It runs
 two extra threads, like every service in the suite:
   * publisher  -- owns the PUB socket; sends a status frame at `status_hz` and
                   forwards brain events as they happen (one socket, because a
@@ -23,7 +24,7 @@ import zmq
 
 from .. import secure
 from ..control import ControlLease, config_refusal
-from ..heater import Heater
+from ..controller import Ls331Controller
 from .describe import build_manifest
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
                        TOPIC_EVENT, status_to_dict, config_to_dict,
@@ -38,12 +39,12 @@ class PortInUse(RuntimeError):
 
 
 class Ls331Service:
-    def __init__(self, heater: Heater,
+    def __init__(self, ctrl: Ls331Controller,
                  host: str = "0.0.0.0",
                  cmd_port: int = DEFAULT_CMD_PORT,
                  pub_port: int = DEFAULT_PUB_PORT,
                  status_hz: float = 5.0):
-        self.heater = heater
+        self.ctrl = ctrl
         self._rev = 0
         self._rev_at = 0.0
         self.cmd_addr = f"tcp://{host}:{cmd_port}"
@@ -58,16 +59,13 @@ class Ls331Service:
         self._guard = None                   # secure.Guard while secured
         # One controller, many viewers (control.py, docs/DEVELOPER_NOTES.md
         # section 4 "Control"): the gate every command passes.
-        #   SAFETY = verbs a VIEWER may always send. For a heater the only
-        #   "make it safe" action is switching the output off, so it is
-        #   `heater_off` (the GUI's "Heater OFF"): a viewer who sees the sample
-        #   run hot must be able to switch it off. `set_enabled` is NOT in the
-        #   list even though it can also switch off -- it can switch ON too.
-        #   READ = nothing extra: every read-only verb here is already
-        #   status / info / describe / get_config.
-        #   Since 2026-10-10: `ramp_stop` ends a temperature SWEEP (fly scans)
-        #   where the setpoint is -- it only stops, so a viewer may send it;
-        #   `stream_read` only reads the poll thread's record.
+        #   SAFETY = verbs a VIEWER may always send. For a temperature
+        #   controller the "make it safe" actions are switching the heater
+        #   off (`heater_off`: range off and loop 2 off) and ending a ramp
+        #   where it is (`ramp_stop`): a viewer who sees the sample run away
+        #   must be able to stop it. `set_heater_range` is NOT in the list
+        #   even though it can switch off -- it can switch ON too.
+        #   READ = `stream_read` only reads the poll thread's record.
         self.control = ControlLease(
             safety={"heater_off", "ramp_stop"},
             read={"stream_read"},
@@ -110,9 +108,9 @@ class Ls331Service:
                 f"cannot listen on {self.cmd_addr} / {self.pub_addr} ({exc}); "
                 f"is another service already using these ports?") from exc
         # route brain events into the publisher queue
-        self.heater._on_event = self._event
+        self.ctrl._on_event = self._event
         try:
-            self.heater.start()
+            self.ctrl.start()
         except BaseException:
             # the instrument did not start (busy, unplugged, ...):
             # give the ports back before the exception leaves
@@ -154,7 +152,7 @@ class Ls331Service:
         self._guard = None
         if self._keep_outputs:
             print("shutdown: outputs left as they are (restart)")
-        self.heater.shutdown(keep_outputs=self._keep_outputs)
+        self.ctrl.shutdown(keep_outputs=self._keep_outputs)
 
     # ---------------------------------------------------------------- threads
 
@@ -166,7 +164,7 @@ class Ls331Service:
         SUB is a slow joiner), so a field present in only one of them is a field
         that vanishes intermittently.
         """
-        st = status_to_dict(self.heater.status())
+        st = status_to_dict(self.ctrl.status())
         st["describe_rev"] = self.describe_rev()
         # who holds control, who is watching (every control bar reads this)
         st["control"] = self.control.status()
@@ -180,7 +178,7 @@ class Ls331Service:
         """
         now = time.monotonic()
         if now - self._rev_at >= max_age_s:
-            self._rev = build_manifest(self.heater)["revision"]
+            self._rev = build_manifest(self.ctrl)["revision"]
             self._rev_at = now
         return self._rev
 
@@ -237,59 +235,62 @@ class Ls331Service:
         if gate is not None:
             return gate
         cmd = msg.get("cmd")
+        c = self.ctrl
         try:
-            if cmd == "set_temperature":
-                self.heater.set_temperature(float(msg["temperature_C"]))
-            elif cmd == "ramp_temperature":
-                # the temperature SWEEP (fly scans); the reply's ramp_id is
-                # what status `ramp_id` shows while and after this sweep runs
-                return {"ok": True, "ramp_id": self.heater.ramp_temperature(
-                    float(msg["temperature_C"]), float(msg["rate_C_per_s"]))}
+            if cmd == "set_setpoint":
+                c.set_setpoint(_loop(msg), float(msg["setpoint_K"]))
+            elif cmd == "ramp_setpoint":
+                # the fly-scan SWEEP; the reply's ramp_id is what status
+                # ramp_id_<loop> shows while and after this sweep runs
+                return {"ok": True, "ramp_id": c.ramp_setpoint(
+                    _loop(msg), float(msg["setpoint_K"]), float(msg["rate_K_per_s"]))}
             elif cmd == "ramp_stop":
-                return {"ok": True, "stopped": self.heater.ramp_stop()}
+                loop = msg.get("loop")
+                return {"ok": True, "stopped": c.ramp_stop(None if loop is None else int(loop))}
             elif cmd == "stream_start":
-                return {"ok": True, "stream_id": self.heater.stream_start()}
+                return {"ok": True, "stream_id": c.stream_start()}
             elif cmd == "stream_read":
-                return {"ok": True, "stream": self.heater.stream_read()}
+                return {"ok": True, "stream": c.stream_read()}
             elif cmd == "stream_stop":
-                return {"ok": True, "stream": self.heater.stream_stop()}
-            elif cmd == "set_enabled":
-                self.heater.set_enabled(_bool(msg["enabled"]))
+                return {"ok": True, "stream": c.stream_stop()}
+            elif cmd == "set_ramp":
+                rate = msg.get("rate_K_per_min")
+                c.set_ramp(_loop(msg), _bool(msg["on"]), None if rate is None else float(rate))
+            elif cmd == "set_ramp_rate":
+                c.set_ramp_rate(_loop(msg), float(msg["rate_K_per_min"]))
+            elif cmd == "set_heater_range":
+                c.set_heater_range(msg["range"])
+            elif cmd == "set_loop2_output":
+                c.set_loop2_output(_bool(msg["on"]))
             elif cmd == "heater_off":
-                # the SAFETY verb: the same as set_enabled False, but a verb of
-                # its own so a viewer may send it (it can only make things safer)
-                self.heater.heater_off()
-            elif cmd == "set_p_gain":
-                self.heater.set_p_gain(int(round(float(msg["p"]))))
-            elif cmd == "set_i_gain":
-                self.heater.set_i_gain(int(round(float(msg["i"]))))
-            elif cmd == "set_d_gain":
-                self.heater.set_d_gain(int(round(float(msg["d"]))))
+                # the SAFETY verb: both outputs off; a viewer may send it
+                c.heater_off()
+            elif cmd == "set_mode":
+                c.set_mode(_loop(msg), msg["mode"])
             elif cmd == "set_pid":
-                self.heater.set_pid(int(round(float(msg["p"]))), int(round(float(msg["i"]))),
-                                    int(round(float(msg["d"]))))
-            elif cmd == "set_pmax":
-                self.heater.set_pmax(float(msg["pmax_W"]))
-            elif cmd == "set_tmax":
-                self.heater.set_tmax(float(msg["tmax_C"]))
-            elif cmd == "set_sensor":
-                self.heater.set_sensor(str(msg["sensor"]))
+                c.set_pid(_loop(msg), float(msg["p"]), float(msg["i"]), float(msg["d"]))
+            elif cmd in ("set_p", "set_i", "set_d"):
+                getattr(c, cmd)(_loop(msg), float(msg["value"]))
+            elif cmd == "set_manual_output":
+                c.set_manual_output(_loop(msg), float(msg["percent"]))
+            elif cmd == "set_control_input":
+                c.set_control_input(_loop(msg), str(msg["input"]))
             elif cmd == "status":
                 return {"ok": True, "status": self.status_payload()}
             elif cmd == "describe":
-                return {"ok": True, "describe": build_manifest(self.heater)}
+                return {"ok": True, "describe": build_manifest(self.ctrl)}
             elif cmd == "info":
                 return {"ok": True, "info": self._info()}
             elif cmd == "get_config":
-                return {"ok": True, "config": config_to_dict(self.heater.cfg)}
+                return {"ok": True, "config": config_to_dict(self.ctrl.cfg)}
             elif cmd == "set_config":
                 # limits / hardware / file settings only from this PC
                 # (control.config_refusal; security review 2026-11-26)
-                refused = config_refusal(msg, config_to_dict(self.heater.cfg))
+                refused = config_refusal(msg, config_to_dict(self.ctrl.cfg))
                 if refused is not None:
                     return refused
-                apply_config_dict(self.heater.cfg, msg["config"])
-                self.heater.apply_config()
+                apply_config_dict(self.ctrl.cfg, msg["config"])
+                self.ctrl.apply_config()
             elif cmd == "shutdown":
                 # A CLEAN stop, asked for by the launcher before it would kill us: a
                 # hard kill gives the brain no chance to close its hardware (it wedged
@@ -310,19 +311,24 @@ class Ls331Service:
             return {"ok": False, "error": str(exc)}
 
     def _info(self) -> dict:
-        lim = self.heater.cfg.limits
-        st = self.heater.status()
+        lo, hi = self.ctrl.setpoint_limits()
+        rlo, rhi = self.ctrl.ramp_rate_limits()
+        st = self.ctrl.status()
         return {
             "idn": st.idn,
             "simulated": st.simulated,
-            "temperature_min_C": lim.temperature_min_C,
-            "temperature_max_C": self.heater.temperature_max(),
-            "pmax_max_W": lim.pmax_max_W,
-            "ramp_rate_min_C_per_s": self.heater.ramp_rate_limits()[0],
-            "ramp_rate_max_C_per_s": self.heater.ramp_rate_limits()[1],
-            "sensor": st.sensor,
-            "expected_sensor": self.heater.cfg.hardware.expected_sensor,
+            "setpoint_min_K": lo,
+            "setpoint_max_K": hi,
+            "ramp_rate_min_K_per_min": rlo,
+            "ramp_rate_max_K_per_min": rhi,
+            "max_heater_range": self.ctrl.cfg.limits.max_heater_range,
+            "heater_off_on_shutdown": bool(self.ctrl.cfg.hardware.heater_off_on_shutdown),
         }
+
+
+def _loop(msg: dict) -> int:
+    """The loop a command is for: 1 when not given (the main heater loop)."""
+    return int(msg.get("loop", 1))
 
 
 def _bool(v) -> bool:

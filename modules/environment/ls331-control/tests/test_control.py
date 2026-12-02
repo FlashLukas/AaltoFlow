@@ -2,12 +2,12 @@
 
 Many clients can connect to one service; the first GUI gets control, later ones
 open as VIEWERS that cannot change anything, and control changes hands only
-deliberately. The service enforces it; "Heater OFF" (verb `heater_off`) always
-works; scan-core ("machine") bypasses it; a script must take control. Control
+deliberately. The service enforces it; "Heater OFF" (verb `heater_off`) and
+"Stop" (`ramp_stop`) always work; scan-core ("machine") bypasses it; a script must take control. Control
 belongs to a PC, so every test client sits at its OWN PC (identity host
 "user@pcN") unless the test says otherwise.
 
-Wire tests use ports 18730/18731.
+Wire tests use ports 19164/19165 (this module's test block 19160..19169).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import pytest
 from ls331.config import Config
 from ls331.sim_system import build_sim_system
 
-CMD, PUB = 18730, 18731
+CMD, PUB = 19164, 19165
 zmq = pytest.importorskip("zmq")
 
 
@@ -29,9 +29,9 @@ def svc():
     from ls331.net.service import Ls331Service
     cfg = Config()
     cfg.hardware.poll_s = 0.05
-    heater, sim = build_sim_system(cfg, temperature_C=30.0, setpoint_C=30.0, enabled=True,
-                                   seed=2)
-    s = Ls331Service(heater, host="127.0.0.1", cmd_port=CMD, pub_port=PUB, status_hz=20.0)
+    ctrl, sim = build_sim_system(cfg, start_K=30.0, setpoint_1_K=30.0, heater_range=2,
+                                 seed=2)
+    s = Ls331Service(ctrl, host="127.0.0.1", cmd_port=CMD, pub_port=PUB, status_hz=20.0)
     s.start()
     s.sim = sim                                  # for the tests: the simulated box
     yield s
@@ -83,8 +83,8 @@ def _wait(pred, timeout=3.0):
 
 def test_without_a_holder_everything_works_as_before(svc, clients):
     a = clients()
-    assert a.set_temperature(31.0)["ok"]
-    assert _raw({"cmd": "set_temperature", "temperature_C": 32.0})["ok"]
+    assert a.set_setpoint(1, 31.0)["ok"]
+    assert _raw({"cmd": "set_setpoint", "loop": 1, "setpoint_K": 32.0})["ok"]
 
 
 def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
@@ -93,20 +93,21 @@ def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
     b = clients(name="ls331 GUI B")
     assert a.take_control() is True
     assert b.take_control() is False                  # not forced: stays a viewer
-    assert a.set_temperature(31.0)["ok"]
+    assert a.set_setpoint(1, 31.0)["ok"]
     with pytest.raises(ControlRefused, match="ls331 GUI A"):
-        b.set_temperature(40.0)
+        b.set_setpoint(1, 40.0)
     with pytest.raises(ControlRefused):
-        b.set_enabled(True)                           # switching ON is not safety
+        b.set_heater_range("high")                    # switching ON is not safety
     with pytest.raises(ControlRefused):
         b.apply_config()                              # settings too
-    r = _raw({"cmd": "set_temperature", "temperature_C": 33.0})   # anonymous script
+    r = _raw({"cmd": "set_setpoint", "loop": 1, "setpoint_K": 33.0})   # anonymous script
     assert r["ok"] is False and r["refused"] == "control"
-    # a viewer may always read, and switch the heater off
+    # a viewer may always read, stop a ramp, and switch the heater off
     assert b.info()["simulated"] is True
     assert b.get_config() is not None
+    assert b.ramp_stop(1) is False                    # safety verb: answered
     assert b.heater_off()["ok"]
-    assert svc.sim.enabled is False
+    assert svc.sim.range == 0 and svc.sim.loop2_on is False
 
 
 def test_the_safety_verb_is_a_describe_action(svc, clients):
@@ -116,7 +117,8 @@ def test_the_safety_verb_is_a_describe_action(svc, clients):
     actions = {p["id"] for p in a.describe()["parameters"] if p["kind"] == "action"}
     assert "heater_off" in actions
     assert "heater_off" in svc.control.status()["always"]
-    assert "set_enabled" not in svc.control.status()["always"]
+    assert "ramp_stop" in svc.control.status()["always"]
+    assert "set_heater_range" not in svc.control.status()["always"]
 
 
 def test_machines_bypass_and_a_script_must_take_control(svc, clients):
@@ -124,14 +126,14 @@ def test_machines_bypass_and_a_script_must_take_control(svc, clients):
     a = clients(name="ls331 GUI A")
     a.take_control()
     scan = clients(kind="machine", name="scan-core")
-    assert scan.set_temperature(31.0)["ok"]           # a running scan goes on
+    assert scan.set_setpoint(1, 31.0)["ok"]           # a running scan goes on
     script = clients(kind="script", name="notebook")
     with pytest.raises(ControlRefused):
-        script.set_temperature(32.0)
+        script.set_setpoint(1, 32.0)
     assert script.take_control(force=True)            # deliberate, visible
-    assert script.set_temperature(32.0)["ok"]
+    assert script.set_setpoint(1, 32.0)["ok"]
     with pytest.raises(ControlRefused, match="notebook"):
-        a.set_temperature(33.0)
+        a.set_setpoint(1, 33.0)
 
 
 def test_a_take_over_is_announced_and_seen_in_status(svc, clients):
@@ -155,7 +157,7 @@ def test_a_silent_holder_loses_control(svc, clients):
     a.take_control()
     a.stop_heartbeat()                                 # crashed window: no more heartbeats
     assert _wait(lambda: svc.control.status()["holder"] is None, timeout=4)
-    assert b.set_temperature(31.0)["ok"]               # free again
+    assert b.set_setpoint(1, 31.0)["ok"]               # free again
 
 
 # --------------------------------------------------------------------------- #
@@ -203,9 +205,9 @@ def test_gui_first_window_controls_second_is_a_viewer(qapp, svc, clients, monkey
         assert "ls331 GUI A" in wb._control_bar.label.text()
 
         calls = []
-        monkeypatch.setattr(b, "set_enabled", lambda *x: calls.append(("enabled", x)))
+        monkeypatch.setattr(b, "set_setpoint", lambda *x: calls.append(("setp", x)))
         monkeypatch.setattr(b, "heater_off", lambda *x: calls.append(("off", x)))
-        QTest.mouseClick(_button(wb, "Heater ON"), Qt.MouseButton.LeftButton)
+        QTest.mouseClick(_button(wb, "Set"), Qt.MouseButton.LeftButton)
         _pump(qapp, 0.1)
         assert calls == []                               # blocked in the viewer
         QTest.mouseClick(_button(wb, "Heater OFF"), Qt.MouseButton.LeftButton)
@@ -221,8 +223,8 @@ def test_gui_first_window_controls_second_is_a_viewer(qapp, svc, clients, monkey
 def test_a_local_gui_has_no_control_bar(qapp):
     from ls331.apps.gui import MainWindow
     cfg = Config()
-    heater, _ = build_sim_system(cfg)
-    w = MainWindow(heater, cfg, remote=False)
+    ctrl, _ = build_sim_system(cfg)
+    w = MainWindow(ctrl, cfg, remote=False)
     try:
         assert w._control_bar is None
     finally:

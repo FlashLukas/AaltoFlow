@@ -1,32 +1,45 @@
-"""A simulated TC200 with a heated block on it, so everything runs offline.
+"""A simulated Lake Shore 331 on a simulated cryostat, so everything runs offline.
 
-The physics is the simplest model that behaves like the real thing in the ways
-the brain and a scan depend on -- a FIRST-ORDER thermal plant:
+THE PLANT. A sample stage with a heat capacity, tied to a cold bath (liquid
+helium 4.2 K or nitrogen 77 K) through a thermal link, heated by the two loop
+outputs:
 
-    C dT/dt = P - (T - T_ambient) / R
+    C(T) dT/dt = P1 + P2 - G (T - T_bath)
 
-  C  heat capacity of block + sample (J/K)
-  R  thermal resistance to the room (K/W)
-  so tau = R*C is the time constant and P*R the temperature rise a steady
-  power P gives. Defaults: R = 9 K/W, C = 10 J/K -> tau = 90 s, and 18 W (the
-  TC200's maximum) could lift the block ~160 K above the room.
+  C(T) = 0.2 + 0.01 T  J/K   -- grows with T, as a real stage's does (so the
+                               stage responds in ~2 s near 4 K and ~30 s near
+                               room temperature)
+  G    = sim.link_W_per_K     -- the link to the bath (default 0.1 W/K)
+  P1   = loop 1 heater: output % x the range's full power
+         (low 0.5 W, medium 5 W, high 50 W -- a 50 ohm heater)
+  P2   = loop 2 (the analog output used as a heater): output % x 1 W
 
-The controller is a PID on the error e = TSET - T, output clipped to 0..PMAX
-(a heater cannot cool: below the setpoint the block only drifts down towards
-the room, which is why a heater's cooling is slow and why a setpoint below
-room temperature is never reached). The box's unitless gains are mapped to
-physical ones by fixed factors chosen so the manual's recipe (P 125, I small,
-D 0) gives a sensible response on this plant; the real mapping is Thorlabs'
-secret and does not matter here -- the sim has to be plausible, not identical.
+Sensor A sits on the stage. Sensor B is a second thermometer a little further
+away: it follows A with a 5 s lag and reads 0.05 K warmer. Both report a
+silicon-diode voltage as their "sensor units" (a smooth monotonic curve that
+looks like a DT-670's: ~1.6 V at 4 K, ~1.0 V at 77 K, ~0.56 V at 300 K).
 
-The box's own behaviour is imitated too, because the brain depends on it:
-  * `ens` TOGGLES the output;
-  * at T >= TMAX the relay opens (no power) and "TMAX ERROR" is latched; it
-    closes again once T is back down to TSET; the third trip disables the
-    output (manual, chapter 4 item 9);
-  * a sensor alarm (inject with `sensor_alarm = True`) disables the output at
-    once and blocks enabling (chapter 4 item 8);
-  * TMAX set below TSET drags TSET down with it.
+THE CONTROLLER. Each loop runs a PID on its control input, in the Lake Shore
+form (gains as on the front panel):
+
+    output % = P [ e + (I/60) integral(e dt) + (D/100) (-dT/dt) ] + MOUT
+
+with e = setpoint - reading in K, I in repeats per minute; clipped to
+0..100 % with anti-windup. Open-loop mode (CMODE 3) outputs MOUT alone. The
+zone and AutoTune modes run the same PID here -- the simulator has to be
+plausible, not a copy of Lake Shore's firmware.
+
+THE SETPOINT RAMP. With RAMP on, the setpoint the loop uses walks from where
+it is to the commanded value at the ramp rate; RAMPST? is 1 meanwhile. SETP?
+returns the COMMANDED value (the end of the ramp). # VERIFY on the real 331
+whether SETP? returns the final or the moving setpoint while ramping -- the
+brain is written to cope with both.
+
+INJECTABLE FAULTS for tests:
+  * `load_fault = 1` (open) or `2` (short): HTRST? reports it and the loop 1
+    heater range drops to off, like the real box.
+  * `input_bits["A"] = 1` (invalid) etc.: RDGST? reports the bits and KRDG?
+    answers 0.0, as the real box does for a reading it cannot make.
 
 Time comes from an injectable clock; the plant is integrated in small steps up
 to "now" whenever it is read or commanded, so a test can jump the clock by an
@@ -35,51 +48,77 @@ hour and get the right answer without waiting.
 
 from __future__ import annotations
 
+import bisect
 import random
 import time
 
-from ..config import SENSORS
-from .base import StatusBits
+from .base import ControlSetup
 
-#: integration step, seconds (tau is ~90 s, so 0.1 s is far inside stability)
-_DT = 0.1
+#: integration step, seconds (the fastest time constant is ~2 s)
+_DT = 0.05
+
+#: loop 1 full power per heater range, W (50 ohm heater). Index = RANGE.
+RANGE_POWER_W = (0.0, 0.5, 5.0, 50.0)
+#: loop 2 full power, W (10 V into the load)
+LOOP2_POWER_W = 1.0
+
+#: a DT-670-like diode curve, (K, V): monotonic, interpolated linearly
+_DIODE = ((1.4, 1.69), (4.2, 1.63), (10.0, 1.42), (20.0, 1.21), (30.0, 1.11),
+          (77.0, 1.025), (150.0, 0.86), (200.0, 0.75), (300.0, 0.56), (400.0, 0.36),
+          (500.0, 0.16))
+_DIODE_K = [k for k, _ in _DIODE]
 
 
-class SimulatedTC200:
+def diode_volts(T: float) -> float:
+    """Sensor units of the simulated diode at temperature T (K)."""
+    if T <= _DIODE[0][0]:
+        return _DIODE[0][1]
+    if T >= _DIODE[-1][0]:
+        return _DIODE[-1][1]
+    j = bisect.bisect_right(_DIODE_K, T)
+    (k0, v0), (k1, v1) = _DIODE[j - 1], _DIODE[j]
+    return v0 + (v1 - v0) * (T - k0) / (k1 - k0)
+
+
+class _SimLoop:
+    def __init__(self, inp: str, setpoint: float, p: float, i: float, d: float):
+        self.setup = ControlSetup(input=inp, units=1, powerup=0, htr_display=1)
+        self.target = float(setpoint)       # SETP (the commanded value)
+        self.active = float(setpoint)       # what the loop regulates to (ramped)
+        self.ramp_on = False
+        self.ramp_rate = 1.0                # K/min
+        self.mode = 1
+        self.p, self.i, self.d = float(p), float(i), float(d)
+        self.mout = 0.0
+        self.integral = 0.0
+        self.output = 0.0                   # percent
+
+
+class SimulatedLs331:
     simulated = True
 
-    #: mapping of the box's unitless gains to physical ones (see docstring):
-    #: P -> fraction of PMAX per degC, I -> per degC*s, D -> per (degC/s)
-    KP_PER_UNIT = 1.0 / 1000.0
-    KI_PER_UNIT = 1.0 / 2000.0
-    KD_PER_UNIT = 1.0 / 100.0
-
-    def __init__(self, temperature_C: float = 22.0, setpoint_C: float = 25.0,
-                 enabled: bool = False, ambient_C: float = 22.0,
-                 r_K_per_W: float = 9.0, c_J_per_K: float = 10.0,
-                 sensor: str = "ptc100", p_gain: int = 125, i_gain: int = 5,
-                 d_gain: int = 0, pmax_W: float = 10.0, tmax_C: float = 120.0,
+    def __init__(self, start_K: float = 4.2, bath_K: float = 4.2,
+                 link_W_per_K: float = 0.1,
+                 setpoint_1_K: float = 4.2, setpoint_2_K: float = 4.2,
+                 heater_range: int = 0, loop2_enabled: bool = False,
+                 input_1: str = "A", input_2: str = "B",
+                 p: float = 50.0, i: float = 20.0, d: float = 0.0,
                  clock=time.monotonic, noise: bool = True, seed: int | None = None):
         self._clock = clock
         self._rng = random.Random(seed)
         self._noise = noise
-        self.T = float(temperature_C)
-        self.ambient = float(ambient_C)
-        self.R = float(r_K_per_W)
-        self.C = float(c_J_per_K)
-        self.tset = float(setpoint_C)
-        self.enabled = bool(enabled)
-        self.cycle_mode = False
-        self.sensor = sensor
-        self.p, self.i, self.d = int(p_gain), int(i_gain), int(d_gain)
-        self.pmax = float(pmax_W)
-        self.tmax = float(tmax_C)
-        self.sensor_alarm = False       # tests inject a broken sensor here
-        self.tmax_alarm = False
-        self.relay_open = False
-        self.tmax_trips = 0
-        self.power_W = 0.0              # the sim's own truth; the real box has no readback
-        self._integral = 0.0
+        self.bath = float(bath_K)
+        self.G = float(link_W_per_K)
+        self.T = float(start_K)              # the stage (sensor A)
+        self.Tb = float(start_K)             # sensor B (lagging)
+        self.loops = {1: _SimLoop(input_1, setpoint_1_K, p, i, d),
+                      2: _SimLoop(input_2, setpoint_2_K, p, i, d)}
+        self.range = int(heater_range)
+        self.loop2_on = bool(loop2_enabled)
+        self.load_fault = 0                  # tests: 1 open load, 2 short
+        self.input_bits = {"A": 0, "B": 0}   # tests: RDGST bits to report
+        self.power_W = 0.0
+        self._prev_T = self.T
         self._t = clock()
         self._open = False
 
@@ -93,142 +132,203 @@ class SimulatedTC200:
         self._open = False
 
     def idn(self) -> str:
-        return "THORLABS TC200 (simulated)"
+        return "LSCI,MODEL331S,SIM,1.0 (simulated)"
 
     # ---- the plant ---------------------------------------------------------------
 
     def _advance(self) -> None:
-        """Integrate the plant and the controller from the last call up to now."""
+        """Integrate the plant and both loops from the last call up to now."""
         now = self._clock()
         span = now - self._t
         self._t = now
         if span <= 0:
             return
-        # A very long gap (a test jumping the clock) would need millions of
-        # 0.1 s steps; widen the step instead -- still stable up to ~tau/2.
-        n = int(span / _DT) + 1
-        if n > 20000:
-            n = 20000
-        dt = span / n
-        for _ in range(n):
+        # The step must stay well inside the fastest time constant of the
+        # closed loop, or the simple (explicit Euler) integration oscillates
+        # numerically: a high P on the 50 W range at 4 K is a ~0.01 s loop.
+        # A long gap (a test jumping the clock) is capped at 200 000 steps.
+        left = span
+        budget = 200000
+        while left > 1e-12:
+            dt = min(left, self._max_dt())
+            budget -= 1
+            if budget <= 0:
+                dt = left
             self._step(dt)
+            left -= dt
+
+    def _max_dt(self) -> float:
+        """Half the fastest time constant: (power per K of error + link) / C."""
+        c = 0.2 + 0.01 * max(self.T, 0.0)
+        k = self.G
+        for n, full in ((1, RANGE_POWER_W[self.range]), (2, LOOP2_POWER_W)):
+            lp = self.loops[n]
+            if lp.mode != 3:
+                k += lp.p / 100.0 * full
+        return max(1e-4, min(_DT, 0.5 * c / k))
+
+    def _input_T(self, inp: str) -> float:
+        return self.T if inp == "A" else self.Tb + 0.05
+
+    def _loop_output(self, n: int, dt: float, dTdt: float) -> float:
+        lp = self.loops[n]
+        # the ramp: the regulated setpoint walks towards the commanded one
+        if lp.ramp_on and lp.active != lp.target:
+            step = lp.ramp_rate / 60.0 * dt
+            if abs(lp.target - lp.active) <= step:
+                lp.active = lp.target
+            else:
+                lp.active += step if lp.target > lp.active else -step
+        elif not lp.ramp_on:
+            lp.active = lp.target
+        on = (self.range > 0) if n == 1 else self.loop2_on
+        if not on:
+            lp.integral = 0.0
+            lp.output = 0.0
+            return 0.0
+        if lp.mode == 3:                      # open loop: the manual output alone
+            lp.output = max(0.0, min(100.0, lp.mout))
+            return lp.output
+        e = lp.active - self._input_T(lp.setup.input)
+        u = lp.p * (e + lp.i / 60.0 * lp.integral - lp.d / 100.0 * dTdt) + lp.mout
+        # anti-windup: integrate only while the output is not pinned the
+        # wrong way, and keep the integral term itself inside 0..100 %
+        if 0.0 < u < 100.0 or (u >= 100.0 and e < 0) or (u <= 0.0 and e > 0):
+            lp.integral += e * dt
+            hi = 100.0 / max(lp.p * lp.i / 60.0, 1e-9)
+            lp.integral = max(-hi, min(hi, lp.integral))
+        lp.output = max(0.0, min(100.0, u))
+        return lp.output
 
     def _step(self, dt: float) -> None:
-        if self.sensor_alarm:
-            self.enabled = False
-        # over-temperature trip: open at TMAX, close again once down at TSET
-        if self.T >= self.tmax and not self.relay_open:
-            self.relay_open = True
-            self.tmax_alarm = True
-            self.tmax_trips += 1
-            if self.tmax_trips >= 3:
-                self.enabled = False
-        elif self.relay_open and self.T <= self.tset:
-            self.relay_open = False
+        if self.load_fault:
+            self.range = 0                    # the 331 drops the heater on a fault
+        dTdt = (self.T - self._prev_T) / dt if dt > 0 else 0.0
+        self._prev_T = self.T
+        p1 = self._loop_output(1, dt, dTdt) / 100.0 * RANGE_POWER_W[self.range]
+        p2 = self._loop_output(2, dt, dTdt) / 100.0 * LOOP2_POWER_W
+        self.power_W = p1 + p2
+        c = 0.2 + 0.01 * max(self.T, 0.0)
+        self.T += dt * (self.power_W - self.G * (self.T - self.bath)) / c
+        self.T = max(self.T, 0.3)
+        self.Tb += dt * (self.T - self.Tb) / 5.0
 
-        power = 0.0
-        if self.enabled and not self.relay_open:
-            e = self.tset - self.T
-            kp = self.p * self.KP_PER_UNIT
-            ki = self.i * self.KI_PER_UNIT
-            kd = self.d * self.KD_PER_UNIT
-            dTdt = (self._power_prev() - (self.T - self.ambient) / self.R) / self.C
-            u = kp * e + self._integral - kd * dTdt
-            # anti-windup: integrate only while the output is not pinned, and
-            # keep the integral itself inside the output range
-            if 0.0 < u < 1.0 or (u >= 1.0 and e < 0) or (u <= 0.0 and e > 0):
-                self._integral = min(1.0, max(0.0, self._integral + ki * e * dt))
-            power = self.pmax * min(1.0, max(0.0, u))
-        else:
-            self._integral = 0.0
-        self.power_W = power
-        self.T += dt * (power - (self.T - self.ambient) / self.R) / self.C
+    # ---- inputs -------------------------------------------------------------------
 
-    def _power_prev(self) -> float:
-        return self.power_W
+    def _check_input(self, inp: str) -> str:
+        s = str(inp).upper()
+        if s not in ("A", "B"):
+            raise ValueError(f"input must be A or B, got {inp!r}")
+        return s
 
-    # ---- temperature ---------------------------------------------------------------
-
-    def read_temperature(self) -> float:
+    def read_kelvin(self, inp: str) -> float:
+        s = self._check_input(inp)
         self._advance()
-        noise = self._rng.gauss(0.0, 0.01) if self._noise else 0.0
-        return round(self.T + noise, 2)
+        if self.input_bits.get(s, 0):
+            return 0.0
+        noise = self._rng.gauss(0.0, 0.002) if self._noise else 0.0
+        return round(self._input_T(s) + noise, 3)
 
-    def read_setpoint(self) -> float:
+    def read_sensor_units(self, inp: str) -> float:
+        s = self._check_input(inp)
         self._advance()
-        return self.tset
+        if self.input_bits.get(s, 0) & (1 | 64 | 128):
+            return 0.0
+        return round(diode_volts(self._input_T(s)), 5)
 
-    def set_setpoint(self, temperature_C: float) -> None:
+    def read_reading_status(self, inp: str) -> int:
+        return int(self.input_bits.get(self._check_input(inp), 0))
+
+    # ---- loops ----------------------------------------------------------------------
+
+    def _loop(self, loop: int) -> _SimLoop:
+        if loop not in self.loops:
+            raise ValueError(f"loop must be 1 or 2, got {loop!r}")
         self._advance()
-        # the box keeps one decimal and refuses outside 20..min(200, TMAX)
-        v = round(float(temperature_C), 1)
-        if not 20.0 <= v <= min(200.0, self.tmax):
-            raise ValueError(f"tset={v:.1f} out of range (20.0 .. {min(200.0, self.tmax):.1f})")
-        self.tset = v
+        return self.loops[loop]
 
-    # ---- output ----------------------------------------------------------------------
+    def read_setpoint(self, loop: int) -> float:
+        return self._loop(loop).target
 
-    def read_status(self) -> StatusBits:
+    def set_setpoint(self, loop: int, value: float) -> None:
+        self._loop(loop).target = round(float(value), 3)
+
+    def read_control_setup(self, loop: int) -> ControlSetup:
+        s = self._loop(loop).setup
+        return ControlSetup(s.input, s.units, s.powerup, s.htr_display)
+
+    def set_control_setup(self, loop: int, setup: ControlSetup) -> None:
+        lp = self._loop(loop)
+        lp.setup = ControlSetup(self._check_input(setup.input), int(setup.units),
+                                int(setup.powerup), int(setup.htr_display))
+
+    def read_ramp(self, loop: int) -> tuple[bool, float]:
+        lp = self._loop(loop)
+        return lp.ramp_on, lp.ramp_rate
+
+    def set_ramp(self, loop: int, on: bool, rate_K_per_min: float) -> None:
+        lp = self._loop(loop)
+        lp.ramp_on = bool(on)
+        lp.ramp_rate = round(float(rate_K_per_min), 1)
+        if not lp.ramp_on:
+            lp.active = lp.target             # ramp off: straight to the setpoint
+
+    def read_ramp_status(self, loop: int) -> bool:
+        lp = self._loop(loop)
+        return lp.ramp_on and abs(lp.active - lp.target) > 1e-9
+
+    def read_mode(self, loop: int) -> int:
+        return self._loop(loop).mode
+
+    def set_mode(self, loop: int, mode: int) -> None:
+        if not 1 <= int(mode) <= 6:
+            raise ValueError(f"CMODE {mode} out of range 1..6")
+        self._loop(loop).mode = int(mode)
+
+    def read_pid(self, loop: int) -> tuple[float, float, float]:
+        lp = self._loop(loop)
+        return lp.p, lp.i, lp.d
+
+    def set_pid(self, loop: int, p: float, i: float, d: float) -> None:
+        lp = self._loop(loop)
+        lp.p, lp.i, lp.d = round(float(p), 1), round(float(i), 1), round(float(d), 0)
+
+    def read_manual_output(self, loop: int) -> float:
+        return self._loop(loop).mout
+
+    def set_manual_output(self, loop: int, percent: float) -> None:
+        self._loop(loop).mout = round(float(percent), 2)
+
+    # ---- loop 1 heater --------------------------------------------------------------
+
+    def read_heater_range(self) -> int:
         self._advance()
-        raw = ((1 if self.enabled else 0) | (2 if self.cycle_mode else 0)
-               | {"ptc100": 4, "ptc1000": 8}.get(self.sensor, 0) | 16
-               | (64 if self.sensor_alarm else 0))
-        return StatusBits(enabled=self.enabled, cycle_mode=self.cycle_mode,
-                          sensor_alarm=self.sensor_alarm, tmax_alarm=self.tmax_alarm,
-                          raw=raw)
+        return self.range
 
-    def toggle_enable(self) -> None:
+    def set_heater_range(self, rng: int) -> None:
+        if not 0 <= int(rng) <= 3:
+            raise ValueError(f"RANGE {rng} out of range 0..3")
         self._advance()
-        if self.enabled:
-            self.enabled = False
-        elif self.sensor_alarm:
-            return                       # the box will not enable on a broken sensor
-        else:
-            self.enabled = True
-        # pressing ENABLE with a TMAX alarm clears it (manual, TMAX function)
-        self.tmax_alarm = False
-        self.tmax_trips = 0
-        self.relay_open = False
+        self.range = int(rng)
 
-    # ---- stored settings ----------------------------------------------------------------
-
-    def read_sensor(self) -> str:
-        return self.sensor
-
-    def set_sensor(self, sensor: str) -> None:
-        if sensor not in SENSORS:
-            raise ValueError(f"unknown sensor {sensor!r}")
+    def read_heater_output(self) -> float:
         self._advance()
-        # manual 5.6.3: "Any attempt to change the sensor while the heater is
-        # enabled will immediately disable the heater." (The brain refuses
-        # before it gets here; the sim still behaves like the box.)
-        if self.enabled:
-            self.enabled = False
-        self.sensor = sensor
+        return round(self.loops[1].output, 1)
 
-    def read_pid(self) -> tuple[int, int, int]:
-        return self.p, self.i, self.d
-
-    def set_p_gain(self, p: int) -> None:
-        self._advance(); self.p = int(p)
-
-    def set_i_gain(self, i: int) -> None:
-        self._advance(); self.i = int(i)
-
-    def set_d_gain(self, d: int) -> None:
-        self._advance(); self.d = int(d)
-
-    def read_pmax(self) -> float:
-        return self.pmax
-
-    def set_pmax(self, watts: float) -> None:
-        self._advance(); self.pmax = round(float(watts), 1)
-
-    def read_tmax(self) -> float:
-        return self.tmax
-
-    def set_tmax(self, temperature_C: float) -> None:
+    def read_heater_status(self) -> int:
         self._advance()
-        self.tmax = round(float(temperature_C), 1)
-        if self.tset > self.tmax:        # the box lowers TSET with TMAX
-            self.tset = self.tmax
+        return int(self.load_fault)
+
+    # ---- loop 2 -----------------------------------------------------------------------
+
+    def read_loop2_enabled(self) -> bool:
+        self._advance()
+        return self.loop2_on
+
+    def set_loop2_enabled(self, on: bool) -> None:
+        self._advance()
+        self.loop2_on = bool(on)
+
+    def read_loop2_output(self) -> float:
+        self._advance()
+        return round(self.loops[2].output, 1)

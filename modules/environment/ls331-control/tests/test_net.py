@@ -1,8 +1,9 @@
-"""End-to-end over ZeroMQ: a service (simulated TC200) and a client on
-loopback. Uses ports 17360..17379 only (this module's test range) so it never
-collides with a running service or a sibling module's tests."""
+"""Service <-> client round trip over real ZeroMQ sockets, on loopback. Uses
+ports 19162/19163 and 19168/19169 only (inside this module's test block
+19160..19169) so it never collides with a service Lukas has running."""
 
 import json
+import math
 import time
 
 import pytest
@@ -12,129 +13,135 @@ from ls331.sim_system import build_sim_system
 from ls331.net.service import Ls331Service
 from ls331.net.client import Ls331Client
 
-CMD_PORT = 17370
-PUB_PORT = 17371
+CMD_PORT = 19162
+PUB_PORT = 19163
 
 
 @pytest.fixture
 def service_and_client():
     cfg = Config()
-    cfg.temperature.stable_time_s = 0.3
-    cfg.temperature.tolerance_C = 0.3
     cfg.hardware.poll_s = 0.05
-    # a block already sitting at its setpoint, so "reached" comes quickly in
-    # wall-clock time (the real plant takes minutes)
-    heater, sim = build_sim_system(cfg, temperature_C=30.0, setpoint_C=30.0, enabled=True,
-                                   seed=2)
-    svc = Ls331Service(heater, host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT,
+    cfg.hardware.ramp_poll_s = 0.05
+    cfg.temperature.stable_time_s = 0.3      # short hold, so a test can wait it out
+    cfg.temperature.tolerance_K = 0.2
+    ctrl, sim = build_sim_system(cfg, start_K=10.0, setpoint_1_K=10.0, heater_range=2,
+                                 seed=3)
+    svc = Ls331Service(ctrl, host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT,
                        status_hz=20.0)
     svc.start()
     cli = Ls331Client(host="127.0.0.1", cmd_port=CMD_PORT, pub_port=PUB_PORT, timeout_ms=2000)
     time.sleep(0.3)                 # let PUB/SUB connect so status frames flow
-    yield svc, cli, sim
-    cli.shutdown()
-    svc.stop()
-    time.sleep(0.2)
+    cli.start()
+    try:
+        yield svc, cli, sim
+    finally:
+        cli.shutdown()
+        svc.stop()
+        time.sleep(0.1)
 
 
-def _until(cli, pred, timeout=8.0):
+def _wait(pred, timeout=10.0):
     t0 = time.monotonic()
-    s = None
     while time.monotonic() - t0 < timeout:
-        s = cli.status()
-        if pred(s):
-            return s
+        if pred():
+            return True
         time.sleep(0.05)
-    raise AssertionError("condition not met; last status: " + repr(vars(s)))
+    return False
 
 
 def test_info_and_config(service_and_client):
-    _, cli, _ = service_and_client
-    info = cli.start()
-    assert info["simulated"] is True
-    assert info["temperature_min_C"] == 20.0
-    assert info["sensor"] == "ptc100" and info["expected_sensor"] == "ptc100"
-    assert cli.get_config().hardware.baud == 115200
+    svc, cli, sim = service_and_client
+    info = cli.info()
+    assert info["simulated"] is True and info["setpoint_max_K"] == 325.0
+    assert info["heater_off_on_shutdown"] is False
+    assert cli.cfg.temperature.tolerance_K == 0.2       # pulled by start()
 
 
-def test_set_temperature_and_wait_like_a_scan(service_and_client):
-    """The scan-core rule over the wire: first our setpoint, then the flag."""
-    _, cli, _ = service_and_client
-    assert cli.set_temperature(30.1)["ok"]
-    s = _until(cli, lambda s: s.setpoint_C == 30.1 and s.temperature_stable)
-    assert abs(s.temperature_C - 30.1) <= 0.3
+def test_set_setpoint_and_wait_like_a_scan(service_and_client):
+    """adopt_then_flag over the wire: first OUR setpoint, then stable."""
+    svc, cli, sim = service_and_client
+    assert cli.set_setpoint(1, 12.0)["ok"]
+    assert _wait(lambda: cli.status().setpoint_1_K == 12.0 and cli.status().stable_1)
+    s = cli.status()
+    assert abs(s.temperature_a_K - 12.0) < 0.2 and s.heater_range == "medium"
 
 
-def test_enable_disable_and_heater_off_action(service_and_client):
-    _, cli, sim = service_and_client
-    assert cli.set_enabled(False)["ok"]
-    _until(cli, lambda s: s.enabled is False)
-    assert sim.enabled is False
-    assert cli.set_enabled(True)["ok"]
-    _until(cli, lambda s: s.enabled is True)
-    r = cli._cmd({"cmd": "heater_off"})
-    assert r["ok"] and sim.enabled is False
+def test_outputs_and_the_safety_verb(service_and_client):
+    svc, cli, sim = service_and_client
+    assert cli.set_loop2_output(True)["ok"] and sim.loop2_on is True
+    assert cli.set_heater_range("high")["ok"] and sim.range == 3
+    assert cli.heater_off()["ok"]
+    assert sim.range == 0 and sim.loop2_on is False
+
+
+def test_loop_settings_over_the_wire(service_and_client):
+    svc, cli, sim = service_and_client
+    assert cli.set_pid(2, 30.0, 10.0, 5.0)["ok"]
+    assert sim.loops[2].p == 30.0 and sim.loops[2].d == 5.0
+    assert cli._cmd({"cmd": "set_p", "loop": 2, "value": 40.0})["ok"]
+    assert sim.loops[2].p == 40.0 and sim.loops[2].i == 10.0   # the others kept
+    assert cli.set_mode(1, "open_loop")["ok"] and sim.loops[1].mode == 3
+    assert cli.set_manual_output(1, 12.5)["ok"] and sim.loops[1].mout == 12.5
+    assert cli.set_control_input(2, "A")["ok"] and sim.loops[2].setup.input == "A"
+    assert cli.set_ramp(1, True, 2.0)["ok"]
+    assert sim.loops[1].ramp_on is True and sim.loops[1].ramp_rate == 2.0
+    assert cli.set_ramp_rate(1, 3.0)["ok"] and sim.loops[1].ramp_on is True
+    assert sim.loops[1].ramp_rate == 3.0
 
 
 def test_refusals_come_back_as_errors(service_and_client):
-    _, cli, sim = service_and_client
-    r = cli.set_sensor("ptc1000")            # heater is on: refused
-    assert r["ok"] is False and "off" in r["error"]
-    r = cli._cmd({"cmd": "set_temperature"})
-    assert r["ok"] is False and "bad" in r["error"]
-    r = cli._cmd({"cmd": "no_such_verb"})
-    assert r["ok"] is False and "unknown" in r["error"]
+    svc, cli, sim = service_and_client
+    events = []
+    cli._on_event = lambda level, msg: events.append((level, msg))
+    sim.load_fault = 2
+    assert _wait(lambda: cli.status().heater_fault == "short")
+    r = cli.set_heater_range("low")
+    assert r["ok"] is False and "fault" in r["error"]
+    assert any(level == "error" and "HEATER FAULT" in m for level, m in events)
+    r = cli._cmd({"cmd": "set_setpoint", "loop": 3, "setpoint_K": 5.0})
+    assert r["ok"] is False and "loop" in r["error"]
+    assert cli._cmd({"cmd": "no_such_verb"})["ok"] is False
 
 
-def test_clamp_and_settings_over_wire(service_and_client):
-    _, cli, sim = service_and_client
-    cli.set_temperature(1e4)
-    s = _until(cli, lambda s: s.setpoint_C == s.temperature_max_C)
-    assert s.temperature_stable is False
-    cli.set_pid(100, 2, 0)
-    cli.set_pmax(6.5)
-    cli.set_tmax(80.0)
-    s = _until(cli, lambda s: (s.p_gain, s.i_gain, s.pmax_W, s.tmax_C) == (100, 2, 6.5, 80.0))
-    assert s.temperature_max_C == 75.0
-    assert (sim.p, sim.i, sim.pmax, sim.tmax) == (100, 2, 6.5, 80.0)
-
-
-def test_set_config_over_wire_pushes_only_the_device_change(service_and_client):
-    _, cli, sim = service_and_client
-    cli.start()
-    before = cli.status().setpoint_C
-    cli.cfg.device.p_gain = 77
-    cli.apply_config()
-    cli.get_config()
-    assert cli.cfg.device.p_gain == 77 and sim.p == 77
-    assert cli.status().setpoint_C == before and sim.enabled is True
+def test_hardware_sweep_over_the_wire(service_and_client):
+    """The fly-scan contract: ramp_id from the start reply, done = status shows
+    that id and ramping False; the stream recorded the temperature."""
+    svc, cli, sim = service_and_client
+    sid = cli.stream_start()
+    rid = cli.ramp_setpoint(1, 10.2, 12.0 / 60.0)       # 0.2 K at 12 K/min = 1 s
+    assert rid == 1
+    assert sim.loops[1].ramp_on is True and sim.loops[1].ramp_rate == 12.0
+    assert _wait(lambda: cli.status().ramp_id_1 >= rid and not cli.status().ramping_1)
+    chunk = cli.stream_stop()
+    assert chunk["id"] == sid and len(chunk["values"]["temperature_a"]) >= 2
+    assert cli.ramp_stop(1) is False                    # nothing running now
 
 
 def test_status_json_has_no_nan(service_and_client):
-    """JSON has no NaN; a missing number must travel as null."""
-    _, cli, _ = service_and_client
-    r = cli._cmd({"cmd": "status"})
-    assert r["ok"]
-    json.dumps(r, allow_nan=False)
+    svc, cli, sim = service_and_client
+    sim.input_bits["B"] = 1                             # an invalid reading -> NaN
+    assert _wait(lambda: cli.status().reading_b == "invalid")
+    raw = cli._cmd({"cmd": "status"})["status"]
+    json.dumps(raw, allow_nan=False)                    # null, never NaN on the wire
+    assert raw["temperature_b_K"] is None
+    assert math.isnan(cli.status().temperature_b_K)
 
 
-def test_shutdown_verb_switches_heater_off():
-    """The launcher's clean stop: the service exits its loop and the brain
-    switches the heater off (disable_on_shutdown)."""
+def test_shutdown_verb_stops_the_service_and_leaves_the_331():
     import threading
     cfg = Config()
     cfg.hardware.poll_s = 0.05
-    heater, sim = build_sim_system(cfg, enabled=True)
-    svc = Ls331Service(heater, host="127.0.0.1", cmd_port=17374, pub_port=17375)
+    ctrl, sim = build_sim_system(cfg, heater_range=1)
+    svc = Ls331Service(ctrl, host="127.0.0.1", cmd_port=19168, pub_port=19169)
     t = threading.Thread(target=svc.serve_forever, daemon=True)
     t.start()
-    time.sleep(0.4)
-    cli = Ls331Client(host="127.0.0.1", cmd_port=17374, pub_port=17375, timeout_ms=2000)
+    time.sleep(0.3)
+    cli = Ls331Client(host="127.0.0.1", cmd_port=19168, pub_port=19169, timeout_ms=2000)
     try:
         r = cli._cmd({"cmd": "shutdown"})
-        assert r["ok"] and r.get("stopping")
+        assert r["ok"] and r["stopping"]
         t.join(timeout=5.0)
         assert not t.is_alive()
-        assert sim.enabled is False
+        assert sim._open is False and sim.range == 1      # still regulating
     finally:
         cli.shutdown()

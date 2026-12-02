@@ -66,9 +66,9 @@ def test_revision_tracks_bounds_but_not_values():
     cfg, brain = _brain()
     try:
         rev0 = build_manifest(brain)["revision"]
-        cfg.limits.temperature_max_C = 60.0
-        assert build_manifest(brain)["revision"] != rev0,             "revision ignored a limit change"
-        cfg.limits.temperature_max_C = 100.0
+        cfg.limits.setpoint_max_K = 60.0
+        assert build_manifest(brain)["revision"] != rev0, "revision ignored a limit change"
+        cfg.limits.setpoint_max_K = 325.0
         assert build_manifest(brain)["revision"] == rev0,             "revision is a counter, not derived from the manifest"
         brain.poll_once()                   # new readings must not move it
         assert build_manifest(brain)["revision"] == rev0
@@ -76,17 +76,17 @@ def test_revision_tracks_bounds_but_not_values():
         brain.shutdown()
 
 
-def test_ceiling_follows_the_box_tmax_and_moves_the_revision():
-    """The dynamic limit of this module: TMAX lives in the TC200."""
+def test_the_sweep_readback_follows_the_control_input():
+    """A loop's fly sweep is binned by its CONTROL input's temperature, so
+    switching the input moves the stream channel and the revision."""
     cfg, brain = _brain()
     try:
         m0 = build_manifest(brain)
-        t0 = _by_id(m0)["temperature"]
-        assert t0["max"] == min(cfg.limits.temperature_max_C,
-                                brain.status().tmax_C - cfg.limits.tmax_margin_C)
-        brain.set_tmax(60.0)
+        rb = _by_id(m0)["setpoint_1"]["ramp"]["readback"]["stream"]
+        assert rb == {"group": "temperature", "channel": "temperature_a"}
+        brain.set_control_input(1, "B")
         m1 = build_manifest(brain)
-        assert _by_id(m1)["temperature"]["max"] == 60.0 - cfg.limits.tmax_margin_C
+        assert _by_id(m1)["setpoint_1"]["ramp"]["readback"]["stream"]["channel"] == "temperature_b"
         assert m1["revision"] != m0["revision"]
     finally:
         brain.shutdown()
@@ -109,11 +109,11 @@ def test_describe_over_the_wire_and_both_status_paths_agree():
     ZeroMQ SUB is a slow joiner.
     """
     cfg, brain = _brain()
-    svc = Ls331Service(brain, host="127.0.0.1", cmd_port=17362, pub_port=17363)
+    svc = Ls331Service(brain, host="127.0.0.1", cmd_port=19160, pub_port=19161)
     svc.start()
     client = None
     try:
-        client = Ls331Client(host="127.0.0.1", cmd_port=17362, pub_port=17363)
+        client = Ls331Client(host="127.0.0.1", cmd_port=19160, pub_port=19161)
         client.start()
         m = client.describe()
         assert m["module"] == "ls331"
@@ -130,47 +130,73 @@ def test_limits_come_from_the_config():
     cfg, brain = _brain()
     try:
         m = _by_id(build_manifest(brain))
-        assert m["temperature"]["min"] == cfg.limits.temperature_min_C
-        assert m["pmax"]["max"] == cfg.limits.pmax_max_W
-        cfg.limits.pmax_max_W = 5.0
-        assert _by_id(build_manifest(brain))["pmax"]["max"] == 5.0
+        for n in (1, 2):
+            assert m[f"setpoint_{n}"]["min"] == cfg.limits.setpoint_min_K
+            assert m[f"setpoint_{n}"]["max"] == cfg.limits.setpoint_max_K
+        cfg.limits.setpoint_max_K = 80.0
+        cfg.limits.ramp_rate_max_K_per_min = 10.0
+        m = _by_id(build_manifest(brain))
+        assert m["setpoint_1"]["max"] == 80.0
+        assert m["ramp_rate_1"]["max"] == 10.0
+        assert abs(m["setpoint_1"]["ramp"]["rate"]["max"] - 10.0 / 60.0) < 1e-12
     finally:
         brain.shutdown()
 
 
-def test_setpoint_settles_adopt_then_flag_with_a_derived_timeout():
+def test_setpoints_settle_adopt_then_flag_with_a_derived_timeout():
     """The scan-safe rule: status must show OUR setpoint before the flag counts,
-    and the timeout must cover a slow heat-up / passive cool-down (scan-core's
+    and the timeout must cover a slow warm-up / passive cool-down (scan-core's
     default 60 s would abort almost every point)."""
     cfg, brain = _brain()
     try:
         m = _by_id(build_manifest(brain))
-        t = m["temperature"]
-        assert t["settle"] == {"policy": "adopt_then_flag",
-                               "setpoint_key": "setpoint_C",
-                               "flag_key": "temperature_stable"}
+        for n in (1, 2):
+            t = m[f"setpoint_{n}"]
+            assert t["settle"] == {"policy": "adopt_then_flag",
+                                   "setpoint_key": f"setpoint_{n}_K",
+                                   "flag_key": f"stable_{n}"}
+            assert t["set"] == {"verb": "set_setpoint", "arg": "setpoint_K",
+                                "extra": {"loop": n}}
+        t = m["setpoint_1"]
         span = t["max"] - t["min"]
-        assert t["timeout_s"] > span / (cfg.temperature.slowest_rate_C_per_min / 60.0)
+        assert t["timeout_s"] > span / (cfg.temperature.slowest_rate_K_per_min / 60.0)
         rev = build_manifest(brain)["revision"]
-        cfg.temperature.slowest_rate_C_per_min = 0.5
+        cfg.temperature.slowest_rate_K_per_min = 0.5
         m2 = _by_id(build_manifest(brain))
-        assert m2["temperature"]["timeout_s"] > t["timeout_s"]
+        assert m2["setpoint_1"]["timeout_s"] > t["timeout_s"]
         assert build_manifest(brain)["revision"] != rev
     finally:
         brain.shutdown()
 
 
-def test_safety_flags_and_scan_action():
+def test_the_hardware_ramp_block():
+    cfg, brain = _brain()
+    try:
+        r = _by_id(build_manifest(brain))["setpoint_2"]["ramp"]
+        assert r["kind"] == "hardware"
+        assert r["start"] == {"verb": "ramp_setpoint",
+                              "args": {"to": "setpoint_K", "rate": "rate_K_per_s"},
+                              "extra": {"loop": 2}}
+        assert r["stop"] == {"verb": "ramp_stop", "extra": {"loop": 2}}
+        assert r["rate"]["unit"] == "K/s"
+        assert r["done"] == {"key": "ramping_2", "id_key": "ramp_id_2"}
+        assert r["readback"]["measured"] is True
+    finally:
+        brain.shutdown()
+
+
+def test_safety_action_and_help_on_everything():
     cfg, brain = _brain()
     try:
         m = _by_id(build_manifest(brain))
-        assert m["sensor"].get("danger") is True
-        assert m["tmax"].get("danger") is True
-        assert m["sensor"]["options"] == ["ptc100", "ptc1000", "th10k"]
         # the heater-off action is usable in a scan routine
         assert m["heater_off"]["kind"] == "action"
         assert m["heater_off"]["wait"] == {"ready": {"policy": "immediate"}}
-        assert m["enabled"]["settle"] == {"policy": "echoes", "key": "enabled"}
+        assert m["heater_range"]["settle"] == {"policy": "echoes", "key": "heater_range"}
+        # CLAUDE.md: every variable is described
+        assert not [p["id"] for p in m.values() if not str(p.get("help", "")).strip()]
+        # detectors say they are LIVE values, not fresh readings
+        assert "LIVE" in m["temperature_a"]["help"]
     finally:
         brain.shutdown()
 

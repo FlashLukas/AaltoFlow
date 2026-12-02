@@ -1,53 +1,51 @@
 """Config defaults and INI save/load round-trip (including the bool fields)."""
 
-from ls331.config import Config, Device, Hardware, Limits, Temperature, _cast
+from ls331.config import Config, Hardware, Limits, Sim, Temperature, _cast
 from ls331.net.protocol import apply_config_dict, config_to_dict
 
 
-def test_defaults_are_the_safe_ones():
+def test_defaults_are_the_agreed_ones():
     cfg = Config()
-    assert isinstance(cfg.temperature, Temperature) and isinstance(cfg.device, Device)
-    assert isinstance(cfg.limits, Limits) and isinstance(cfg.hardware, Hardware)
-    # the rig has a PT100; the service adopts rather than pushes; the heater is
-    # switched OFF when the service stops (the safer choice)
-    assert cfg.hardware.expected_sensor == "ptc100"
-    assert cfg.device.sensor == "ptc100"
-    # start only READS the box: the push-at-start option is gone (2026-09-27)
-    assert not hasattr(cfg.hardware, "push_on_start")
-    assert cfg.hardware.disable_on_shutdown is True
-    # manual 6.3.1: 115200 8N1
-    assert cfg.hardware.baud == 115200
-    # the TC200 cannot set below 20 C, and our ceiling sits under the box's 200
-    assert cfg.limits.temperature_min_C == 20.0
-    assert cfg.limits.temperature_max_C <= 200.0
+    assert isinstance(cfg.temperature, Temperature) and isinstance(cfg.limits, Limits)
+    assert isinstance(cfg.hardware, Hardware) and isinstance(cfg.sim, Sim)
+    # reached = within 0.1 K for 30 s
+    assert cfg.temperature.tolerance_K == 0.1 and cfg.temperature.stable_time_s == 30.0
+    # the envelope: 0..325 K, every heater range allowed
+    assert cfg.limits.setpoint_min_K == 0.0 and cfg.limits.setpoint_max_K == 325.0
+    assert cfg.limits.max_heater_range == "high"
+    # stopping the service leaves the 331 regulating (see the README)
+    assert cfg.hardware.heater_off_on_shutdown is False
+    # the 331 asks for >= 50 ms between commands; RS-232 at 9600
+    assert cfg.hardware.command_gap_s >= 0.05 and cfg.hardware.baud == 9600
+    assert cfg.sim.bath_K == 4.2
 
 
 def test_save_load_roundtrip(tmp_path):
     cfg = Config()
-    cfg.temperature.tolerance_C = 0.35
-    cfg.device.p_gain = 90
-    cfg.device.sensor = "ptc1000"
-    cfg.limits.temperature_max_C = 150.0
-    cfg.hardware.port = "COM9"
-    cfg.hardware.stat_base = 10
-    cfg.hardware.disable_on_shutdown = False
+    cfg.temperature.tolerance_K = 0.05
+    cfg.limits.setpoint_max_K = 300.0
+    cfg.limits.max_heater_range = "medium"
+    cfg.hardware.resource = "ASRL7::INSTR"
+    cfg.hardware.timeout_ms = 4000
+    cfg.hardware.heater_off_on_shutdown = True
+    cfg.sim.bath_K = 77.0
     cfg.ui.theme = "light"
 
     path = tmp_path / "ls331.ini"
     cfg.save(str(path))
     back = Config.load(str(path))
 
-    assert back.temperature.tolerance_C == 0.35
-    assert back.device.p_gain == 90 and isinstance(back.device.p_gain, int)
-    assert back.device.sensor == "ptc1000"
-    assert back.limits.temperature_max_C == 150.0
-    assert back.hardware.port == "COM9"
-    assert back.hardware.stat_base == 10 and isinstance(back.hardware.stat_base, int)
+    assert back.temperature.tolerance_K == 0.05
+    assert back.limits.setpoint_max_K == 300.0
+    assert back.limits.max_heater_range == "medium"
+    assert back.hardware.resource == "ASRL7::INSTR"
+    assert back.hardware.timeout_ms == 4000 and isinstance(back.hardware.timeout_ms, int)
     # the important edge case: bools survive the string round-trip, BOTH ways
-    assert back.hardware.disable_on_shutdown is False
-    cfg2 = Config()                                  # and a True survives too
-    cfg2.save(str(tmp_path / "t.ini"))
-    assert Config.load(str(tmp_path / "t.ini")).hardware.disable_on_shutdown is True
+    assert back.hardware.heater_off_on_shutdown is True
+    cfg2 = Config()
+    cfg2.save(str(tmp_path / "f.ini"))
+    assert Config.load(str(tmp_path / "f.ini")).hardware.heater_off_on_shutdown is False
+    assert back.sim.bath_K == 77.0
     assert back.ui.theme == "light"
 
 
@@ -61,7 +59,7 @@ def test_bool_cast_parses_the_text():
 
 def test_missing_file_gives_defaults(tmp_path):
     back = Config.load(str(tmp_path / "nope.ini"))
-    assert back.hardware.port == Hardware().port
+    assert back.hardware.resource == Hardware().resource
 
 
 def test_every_group_travels_over_the_wire():
@@ -69,18 +67,10 @@ def test_every_group_travels_over_the_wire():
     d = config_to_dict(Config())
     assert set(d) == set(Config._GROUPS)
     cfg = Config()
-    d["device"]["p_gain"] = 77.0                  # JSON has one number type
-    d["hardware"]["disable_on_shutdown"] = "false"
+    d["hardware"]["timeout_ms"] = 2500.0             # JSON has one number type
+    d["hardware"]["heater_off_on_shutdown"] = "true"
+    d["sim"]["bath_K"] = 77
     apply_config_dict(cfg, d)
-    assert cfg.device.p_gain == 77 and isinstance(cfg.device.p_gain, int)
-    assert cfg.hardware.disable_on_shutdown is False
-
-
-def test_an_old_ini_with_push_on_start_still_loads(tmp_path):
-    """The option was removed (start only reads the box); a file written by the
-    old version must load, with the stale key ignored."""
-    path = tmp_path / "old.ini"
-    path.write_text("[hardware]\nport = COM7\npush_on_start = True\n", encoding="utf-8")
-    cfg = Config.load(str(path))
-    assert cfg.hardware.port == "COM7"
-    assert not hasattr(cfg.hardware, "push_on_start")
+    assert cfg.hardware.timeout_ms == 2500 and isinstance(cfg.hardware.timeout_ms, int)
+    assert cfg.hardware.heater_off_on_shutdown is True
+    assert cfg.sim.bath_K == 77.0 and isinstance(cfg.sim.bath_K, float)

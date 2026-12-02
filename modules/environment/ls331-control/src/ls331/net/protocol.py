@@ -27,21 +27,21 @@ def _num(v):
 
 
 def status_to_dict(status) -> dict:
-    """Heater Status dataclass -> plain dict for the wire."""
+    """Controller Status dataclass -> plain dict for the wire."""
     return {k: _num(v) for k, v in asdict(status).items()}
 
 
 # ---- config (Settings) over the wire ---------------------------------------
 
 def config_to_dict(cfg: Config) -> dict:
-    """The whole Config as nested plain dicts, e.g. {'device': {...}, 'limits': {...}}."""
+    """The whole Config as nested plain dicts, e.g. {'temperature': {...}, 'limits': {...}}."""
     return asdict(cfg)
 
 
 def apply_config_dict(cfg: Config, d: dict) -> None:
     """Write values from a config dict back into an existing Config IN PLACE, so
     shared references stay valid. Values are cast to the field's current type
-    (JSON has one number type; an int gain must stay an int)."""
+    (JSON has one number type; an int must stay an int)."""
     for group, values in d.items():
         grp = getattr(cfg, group, None)
         if grp is None or not isinstance(values, dict):

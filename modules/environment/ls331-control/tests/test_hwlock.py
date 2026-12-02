@@ -1,131 +1,78 @@
-"""One physical TC200 (= one COM port) may be driven by one service at a time.
+"""One physical 331 (= one VISA address) may be driven by one service at a time.
 
-The real backend claims its COM port through hwlock before it sends a byte;
-these tests run it on the FAKE serial port from test_serial_backend (offline),
-with the lock folder pointed at a temp dir by conftest."""
+The real backend claims its address through hwlock before it sends a byte;
+these tests run it on the FAKE pyvisa instrument from test_lakeshore331
+(offline), with the lock folder pointed at a temp dir by conftest. The claim
+itself is tested there; here: the failure paths and the simulator."""
+
+from pathlib import Path
 
 import pytest
 
 from ls331 import hwlock
-from ls331.backends.serial_tc200 import SerialTC200
+from ls331.backends.lakeshore331 import LakeShore331
 from ls331.config import Config
-from ls331.heater import Heater
+from ls331.controller import Ls331Controller
 from ls331.sim_system import build_sim_system
 
-from test_serial_backend import FakeTC200Port
+from test_lakeshore331 import FakeLs331, FakeRM
 
 
-def _backend(port_name="COM5", factory=None):
-    cfg = Config()
-    cfg.hardware.port = port_name
-    fake = FakeTC200Port()
-    return SerialTC200(cfg, serial_factory=factory or (lambda p, b, t: fake))
-
-
-def test_second_open_on_same_port_is_refused():
-    a = _backend("COM5")
-    a.open()
-    b = _backend("COM5")
-    with pytest.raises(hwlock.HardwareBusy) as ei:
-        b.open()
-    assert "ls331" in str(ei.value) and "COM5" in str(ei.value)
-    a.close()
-
-
-@pytest.mark.parametrize("first,second", [("COM5", "com5"), ("COM5", "ASRL5::INSTR"),
-                                          ("com5", r"\\.\COM5")])
-def test_same_port_spelled_differently_conflicts(first, second):
-    a = _backend(first)
-    a.open()
-    with pytest.raises(hwlock.HardwareBusy):
-        _backend(second).open()
-    a.close()
-
-
-def test_different_ports_do_not_conflict():
-    a, b = _backend("COM5"), _backend("COM6")
-    a.open()
-    b.open()
-    a.close()
-    b.close()
-
-
-def test_close_releases_the_claim():
-    a = _backend("COM5")
-    a.open()
-    assert len(hwlock.held()) == 1
-    a.close()
-    assert hwlock.held() == []
-    b = _backend("COM5")
-    b.open()                                    # a new open succeeds
-    b.close()
-
-
-def test_port_that_cannot_open_releases_the_claim():
-    def broken(p, b, t):
-        raise OSError("could not open port 'COM5': FileNotFoundError")
-    a = _backend("COM5", factory=broken)
-    with pytest.raises(RuntimeError):
-        a.open()
-    assert hwlock.held() == []
-    b = _backend("COM5")
-    b.open()
-    b.close()
-
-
-def test_silent_box_releases_the_claim():
-    """Port opens but nothing answers (box off): open() fails on the first
-    reading and must give the address back."""
-    class Silent(FakeTC200Port):
-        def write(self, data):
-            self.sent.append(data)              # never answers
-    a = _backend("COM5", factory=lambda p, b, t: Silent())
-    with pytest.raises(RuntimeError):
+def test_address_that_cannot_open_releases_the_claim():
+    class Broken(FakeRM):
+        def open_resource(self, name):
+            raise OSError("VI_ERROR_RSRC_NFOUND")
+    a = LakeShore331("GPIB0::12::INSTR", command_gap_s=0.0, resource_manager=Broken(None))
+    with pytest.raises(OSError):
         a.open()
     assert hwlock.held() == []
 
 
-def test_failed_heater_start_sends_nothing_and_releases():
-    """A start that dies after open() closes the port without any command."""
-    class BadStat(FakeTC200Port):
-        def write(self, data):
-            if data.decode("ascii").rstrip("\r") == "stat?":
-                self.sent.append("stat?")
-                self._out += b"stat?\r> "         # empty answer -> parse error
-                return
-            super().write(data)
-    fake = BadStat()
-    cfg = Config()
-    cfg.hardware.port = "COM5"
-    heater = Heater(SerialTC200(cfg, serial_factory=lambda p, b, t: fake), cfg)
-    with pytest.raises(RuntimeError):
-        heater.start(poll=False)
-    assert hwlock.held() == []
-    assert all(c == "" or c.endswith("?") for c in fake.sent), fake.sent
-    heater.shutdown()                           # not connected -> no "ens" sent
-    assert "ens" not in fake.sent
+def test_failed_start_sends_nothing_and_releases():
+    """A start that dies after open() (a reply it cannot parse) closes the
+    session without any command and gives the address back."""
+    inst = FakeLs331()
+    inst.s["CSET? 1"] = "garbage"
+    b = LakeShore331("GPIB0::12::INSTR", command_gap_s=0.0, resource_manager=FakeRM(inst))
+    ctrl = Ls331Controller(b, Config())
+    with pytest.raises(Exception):
+        ctrl.start(poll=False)
+    assert hwlock.held() == [] and inst.closed and inst.writes == []
+    ctrl.shutdown()                               # not connected -> nothing sent
+    assert inst.writes == []
 
 
-def test_busy_heater_start_sends_nothing():
-    """The second service's brain never reaches the box, and its shutdown
-    does not try to switch off a heater it does not own."""
-    holder = hwlock.claim("COM5", "kepco")
-    fake = FakeTC200Port()
+def test_busy_start_sends_nothing():
+    """The second service's brain never reaches the 331, and its shutdown does
+    not try to switch off a heater it does not own."""
+    holder = hwlock.claim("GPIB0::12::INSTR", "ls455")
+    inst = FakeLs331()
     cfg = Config()
-    cfg.hardware.port = "com5"
-    heater = Heater(SerialTC200(cfg, serial_factory=lambda p, b, t: fake), cfg)
-    with pytest.raises(hwlock.HardwareBusy, match="kepco"):
-        heater.start(poll=False)
-    heater.shutdown()
-    assert fake.sent == []
+    cfg.hardware.heater_off_on_shutdown = True
+    b = LakeShore331("GPIB::12", command_gap_s=0.0, resource_manager=FakeRM(inst))
+    ctrl = Ls331Controller(b, cfg)
+    with pytest.raises(hwlock.HardwareBusy, match="ls455"):
+        ctrl.start(poll=False)
+    ctrl.shutdown()
+    assert inst.queries == [] and inst.writes == []
     holder.release()
 
 
 def test_sim_backend_claims_nothing():
-    heater, _ = build_sim_system(Config())
-    heater.start(poll=False)
+    ctrl, _ = build_sim_system(Config())
+    ctrl.start(poll=False)
     try:
         assert hwlock.held() == []
     finally:
-        heater.shutdown()
+        ctrl.shutdown()
     assert hwlock.held() == []
+
+
+def test_hwlock_is_the_suite_copy():
+    """gotcha #37: src/ls331/hwlock.py is a byte-identical copy of suite-common's."""
+    here = Path(hwlock.__file__).read_bytes()
+    master = Path(__file__).resolve().parents[4] / "suite-common" / "src" / \
+        "suite_common" / "hwlock.py"
+    if not master.is_file():
+        pytest.skip("suite-common not next to this module")
+    assert here == master.read_bytes()

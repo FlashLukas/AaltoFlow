@@ -1,22 +1,22 @@
-"""ls331: a Thorlabs TC200 heater controller (one resistive heater, one PT100)
-as an AaltoFlow module.
+"""ls331: a Lake Shore Model 331 cryogenic temperature controller (two sensor
+inputs, two control loops) as an AaltoFlow module.
 
-The TC200 runs its own PID loop in the box: you give it a setpoint in degC and
-enable the output, and it heats. So this is a set-and-forget module whose one
-subtle job is saying honestly when a setpoint has been REACHED (inside a
-tolerance, continuously for a hold time), which is what a scan waits on:
+The 331 runs its own control loops: you give a loop a setpoint in kelvin and
+switch its output on, and it regulates. So this is a set-and-forget module
+whose subtle job is saying honestly when a setpoint has been REACHED (inside a
+tolerance, continuously for a hold time, not ramping), which is what a scan
+waits on:
 
-    config     -- every tunable number as dataclasses, with plain-text save/load.
-    backends   -- `base` defines the interface; `sim` is a heated block with a
-                  PID so everything runs offline; `serial_tc200` drives the real
-                  controller over its USB virtual COM port (the only file that
-                  imports pyserial).
-    heater     -- the brain: clamps setpoints, pushes them, polls, decides
-                  `temperature_stable`, and keeps the heater safe.
-    net        -- the ZeroMQ service + a matching client + `describe`.
+    config      -- every tunable number of this software, with save/load.
+    backends    -- `base` defines the interface; `sim` is a cryostat stage on a
+                   cold bath with the 331's loops, so everything runs offline;
+                   `lakeshore331` drives the real controller through pyvisa
+                   (GPIB or RS-232; the only file that imports pyvisa).
+    controller  -- the brain: clamps, polls, decides `stable_<loop>`, makes a
+                   heater fault or an invalid reading loud.
+    net         -- the ZeroMQ service + a matching client + `describe`.
 
-Units are degC throughout: the TC200's serial interface speaks degC only,
-whatever its front panel is set to display.
+Units are kelvin throughout (the module drives the 331 with CSET units = K).
 """
 
 __version__ = "0.1.0"

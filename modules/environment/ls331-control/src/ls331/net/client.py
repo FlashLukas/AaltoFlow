@@ -1,10 +1,10 @@
-"""The client: talk to a Ls331Service, present a Heater-compatible facade.
+"""The client: talk to a Ls331Service, present a controller-compatible facade.
 
 A GUI, a script, or a coordinator can hold a Ls331Client exactly where it would
-hold a Heater: same method names (set_temperature, set_enabled, the gain / PMAX /
-TMAX / sensor setters), same status() shape, same get_config()/apply_config(),
-same `_on_event` hook. So the caller does not care whether the heater brain is
-in-process or in the service -- only the address changes.
+hold a Ls331Controller: same method names (set_setpoint, set_heater_range,
+set_pid, ...), same status() shape, same get_config()/apply_config(), same
+`_on_event` hook. So the caller does not care whether the brain is in-process
+or in the service -- only the address changes.
 
 A background thread owns the SUB socket and keeps the latest status; commands go
 out on a REQ socket guarded by a lock (REQ is strict request/reply, one at a time).
@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import fields
 
 import zmq
 
 from ..config import Config
+from ..controller import Status
 from .. import secure
 from ..control import ControlClient
 from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
@@ -27,44 +29,19 @@ from .protocol import (DEFAULT_CMD_PORT, DEFAULT_PUB_PORT, TOPIC_STATUS,
 _NAN = float("nan")
 
 
-def _f(d: dict, key: str) -> float:
-    """A float from the wire; null ("no reading yet") comes back as NaN."""
-    v = d.get(key)
-    return _NAN if v is None else float(v)
-
-
 class RemoteStatus:
-    """Same attributes a caller reads off the Heater's Status."""
+    """Same attributes a caller reads off the controller's Status. Built from
+    the Status dataclass's own field list, so the two can never drift apart:
+    a float that arrives as null ("no reading") becomes NaN, a missing key
+    (an older service) its dataclass default."""
 
     def __init__(self, d: dict):
-        self.connected = bool(d.get("connected", False))
-        self.simulated = bool(d.get("simulated", True))
-        self.idn = d.get("idn", "")
-        self.hw_error = d.get("hw_error", "")
-        self.setpoint_C = _f(d, "setpoint_C")
-        self.temperature_C = _f(d, "temperature_C")
-        self.temperature_error_C = _f(d, "temperature_error_C")
-        self.temperature_stable = bool(d.get("temperature_stable", False))
-        self.temperature_min_C = _f(d, "temperature_min_C")
-        self.temperature_max_C = _f(d, "temperature_max_C")
-        self.enabled = bool(d.get("enabled", False))
-        self.mode = d.get("mode", "")
-        self.sensor_alarm = bool(d.get("sensor_alarm", False))
-        self.tmax_alarm = bool(d.get("tmax_alarm", False))
-        self.sensor = d.get("sensor", "")
-        self.sensor_ok = bool(d.get("sensor_ok", False))
-        self.p_gain = int(d.get("p_gain") or 0)
-        self.i_gain = int(d.get("i_gain") or 0)
-        self.d_gain = int(d.get("d_gain") or 0)
-        self.pmax_W = _f(d, "pmax_W")
-        self.tmax_C = _f(d, "tmax_C")
-        self.readings = int(d.get("readings") or 0)
-        self.poll_ms = _f(d, "poll_ms")
-        # the temperature SWEEP (an older service has none: never sweeping)
-        self.ramping = bool(d.get("ramping", False))
-        self.ramp_id = int(d.get("ramp_id") or 0)
-        self.ramp_target_C = _f(d, "ramp_target_C")
-        self.ramp_rate_C_per_s = _f(d, "ramp_rate_C_per_s")
+        for f in fields(Status):
+            default = f.default
+            v = d.get(f.name, default)
+            if v is None:
+                v = _NAN if isinstance(default, float) else default
+            setattr(self, f.name, v)
         # None from a service that predates `describe`.
         self.describe_rev = d.get("describe_rev")
 
@@ -103,7 +80,7 @@ class Ls331Client(ControlClient):
         self._sub_t = threading.Thread(target=self._listen, name="cli-sub", daemon=True)
         self._sub_t.start()
 
-    # ---- Heater-compatible surface -----------------------------------------
+    # ---- controller-compatible surface -------------------------------------
 
     def start(self) -> dict:
         """Fetch static info and pull the service's config into self.cfg."""
@@ -124,8 +101,7 @@ class Ls331Client(ControlClient):
         self._cmd({"cmd": "set_config", "config": config_to_dict(self.cfg)})
 
     def describe(self) -> dict:
-        """The service's parameter manifest (see `net/describe.py`). Compare
-        `status().describe_rev` against its `revision` rather than caching it."""
+        """The service's parameter manifest (see `net/describe.py`)."""
         r = self._cmd({"cmd": "describe"})
         return r.get("describe", {}) if r.get("ok") else {}
 
@@ -137,57 +113,74 @@ class Ls331Client(ControlClient):
             d = r.get("status", {})
         return RemoteStatus(d)
 
-    def temperature_max(self) -> float:
-        """The service's LIVE setpoint ceiling (it follows the box's TMAX)."""
-        return self.status().temperature_max_C
-
-    def set_temperature(self, temperature_C: float):
-        return self._checked({"cmd": "set_temperature", "temperature_C": float(temperature_C)})
-
-    def ramp_temperature(self, temperature_C: float, rate_C_per_s: float):
-        """Sweep the setpoint (fly scans; the GUI's Sweep button). Rate in C/s."""
-        return self._checked({"cmd": "ramp_temperature",
-                              "temperature_C": float(temperature_C),
-                              "rate_C_per_s": float(rate_C_per_s)}).get("ramp_id")
-
-    def ramp_stop(self):
-        """End a sweep where it is (a safety verb: allowed also while viewing)."""
-        return self._checked({"cmd": "ramp_stop"}).get("stopped")
+    def setpoint_limits(self) -> tuple[float, float]:
+        lim = self.cfg.limits
+        lo = float(lim.setpoint_min_K)
+        return lo, max(lo, float(lim.setpoint_max_K))
 
     def ramp_rate_limits(self) -> tuple[float, float]:
-        """(min, max) sweep pace in C/s, from the service's config (as last
-        fetched by start() / get_config(): no round trip here)."""
+        """(min, max) ramp rate in K/min, from the service's config as last fetched."""
         lim = self.cfg.limits
-        lo = max(1e-6, float(lim.ramp_rate_min_C_per_s))
-        return lo, max(lo, float(lim.ramp_rate_max_C_per_s))
+        lo = max(0.1, float(lim.ramp_rate_min_K_per_min))
+        return lo, max(lo, min(100.0, float(lim.ramp_rate_max_K_per_min)))
 
-    def set_enabled(self, enabled: bool):
-        return self._checked({"cmd": "set_enabled", "enabled": bool(enabled)})
+    def set_setpoint(self, loop: int, setpoint_K: float):
+        return self._checked({"cmd": "set_setpoint", "loop": int(loop),
+                              "setpoint_K": float(setpoint_K)})
+
+    def ramp_setpoint(self, loop: int, setpoint_K: float, rate_K_per_s: float):
+        """Sweep a setpoint with the 331's own ramp; returns the sweep's number."""
+        return self._checked({"cmd": "ramp_setpoint", "loop": int(loop),
+                              "setpoint_K": float(setpoint_K),
+                              "rate_K_per_s": float(rate_K_per_s)}).get("ramp_id")
+
+    def ramp_stop(self, loop: int | None = None):
+        """End a ramp where the temperature is (a safety verb: allowed also while viewing)."""
+        d = {"cmd": "ramp_stop"}
+        if loop is not None:
+            d["loop"] = int(loop)
+        return self._checked(d).get("stopped")
+
+    def set_ramp(self, loop: int, on: bool, rate_K_per_min: float | None = None):
+        d = {"cmd": "set_ramp", "loop": int(loop), "on": bool(on)}
+        if rate_K_per_min is not None:
+            d["rate_K_per_min"] = float(rate_K_per_min)
+        return self._checked(d)
+
+    def set_ramp_rate(self, loop: int, rate_K_per_min: float):
+        return self._checked({"cmd": "set_ramp_rate", "loop": int(loop),
+                              "rate_K_per_min": float(rate_K_per_min)})
+
+    def set_heater_range(self, rng):
+        return self._checked({"cmd": "set_heater_range", "range": rng})
+
+    def set_loop2_output(self, on: bool):
+        return self._checked({"cmd": "set_loop2_output", "on": bool(on)})
 
     def heater_off(self):
-        """Switch the heater output off -- the safety verb, allowed also while viewing."""
+        """Both outputs off -- the safety verb, allowed also while viewing."""
         return self._checked({"cmd": "heater_off"})
 
-    def set_p_gain(self, p: int):
-        return self._checked({"cmd": "set_p_gain", "p": int(p)})
+    def set_mode(self, loop: int, mode):
+        return self._checked({"cmd": "set_mode", "loop": int(loop), "mode": mode})
 
-    def set_i_gain(self, i: int):
-        return self._checked({"cmd": "set_i_gain", "i": int(i)})
+    def set_pid(self, loop: int, p: float, i: float, d: float):
+        return self._checked({"cmd": "set_pid", "loop": int(loop), "p": float(p),
+                              "i": float(i), "d": float(d)})
 
-    def set_d_gain(self, d: int):
-        return self._checked({"cmd": "set_d_gain", "d": int(d)})
+    def set_manual_output(self, loop: int, percent: float):
+        return self._checked({"cmd": "set_manual_output", "loop": int(loop),
+                              "percent": float(percent)})
 
-    def set_pid(self, p: int, i: int, d: int):
-        return self._checked({"cmd": "set_pid", "p": int(p), "i": int(i), "d": int(d)})
+    def set_control_input(self, loop: int, inp: str):
+        return self._checked({"cmd": "set_control_input", "loop": int(loop),
+                              "input": str(inp)})
 
-    def set_pmax(self, watts: float):
-        return self._checked({"cmd": "set_pmax", "pmax_W": float(watts)})
+    def stream_start(self):
+        return self._checked({"cmd": "stream_start"}).get("stream_id")
 
-    def set_tmax(self, tmax_C: float):
-        return self._checked({"cmd": "set_tmax", "tmax_C": float(tmax_C)})
-
-    def set_sensor(self, sensor: str):
-        return self._checked({"cmd": "set_sensor", "sensor": str(sensor)})
+    def stream_stop(self):
+        return self._checked({"cmd": "stream_stop"}).get("stream")
 
     def shutdown(self):
         """Close the client. Does NOT stop the remote service."""
@@ -229,7 +222,7 @@ class Ls331Client(ControlClient):
                     if not (flipped and attempt == 1):
                         return {"ok": False, "error": "service did not respond (timeout)"}
         # Refused because another PC holds control: RAISE (ControlRefused),
-        # never a quiet {"ok": false} -- a script must not believe the heater
+        # never a quiet {"ok": false} -- a script must not believe the 331
         # did what it asked. Other failures keep their old error-dict shape.
         if not reply.get("ok", False):
             self._raise_refusal(reply)

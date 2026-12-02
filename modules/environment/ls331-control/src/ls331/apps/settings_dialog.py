@@ -1,16 +1,16 @@
-"""Settings dialog: edit every tunable, plus load/save config.
+"""Settings dialog: edit every tunable of this software, plus load/save config.
 
 Nothing here talks to hardware directly -- it edits the shared `cfg` object in
-place and then calls `heater.apply_config()` so the running brain (local or
-remote) picks the changes up. Applying NEVER changes the setpoint or switches
-the heater; the Controller tab's values are pushed to the TC200, and only the
-ones that differ from what the box already has. Values are grouped:
+place and then calls `apply_config()` so the running brain (local or remote)
+picks the changes up. Applying NEVER changes a setpoint, an output or anything
+stored in the 331 (those are the loop tabs' job). Values are grouped:
 
   Temperature -- what counts as "reached", and the pessimistic rate a scan's
                  timeout is derived from
-  Controller  -- settings stored IN the TC200 (sensor, PID, PMAX, TMAX)
-  Limits      -- the safety envelope every setpoint is clamped to
-  Hardware    -- serial port and start/stop behaviour (real backend)
+  Limits      -- the safety envelope every setpoint / range / rate is clamped to
+                 (only from the instrument's own PC when remote)
+  Hardware    -- VISA address, polling and stop behaviour (real backend)
+  Simulator   -- the simulated cryostat (bath, thermal link)
 """
 
 from __future__ import annotations
@@ -19,11 +19,10 @@ from dataclasses import fields as dataclass_fields
 
 from PySide6 import QtWidgets
 
-from ..config import (D_GAIN_RANGE, I_GAIN_RANGE, P_GAIN_RANGE, PMAX_MAX_W, PMAX_MIN_W,
-                      SENSORS, TMAX_MAX_C, TMAX_MIN_C, TSET_MAX_C, TSET_MIN_C, Config)
+from ..config import HEATER_RANGES, MOUT_RANGE, RAMP_RATE_RANGE_K_PER_MIN, Config
 
 #: every config group this dialog edits (gotcha #4: a new group goes here too)
-_GROUPS = ("temperature", "device", "limits", "hardware", "ui")
+_GROUPS = ("temperature", "limits", "hardware", "sim", "ui")
 
 
 # ---- little widget builders ------------------------------------------------
@@ -61,9 +60,9 @@ def _copy_config_into(dst: Config, src: Config) -> None:
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    def __init__(self, heater, cfg: Config, on_applied, parent=None):
+    def __init__(self, ctrl, cfg: Config, on_applied, parent=None):
         super().__init__(parent)
-        self.ctrl = heater
+        self.ctrl = ctrl
         self.cfg = cfg
         self.on_applied = on_applied
         self.setWindowTitle("Settings")
@@ -73,9 +72,9 @@ class SettingsDialog(QtWidgets.QDialog):
 
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._temperature_tab(), "Temperature")
-        tabs.addTab(self._device_tab(), "Controller")
         tabs.addTab(self._limits_tab(), "Limits")
         tabs.addTab(self._hardware_tab(), "Hardware")
+        tabs.addTab(self._sim_tab(), "Simulator")
         tabs.addTab(self._appearance_tab(), "Appearance")
 
         bar = QtWidgets.QHBoxLayout()
@@ -113,73 +112,78 @@ class SettingsDialog(QtWidgets.QDialog):
     def _temperature_tab(self):
         page, form = self._form_widget()
         t = self.cfg.temperature
-        self._add(form, "temperature", "tolerance_C", "Reached within",
-                  _dspin(t.tolerance_C, 0.0, 20.0, 2, 0.05, "°C"))
+        self._add(form, "temperature", "tolerance_K", "Reached within",
+                  _dspin(t.tolerance_K, 0.0, 50.0, 3, 0.01, "K"))
         self._add(form, "temperature", "stable_time_s", "Held for",
                   _dspin(t.stable_time_s, 0.0, 3600.0, 1, 1.0, "s"))
-        self._add(form, "temperature", "slowest_rate_C_per_min", "Slowest rate",
-                  _dspin(t.slowest_rate_C_per_min, 0.01, 100.0, 2, 0.5, "°C/min"))
-        form.addRow(_hint("REACHED = heater on, no sensor alarm, and the reading within the "
-                          "tolerance of the setpoint continuously for the hold time. This is "
-                          "the flag a scan waits on. The slowest rate only sets how long a scan "
-                          "may wait for one point: cooling is passive and slow."))
-        return page
-
-    def _device_tab(self):
-        page, form = self._form_widget()
-        d = self.cfg.device
-        self._add(form, "device", "sensor", "Sensor type", self._combo(SENSORS, d.sensor))
-        self._add(form, "device", "p_gain", "P gain", _ispin(d.p_gain, *P_GAIN_RANGE))
-        self._add(form, "device", "i_gain", "I gain", _ispin(d.i_gain, *I_GAIN_RANGE))
-        self._add(form, "device", "d_gain", "D gain", _ispin(d.d_gain, *D_GAIN_RANGE))
-        self._add(form, "device", "pmax_W", "Power limit (PMAX)",
-                  _dspin(d.pmax_W, PMAX_MIN_W, PMAX_MAX_W, 1, 0.5, "W"))
-        self._add(form, "device", "tmax_C", "Trip (TMAX)",
-                  _dspin(d.tmax_C, TMAX_MIN_C, TMAX_MAX_C, 1, 1.0, "°C"))
-        form.addRow(_hint("These live IN the TC200 and were read from it. Apply pushes the "
-                          "values you changed (the sensor only while the heater is off). The "
-                          "sensor MUST match the one wired -- a PT100 here -- or the controller "
-                          "misreads the temperature. Manual recipe: P 125, I and D 0, then a "
-                          "little I (< 10) to remove the offset."))
+        self._add(form, "temperature", "slowest_rate_K_per_min", "Slowest rate",
+                  _dspin(t.slowest_rate_K_per_min, 0.01, 100.0, 2, 0.5, "K/min"))
+        form.addRow(_hint("REACHED (per loop) = the loop's output on, its control input "
+                          "reading a valid temperature within the tolerance of the setpoint "
+                          "continuously for the hold time, and no ramp running. This is the "
+                          "flag a scan waits on. The slowest rate only sets how long a scan "
+                          "may wait for one point: cooling towards the bath is slow."))
         return page
 
     def _limits_tab(self):
         page, form = self._form_widget()
         lim = self.cfg.limits
-        self._add(form, "limits", "temperature_min_C", "Setpoint min",
-                  _dspin(lim.temperature_min_C, TSET_MIN_C, TSET_MAX_C, 1, 1.0, "°C"))
-        self._add(form, "limits", "temperature_max_C", "Setpoint max",
-                  _dspin(lim.temperature_max_C, TSET_MIN_C, TSET_MAX_C, 1, 1.0, "°C"))
-        self._add(form, "limits", "tmax_margin_C", "Stay below TMAX by",
-                  _dspin(lim.tmax_margin_C, 0.0, 50.0, 1, 0.5, "°C"))
-        self._add(form, "limits", "pmax_max_W", "Power limit max",
-                  _dspin(lim.pmax_max_W, PMAX_MIN_W, PMAX_MAX_W, 1, 0.5, "W"))
-        form.addRow(_hint("Every setpoint is clamped to min .. min(max, TMAX - margin). A "
-                          "setpoint AT TMAX trips the relay on the first overshoot. Set the "
-                          "power limit max to the heater's rating."))
+        self._add(form, "limits", "setpoint_min_K", "Setpoint min",
+                  _dspin(lim.setpoint_min_K, 0.0, 1500.0, 3, 1.0, "K"))
+        self._add(form, "limits", "setpoint_max_K", "Setpoint max",
+                  _dspin(lim.setpoint_max_K, 0.0, 1500.0, 3, 1.0, "K"))
+        self._add(form, "limits", "max_heater_range", "Highest heater range",
+                  self._combo(HEATER_RANGES, lim.max_heater_range))
+        lo, hi = RAMP_RATE_RANGE_K_PER_MIN
+        self._add(form, "limits", "ramp_rate_min_K_per_min", "Ramp rate min",
+                  _dspin(lim.ramp_rate_min_K_per_min, lo, hi, 1, 0.1, "K/min"))
+        self._add(form, "limits", "ramp_rate_max_K_per_min", "Ramp rate max",
+                  _dspin(lim.ramp_rate_max_K_per_min, lo, hi, 1, 1.0, "K/min"))
+        self._add(form, "limits", "manual_output_max_pct", "Manual output max",
+                  _dspin(lim.manual_output_max_pct, *MOUT_RANGE, 1, 5.0, "%"))
+        form.addRow(_hint("Every setpoint (both loops, sweeps too) is clamped to min..max; "
+                          "the heater range is capped at the highest range. Over the network "
+                          "these limits can only be changed from the instrument's own PC."))
         return page
 
     def _hardware_tab(self):
         page, form = self._form_widget()
         hw = self.cfg.hardware
-        self._add(form, "hardware", "port", "Serial port", QtWidgets.QLineEdit(hw.port))
-        self._add(form, "hardware", "baud", "Baud", _ispin(hw.baud, 1200, 921600))
-        self._add(form, "hardware", "timeout_s", "Reply timeout",
-                  _dspin(hw.timeout_s, 0.05, 10.0, 2, 0.1, "s"))
+        self._add(form, "hardware", "resource", "VISA address",
+                  QtWidgets.QLineEdit(hw.resource))
+        self._add(form, "hardware", "baud", "Baud (RS-232)", self._combo(
+            ["9600", "1200", "300"], hw.baud))
+        self._add(form, "hardware", "timeout_ms", "Reply timeout",
+                  _ispin(hw.timeout_ms, 100, 20000, "ms"))
+        self._add(form, "hardware", "command_gap_s", "Gap between commands",
+                  _dspin(hw.command_gap_s, 0.0, 1.0, 3, 0.01, "s"))
         self._add(form, "hardware", "poll_s", "Poll interval",
                   _dspin(hw.poll_s, 0.05, 10.0, 2, 0.1, "s"))
         self._add(form, "hardware", "settings_poll_s", "Re-read stored settings",
                   _dspin(hw.settings_poll_s, 0.5, 600.0, 1, 1.0, "s"))
-        self._add(form, "hardware", "stat_base", "Status byte base",
-                  self._combo(["16", "10"], hw.stat_base))
-        self._add(form, "hardware", "expected_sensor", "Sensor wired",
-                  self._combo(SENSORS, hw.expected_sensor))
+        self._add(form, "hardware", "ramp_poll_s", "Poll during a sweep",
+                  _dspin(hw.ramp_poll_s, 0.02, 5.0, 2, 0.05, "s"))
         off = QtWidgets.QCheckBox("Switch the heater OFF when the service stops")
-        off.setChecked(bool(hw.disable_on_shutdown))
-        self._add(form, "hardware", "disable_on_shutdown", "At stop", off)
-        form.addRow(_hint("Port settings are used by the real backend (--real) when the "
-                          "service STARTS. Starting only READS the box: the heater, the setpoint "
-                          "and the Controller tab are adopted, never written."))
+        off.setChecked(bool(hw.heater_off_on_shutdown))
+        self._add(form, "hardware", "heater_off_on_shutdown", "At stop", off)
+        form.addRow(_hint("The address is used by the real backend (--real) when the service "
+                          "STARTS: GPIB0::12::INSTR or ASRL5::INSTR (COM5; 7 data bits, odd "
+                          "parity fixed). Starting only READS the 331. By default stopping the "
+                          "service leaves it regulating as it was."))
+        return page
+
+    def _sim_tab(self):
+        page, form = self._form_widget()
+        sm = self.cfg.sim
+        self._add(form, "sim", "bath_K", "Bath temperature",
+                  _dspin(sm.bath_K, 0.3, 300.0, 2, 1.0, "K"))
+        self._add(form, "sim", "link_W_per_K", "Link to the bath",
+                  _dspin(sm.link_W_per_K, 0.001, 10.0, 3, 0.01, "W/K"))
+        self._add(form, "sim", "start_K", "Start temperature",
+                  _dspin(sm.start_K, 0.3, 500.0, 2, 1.0, "K"))
+        form.addRow(_hint("The simulated cryostat (no effect on a real 331). Applies when "
+                          "the simulator is next started: 4.2 K = liquid helium, 77 K = "
+                          "liquid nitrogen."))
         return page
 
     def _appearance_tab(self):
