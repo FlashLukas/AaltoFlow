@@ -64,7 +64,7 @@ now", 2026-12-01).
 
 | # | step | how | parameter / action ids |
 |---|---|---|---|
-| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100.retardation` / `pem100_T.retardation` 0.383, `signaloc_kerr.reference` / `signaloc_far.reference` "1f", `*.time_constant` "64 ms", `kepco.ramp_rate_current` 2 A/s, `kepco.output` 1 |
+| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100.retardation` / `pem100_T.retardation` 0.383, `signaloc_kerr.reference` / `signaloc_far.reference` "1f", `*.time_constant` "64 ms", `*.gain` "0 dB", `kepco.ramp_rate_current` 2 A/s, `kepco.output` 1 |
 | 2 | laser on, crystal free | `before_scan` call | `superk.emission_on`, `superk.release_crystal` |
 | 3 | wavelength | outer axis, **zip** ("step together") named `wavelength` | `superk.wavelength_1`, `pem100.wavelength`, `pem100_T.wavelength` |
 | 4 | dark current | `each_sweep` of `field`, edge start, every 1 | set `superk.rf` 0, delay 1 s, `record` `signaloc_kerr.dc` + `signaloc_far.dc` as `dark`, set `superk.rf` 1, delay 1 s |
@@ -92,8 +92,11 @@ connected instrument (laser power, PEM settings, gains ...).
    time constant or reference. Until they are set from the suite they are
    "unknown", the module then assumes the longest time constant (516 ms ->
    3.4 s per point) and the file cannot say what was measured. So the recipe
-   sets reference and time constant. The GAIN is left to the panel (a wrong
-   gain overloads; `overload` is recorded at every point) -- see questions.
+   sets reference, time constant AND gain: X, Y and R are reported as the
+   instrument outputs them, i.e. they scale with the gain, and the substrate
+   and film runs (section 4) must be on the same scale. 0 dB is the setting
+   least likely to overload on the film; `overload` is recorded at every
+   point -- see questions.
 3. **Retardation 0.383 waves in the conditions.** The MO formula assumes
    J0(2 pi 0.383) = 0. The old program never set it (the PEM panels did); a
    PEM that cannot reach it at a wavelength faults and the scan pauses instead
@@ -134,7 +137,43 @@ connected instrument (laser power, PEM settings, gains ...).
     parameter is `kepco.voltage` instead and the recipes must change -- see
     questions.
 
-## 4. Timing
+## 4. Reference substrate, then the film (GGG, then GGG/LuBiIG)
+
+The plan (Lukas, 2026-12-02): measure the same thing once on a bare GGG
+substrate as the reference, then on the GGG/LuBiIG films. The suite needs
+nothing new for it; what matters is that the two data sets subtract point by
+point:
+
+1. **One file for both runs.** Run the SAME recipe (`mo_spectrum.yaml`, or
+   `mo_loop.yaml` / `mo_mcd_spectrum.yaml`) for the substrate and for each
+   film. Then the wavelengths, the field points, the branch labels
+   (`field_segment`, `field_direction`) and the lock-in reference, time
+   constant and gain are identical by construction. Change an ADJUST value
+   only before the substrate run; if one changes later, measure the
+   substrate again.
+2. **Say which sample it is.** Before each run set the run info: `sample`
+   ("GGG substrate" / "GGG/LuBiIG #1" ...) and the same `series` for the set
+   that belongs together (e.g. "LuBiIG 2026-12"), so the catalogue finds the
+   reference and its films together (`where series = ...`). The file name can
+   carry it too (Save as).
+3. **Keep the lock-in phase.** X depends on the reference phase, and the old
+   analysis uses X. Do not autophase between the substrate and the film runs
+   (an autophase on the nearly field-independent substrate signal would set a
+   different phase than on the film). The phase of every run is in its file's
+   snapshot (`signaloc_*.phase`), so a difference is visible afterwards.
+4. **Realignment** after the sample change moves the DC level; that is what
+   the DC normalisation in the analysis is for, and the dark current is
+   recorded again in every run.
+5. **Field range for the film**: Bsat must be above the film's saturation
+   field in this geometry, so the "sat" branches really are saturated on the
+   film; the GGG reference then supplies the substrate's own field-linear
+   part at the same points.
+
+The reference is a manual repeat, not automated (Lukas, 2026-12-02): change
+the sample, set the run info, start the same file again. No queue, no pause
+step.
+
+## 5. Timing
 
 Measured on the simulators (2026-12-02, `run_mo_check.py --run`, real-time
 sims: superk, both PEMs, both Signalocs, kepco analog), plus the estimate for
@@ -155,7 +194,7 @@ The simulators do not couple the laser to the lock-ins: the sim's dark DC is
 the same as with light. The mechanics (RF off, wait, fresh reading, RF on)
 are what the sim run proves.
 
-## 5. Not covered yet
+## 6. Not covered yet
 
 - **The 2f (100 kHz) channels.** The old MO4 reads four lock-ins; the 2f pair
   (Kerr rotation / Faraday rotation channels) were two SR830 on GPIB. The MO
@@ -168,7 +207,7 @@ are what the sim run proves.
   it). Its live temperature can be added as a detector, or the snapshot at
   the start is enough.
 
-## 6. Open questions for Lukas
+## 7. Open questions for Lukas
 
 1. **Wavelengths**: range and step for MO and MCD (defaults 500-800 nm in
    20 nm / 10 nm). Above the gap too (830-1400 nm)?
@@ -188,7 +227,8 @@ are what the sim run proves.
    also at the end of each loop? Only stored (now), never subtracted live --
    OK?
 8. **Lock-in time constant and gain**: which time constant (64 ms set now) and
-   which gain should the scan set?
+   which gain (0 dB set now) -- one gain that does not overload on the
+   LuBiIG film and still resolves the GGG substrate?
 9. **Laser emission at the end** of a scan: leave on (now) or switch off?
    And is switching it ON from the before_scan routine wanted, or should the
    person switch it on and the scan only refuse to start without it?
@@ -202,7 +242,7 @@ are what the sim run proves.
 12. **The 2f channels**: will the two SR830 get instances on the MO PC (then
     the recipes get their detectors), or is the 2f signal no longer measured?
 
-## 7. Checking the recipes
+## 8. Checking the recipes
 
 - Offline (no services): `uv run pytest -q tests/test_mo_recipes.py` in
   scan-core. It validates every rig recipe against a snapshot of the modules'

@@ -18,9 +18,10 @@
 #   ONCE, BEFORE THE SCAN
 #   1. Conditions (`fixed`): RF on, both PEMs at 0.383 waves (J0 = 0, the
 #      retardation the MO formula assumes), both lock-ins on 1f with a known
-#      time constant (the Signaloc cannot report its settings, so the scan sets
-#      them -- otherwise its settle wait is unknown), the magnet ramp rate, and
-#      the magnet output on.
+#      time constant and gain (the Signaloc cannot report its settings, so the
+#      scan sets them -- otherwise its settle wait is unknown and X/Y could be
+#      on a different scale from one run to the next), the magnet ramp rate,
+#      and the magnet output on.
 #   2. before_scan routine: laser emission on (makes the scan the owner, so
 #      closing a GUI cannot cut the beam mid-scan) and release any crystal pin
 #      (so the wavelength list may cross from VIS/nIR to nIR/IR).
@@ -55,8 +56,16 @@
 # on. So the default list stops at 800 nm (the old default 500..820 step 20
 # would have hit 820).
 #
+# SUBSTRATE, THEN FILM: run this SAME file twice -- first on the bare GGG
+# substrate (the reference), then on the GGG/LuBiIG film -- and change only the
+# run info (sample) in between. Same file = same wavelengths, same field
+# points and branches, same lock-in settings, so the two cubes subtract point
+# by point. Do not autophase between the two runs (X depends on the phase);
+# the phase of each run is in its file's snapshot.
+#
 # Values to adjust (marked ADJUST): wavelength list, Bmax / Bsat and the
-# point counts, time constant, ramp rate.
+# point counts, time constant, gain, ramp rate. Change them BEFORE the
+# substrate run, never between substrate and film.
 # =============================================================================
 name: mo_spectrum
 comment: >-
@@ -73,6 +82,8 @@ fixed:
   signaloc_far.reference: 1f            # 50 kHz = the old "Faraday 50k" channel
   signaloc_kerr.time_constant: 64 ms    # ADJUST; settle = 6.6 tau = 0.42 s/point
   signaloc_far.time_constant: 64 ms
+  signaloc_kerr.gain: 0 dB              # ADJUST; X, Y, R scale with it -- keep it
+  signaloc_far.gain: 0 dB               # the SAME for substrate and film
   kepco.ramp_rate_current: 2.0          # A/s, ADJUST to what the coil takes
   kepco.output: 1                       # drive the programming input
 

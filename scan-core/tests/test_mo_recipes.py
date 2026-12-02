@@ -169,11 +169,15 @@ def test_dark_current_then_light_back_then_magnet_to_zero(path, mo_registry):
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)
 def test_the_lock_in_settings_the_signaloc_cannot_report_are_set(path, mo_registry):
     # Without them the Signaloc's settle wait is unknown (it assumes 516 ms,
-    # 3.4 s per point) and the file would not say what was measured.
+    # 3.4 s per point) and the file would not say what was measured. The GAIN
+    # too: X, Y, R scale with it, and a substrate run and a film run made with
+    # the same file must be on the same scale to be subtracted (Lukas,
+    # 2026-12-02: GGG reference first, then the GGG/LuBiIG films).
     fixed = Recipe.load(path, registry=mo_registry).fixed
     for li in ("signaloc_kerr", "signaloc_far"):
         assert fixed[f"{li}.reference"] == "1f"
         assert f"{li}.time_constant" in fixed
+        assert f"{li}.gain" in fixed
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)

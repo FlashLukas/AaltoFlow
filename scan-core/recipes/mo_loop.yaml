@@ -21,7 +21,9 @@
 #   4. after_scan: magnet to 0 A, output off. Laser emission left on.
 #
 # ADJUST: the wavelength (all three lines must agree), the number of loops,
-# Bmax / Bsat / points, the time constant, the ramp rate.
+# Bmax / Bsat / points, the time constant, the gain, the ramp rate.
+# Substrate, then film: run the same file on the GGG substrate and then on the
+# film, changing only the run info (sample) -- see mo_spectrum.yaml.
 # =============================================================================
 name: mo_loop
 comment: >-
@@ -40,6 +42,8 @@ fixed:
   signaloc_far.reference: 1f
   signaloc_kerr.time_constant: 64 ms    # ADJUST
   signaloc_far.time_constant: 64 ms
+  signaloc_kerr.gain: 0 dB              # ADJUST; X, Y, R scale with it -- keep it
+  signaloc_far.gain: 0 dB               # the SAME for substrate and film
   kepco.ramp_rate_current: 2.0          # A/s, ADJUST
   kepco.output: 1
 
