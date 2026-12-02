@@ -126,10 +126,16 @@ def _text(v) -> str:
 
 
 def _byte(v) -> int:
-    """A single `char` field (SENSORINFO.nColorMode) -> int."""
+    """A single `char` field (SENSORINFO.nColorMode) -> int.
+
+    pyueye hands such a field back as its own c_char OBJECT whose .value is
+    bytes (b'\\x02' for a Bayer colour sensor). Seen on the MO PC's UI124xSE-C
+    (2026-12-02): int(b'\\x02') raised and the service could not start, so
+    unwrap .value FIRST, then take the byte."""
+    v = getattr(v, "value", v)
     if isinstance(v, (bytes, bytearray)):
         return v[0] if v else 0
-    return int(getattr(v, "value", v))
+    return int(v)
 
 
 class UeyeCamera:

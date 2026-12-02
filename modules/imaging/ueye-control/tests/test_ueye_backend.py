@@ -136,3 +136,19 @@ def test_a_full_snapshot_through_the_brain(monkeypatch):
     assert st.acq_id == n and not st.acquiring and st.sample["acq_id"] == n
     assert np.array_equal(brain._frame("sample")[0], fake.expected())
     brain.shutdown()
+
+
+def test_colour_mode_byte_from_a_pyueye_c_char():
+    # Found on the MO PC's UI124xSE-C (2026-12-02): pyueye hands
+    # SENSORINFO.nColorMode back as its own c_char OBJECT whose .value is
+    # bytes (b'\x02' = Bayer colour). _byte() turned that into int(b'\x02')
+    # and the real service could not start.
+    from ueye.backends.ueye import _byte
+
+    class CChar:                                   # what pyueye returns
+        def __init__(self, raw):
+            self.value = raw
+    assert _byte(CChar(b"\x02")) == 2              # colour (Bayer)
+    assert _byte(CChar(b"\x01")) == 1              # monochrome
+    assert _byte(b"\x02") == 2                     # plain bytes still work
+    assert _byte(3) == 3                           # and a plain int
