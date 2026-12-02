@@ -240,14 +240,23 @@ class NktpSuperK:
         crystal = int(crystal)
         if self.read_crystal() == crystal:
             return                                   # already there: touch nothing
-        if self.read_rf():
-            raise NKTError("RF power must be off before the crystal is changed")
         # WAIT after RF off (found on the MO laser, 2026-12-02): the SELECT
         # NAKed (result 4) a write of 1 to its RF switch right after RF had been
-        # switched off -- the RF register reads 0 at once, but the driver is
-        # still running down. The old MO program, which switched this laser
-        # for years, waited 1 s between RF off and the switch write.
+        # switched off -- the driver is still running down. The old MO program,
+        # which switched this laser for years, waited 1 s between RF off and
+        # the switch write. The wait comes BEFORE the RF check below: on the
+        # laser the RF register itself can still read 1 right after the off
+        # write (seen on the second retest, 2026-12-02), and the check then
+        # refused a switch that the brain had correctly prepared.
         self._sleep(self.rf_off_settle_s)
+        if self.read_rf():
+            raise NKTError("RF power must be off before the crystal is changed")
+        # The range the driver reports for the crystal we LEAVE: after the
+        # switch, 34h/35h may still hold it for a moment (see _await_range).
+        try:
+            old_range = self.read_crystal_range()
+        except NKTError:
+            old_range = None
         house, slot = divmod(crystal - 1, 2)         # which SELECT, which crystal in it
         errors = []
         if 0 <= house < len(self.select_addrs):
@@ -259,6 +268,7 @@ class NktpSuperK:
             # (before, a NAK ended the attempt at the first position).
             for pos in (slot, 1 - slot):
                 if self._write_switch(addr, pos, errors) and self._await_crystal(crystal):
+                    self._await_range(old_range)
                     return
         got = self.read_crystal()
         if errors:
@@ -274,6 +284,28 @@ class NktpSuperK:
     rf_off_settle_s = 1.0
     switch_retry_s = 2.0
     switch_readback_s = 1.0
+    range_readback_s = 2.0
+
+    def _await_range(self, old_range) -> None:
+        """Wait up to range_readback_s for the driver's min/max wavelength
+        (34h/35h) to stop reporting the crystal we just LEFT.
+
+        Found on the MO laser (2026-12-02): 75h already said crystal 1 after
+        a switch back from nIR/IR, but 34h/35h still read 830..1400 nm, so the
+        brain clamped a 600 nm line to 830 nm on the VIS-nIR crystal (whose
+        range is 500..810 nm). The caller reads the range right after this
+        returns. If it never changes (two crystals with the same range, or a
+        driver that is slow), we give up quietly after the timeout."""
+        if old_range is None:
+            return
+        deadline = time.monotonic() + self.range_readback_s
+        while time.monotonic() < deadline:
+            try:
+                if self.read_crystal_range() != old_range:
+                    return
+            except NKTError:
+                pass
+            self._sleep(0.05)
 
     @staticmethod
     def _sleep(seconds: float) -> None:
