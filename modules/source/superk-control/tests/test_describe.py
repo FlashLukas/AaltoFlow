@@ -63,6 +63,7 @@ def test_every_line_is_a_flat_control_with_an_indexed_settle(laser):
 
 
 def test_wavelength_limits_follow_the_crystal_and_revision_moves(laser):
+    laser.cfg.filters.auto_switch = False      # per-crystal limits
     m0 = build_manifest(laser)
     wl = _by_id(m0)["wavelength_1"]
     assert (wl["min"], wl["max"]) == laser.wavelength_range() == (500.0, 900.0)

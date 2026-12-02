@@ -143,6 +143,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self._add(form, "filters", "max_nm", "Max (nm)", QtWidgets.QLineEdit(f.max_nm))
         self._add(form, "filters", "crystal", "Crystal no. (NKT)",
                   QtWidgets.QLineEdit(f.crystal))
+        self._add(form, "filters", "auto_switch", "Auto crystal",
+                  _check(f.auto_switch, "a wavelength outside the active crystal "
+                                        "selects the one that covers it"))
+        self._add(form, "filters", "switch_settle_s", "Settle after switch",
+                  _dspin(f.switch_settle_s, 0, 120, 1, 1.0, "s"))
         form.addRow(_hint("One entry per AOTF crystal, comma-separated, same order in "
                           "every row. The single RF driver drives one crystal at a "
                           "time; its range limits every line. On the real laser the "

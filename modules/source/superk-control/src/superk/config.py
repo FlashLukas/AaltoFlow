@@ -112,6 +112,21 @@ class Filters:
     min_nm: str = "500,800,1100"
     max_nm: str = "900,1400,2000"
     crystal: str = "1,2,4"
+    # AUTO CRYSTAL (2026-12-02). True: a line wavelength outside the ACTIVE
+    # crystal but inside another crystal of this table SELECTS that crystal
+    # first (RF off -> select -> lines re-sent -> RF back on, the same safe
+    # sequence as the Crystal control), so a 500 -> 1000 nm spectrum scan
+    # really gets 1000 nm instead of being clamped at 900 nm with a warn event
+    # nobody sees during a scan. Where two ranges overlap the active crystal is
+    # kept (no needless switch). A wavelength in NO crystal is still clamped.
+    # Lukas's old MO program switched at 828 nm the same way.
+    # False: the old behaviour -- every wavelength clamped to the active crystal.
+    auto_switch: bool = True
+    # After a crystal switch the light is not usable for a while (the old MO
+    # program waited 10 s before measuring). Until this many seconds after a
+    # switch, status `crystal_settled` is False and a scan's wavelength / crystal
+    # settle keeps waiting. # VERIFY on the instrument how long it really takes.
+    switch_settle_s: float = 10.0
 
 
 @dataclass

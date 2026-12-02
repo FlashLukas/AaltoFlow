@@ -608,12 +608,30 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.filter_combo.blockSignals(True)
                 self.filter_combo.setCurrentIndex(i)
                 self.filter_combo.blockSignals(False)
-        rng = (s.filter_min_nm, s.filter_max_nm)
+        # The spin boxes take what a line may be SET to: the active crystal,
+        # or in AUTO CRYSTAL mode the whole table (a set outside the active
+        # crystal selects another one; the service does it, not this GUI).
+        rng = (getattr(s, "limit_min_nm", 0.0), getattr(s, "limit_max_nm", 0.0))
+        if not rng[1] > rng[0]:
+            rng = (s.filter_min_nm, s.filter_max_nm)
         if rng != self._range and rng[1] > rng[0]:
             self._range = rng
             for sp in [self.wl1_spin] + list(self.line_wl.values()):
                 sp.setRange(*rng)
-            self.range_label.setText(f"{s.filter or '--'}: {rng[0]:g} - {rng[1]:g} nm")
+        # the crystal line: name, its range, auto mode, and the settle after
+        # a switch (light not usable yet) as a countdown
+        text = f"{s.filter or '--'}: {s.filter_min_nm:g} - {s.filter_max_nm:g} nm"
+        if getattr(s, "auto_crystal", False):
+            text += "  |  auto crystal"
+        settling = not getattr(s, "crystal_settled", True)
+        if settling:
+            text += f"  |  settling {getattr(s, 'switch_remaining_s', 0.0):.1f} s"
+        if text != self.range_label.text():
+            self.range_label.setText(text)
+        if settling != getattr(self, "_settling_shown", None):
+            self._settling_shown = settling
+            self.range_label.setStyleSheet(
+                f"color:{COLORS['accent'] if settling else COLORS['muted']};")
 
         # The input boxes start from the presets; the first time the laser is
         # seen they are filled with what it is REALLY set to (the service

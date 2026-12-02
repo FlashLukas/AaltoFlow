@@ -60,9 +60,16 @@ def test_window_builds_and_drives_the_laser(app):
         win._emission_on(confirm=False)
         assert "refused" in win.log.toPlainText()
 
-        # switching crystal from the combo moves the spin box ranges
+        # switching crystal from the combo shows the crystal; with auto
+        # crystal (the default) the spin boxes span the whole table
         win._set_filter(2)                   # IR
         _pump(app, 0.2)
+        win._refresh()
+        assert win.range_label.text().startswith("IR: 1100 - 2000 nm")
+        assert "auto crystal" in win.range_label.text()
+        assert (win.wl1_spin.minimum(), win.wl1_spin.maximum()) == (500.0, 2000.0)
+        # per-crystal mode: the spin boxes follow the active crystal
+        cfg.filters.auto_switch = False
         win._refresh()
         assert win.wl1_spin.minimum() == 1100.0
         win.spectrum._tick()

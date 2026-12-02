@@ -370,7 +370,9 @@ def test_amplitude_clamped(rig):
 
 
 def test_wavelength_clamped_to_active_crystal(rig):
+    """Per-crystal mode (filters.auto_switch off): every set is clamped."""
     laser, _, events = rig
+    laser.cfg.filters.auto_switch = False
     lo, hi = laser.wavelength_range()           # VIS-nIR 500..900
     laser.set_wavelength(1, 1500.0)
     assert wait_for(lambda: laser.status().wavelength_nm[0] == hi)

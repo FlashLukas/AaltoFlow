@@ -74,6 +74,13 @@ class RemoteStatus:
         self.ramp_line = int(d.get("ramp_line") or 0)
         self.ramp_target_nm = float(d.get("ramp_target_nm") or 0.0)
         self.ramp_rate_nm_per_s = float(d.get("ramp_rate_nm_per_s") or 0.0)
+        # auto crystal + the settle after a switch (an older service: off/settled)
+        self.auto_crystal = bool(d.get("auto_crystal", False))
+        self.crystal_settled = bool(d.get("crystal_settled", True))
+        self.switch_remaining_s = float(d.get("switch_remaining_s") or 0.0)
+        self.wavelength_settled = d.get("wavelength_settled", [True] * N_LINES)
+        self.limit_min_nm = float(d.get("limit_min_nm", self.filter_min_nm) or 0.0)
+        self.limit_max_nm = float(d.get("limit_max_nm", self.filter_max_nm) or 0.0)
         self.describe_rev = d.get("describe_rev")
 
 
@@ -158,6 +165,11 @@ class SuperkClient(ControlClient):
     def wavelength_range(self) -> tuple[float, float]:
         s = self.status()
         return s.filter_min_nm, s.filter_max_nm
+
+    def wavelength_limits(self) -> tuple[float, float]:
+        """What a line may be set to (the whole crystal table in auto mode)."""
+        s = self.status()
+        return s.limit_min_nm, s.limit_max_nm
 
     def set_emission(self, on: bool):
         d = {"cmd": "set_emission", "on": bool(on)}
