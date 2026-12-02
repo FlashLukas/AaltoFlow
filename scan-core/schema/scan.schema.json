@@ -7,8 +7,8 @@
     "comment": {"type": "string"},
     "fixed": {
       "type": "object",
-      "description": "parameter_id -> value, set ONCE before sweeping (constant context)",
-      "additionalProperties": {"type": "number"}
+      "description": "parameter_id -> value, set ONCE before sweeping (constant context): a number, or -- for an enum / string knob (a lock-in's time constant '64 ms', its reference '1f') -- one of its options as text, as in an array axis",
+      "additionalProperties": {"type": ["number", "string", "boolean"]}
     },
     "axes": {
       "type": "array",

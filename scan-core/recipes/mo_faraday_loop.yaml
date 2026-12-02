@@ -1,0 +1,111 @@
+# =============================================================================
+# MO FARADAY LOOP -- Faraday hysteresis loops at ONE wavelength (MO spectrometer)
+# =============================================================================
+# The same beam path, instruments and steps as mo_faraday_spectrum.yaml (read
+# that header for the full explanation), at one wavelength, with the loop
+# repeated N times (each loop kept in the file, so drift between loops stays
+# visible; average them in the viewer). Timing and open questions:
+# docs/MO_SPECTROMETER_PROCEDURE.md.
+#
+# Step by step:
+#   1. Conditions: the wavelength (laser line 1 AND the PEM, set once), RF on,
+#      PEM at 0.383 waves, Signaloc on 1f (ellipticity) and SR830 on 2f
+#      (rotation, external reference) with known time constants and gain,
+#      magnet ramp rate, magnet output on.
+#   2. before_scan: laser emission on, crystal pin released.
+#   3. For every loop (outer axis "loop", a repeat):
+#      a. dark: RF off, 1 s, fresh readings of both lock-ins (stored as
+#         <id>_dark, one per loop), RF on, 1 s;
+#      b. the field loop +Bmax -> -Bmax -> +Bmax, 49 points, dense in
+#         saturation; both lock-ins read fresh and settled at every point.
+#   4. after_scan: magnet to 0 A, output off. Laser emission left on.
+#
+# Substrate, then film: run the same file on the GGG substrate and then on the
+# film, changing only the run info (sample).
+#
+# ADJUST: the wavelength (both lines must agree), the number of loops,
+# Bmax / Bsat / points, time constants, gain, ramp rate.
+# =============================================================================
+name: mo_faraday_loop
+comment: >-
+  Faraday hysteresis loops at one wavelength: laser + PEM T at 633 nm, N closed
+  field loops +Bmax -> -Bmax -> +Bmax read on the Signaloc (1f, ellipticity)
+  and the SR830 (2f, rotation), dark readings before every loop. Raw data
+  only; see docs/MO_SPECTROMETER_PROCEDURE.md.
+
+fixed:
+  superk.wavelength_1: 633.0            # ADJUST (nm) -- keep both equal
+  pem100_T.wavelength: 633.0
+  superk.rf: 1
+  pem100_T.retardation: 0.383
+  signaloc.reference: 1f
+  signaloc.time_constant: 64 ms         # ADJUST
+  signaloc.gain: 0 dB                   # ADJUST
+  sr830.ref_source: external
+  sr830.harmonic: 2
+  sr830.time_constant: 100 ms           # ADJUST
+  sr830.slope: 12 dB/oct
+  kepco.ramp_rate_current: 2.0          # A/s, ADJUST
+  kepco.output: 1
+
+axes:
+  - {type: repeat, num: 3, name: loop}  # ADJUST: how many loops
+  - type: linear
+    param: kepco.current
+    name: field
+    segments:                           # ADJUST Bmax / Bsat / points
+      - {start: 2.0,  stop: 1.0,  num: 11}
+      - {start: 1.0,  stop: 0.0,  num: 3}
+      - {start: 0.0,  stop: -1.0, num: 3}
+      - {start: -1.0, stop: -2.0, num: 11}
+      - {start: -2.0, stop: -1.0, num: 11}
+      - {start: -1.0, stop: 0.0,  num: 3}
+      - {start: 0.0,  stop: 1.0,  num: 3}
+      - {start: 1.0,  stop: 2.0,  num: 11}
+
+detectors:
+  - signaloc.x
+  - signaloc.y
+  - signaloc.r
+  - signaloc.theta
+  - signaloc.dc
+  - signaloc.overload
+  - sr830.x
+  - sr830.y
+  - sr830.r
+  - sr830.theta
+  - sr830.aux1
+  - sr830.overload
+
+hooks:
+  - when: before_scan
+    action: call
+    on_error: stop
+    args:
+      steps:
+        - action: superk.emission_on
+        - action: superk.release_crystal
+  - when: each_sweep                        # = before every loop
+    axis: field
+    edge: start
+    every: 1
+    on_error: stop
+    action: call
+    args:
+      steps:
+        - set: {superk.rf: 0}
+        - delay: {seconds: 1.0}
+        - record:
+            detectors: [signaloc.dc, signaloc.x, signaloc.y, sr830.x, sr830.y, sr830.aux1]
+            name: dark
+        - set: {superk.rf: 1}
+        - delay: {seconds: 1.0}
+  - when: after_scan
+    action: call
+    on_error: continue
+    args:
+      steps:
+        - set: {kepco.current: 0.0}
+        - set: {kepco.output: 0}
+
+output: {dir: ., basename: mo_faraday_loop, format: netcdf}
