@@ -38,13 +38,13 @@ fixed:
   pem100_T.wavelength: 633.0
   superk.rf: 1
   pem100_T.retardation: 0.383
-  signaloc.reference: 1f
-  signaloc.time_constant: 64 ms         # ADJUST
-  signaloc.gain: 0 dB                   # ADJUST
-  sr830.ref_source: external
-  sr830.harmonic: 2
-  sr830.time_constant: 100 ms           # ADJUST
-  sr830.slope: 12 dB/oct
+  signaloc_2.reference: 1f
+  signaloc_2.time_constant: 64 ms         # ADJUST
+  signaloc_2.gain: 0 dB                   # ADJUST
+  sr830_2.ref_source: external
+  sr830_2.harmonic: 2
+  sr830_2.time_constant: 100 ms           # ADJUST
+  sr830_2.slope: 12 dB/oct
   kepco_analog.ramp_rate_current: 2.0          # A/s, ADJUST
   kepco_analog.output: 1
 
@@ -64,18 +64,18 @@ axes:
       - {start: 1.0,  stop: 2.0,  num: 11}
 
 detectors:
-  - signaloc.x
-  - signaloc.y
-  - signaloc.r
-  - signaloc.theta
-  - signaloc.dc
-  - signaloc.overload
-  - sr830.x
-  - sr830.y
-  - sr830.r
-  - sr830.theta
-  - sr830.aux1
-  - sr830.overload
+  - signaloc_2.x
+  - signaloc_2.y
+  - signaloc_2.r
+  - signaloc_2.theta
+  - signaloc_2.dc
+  - signaloc_2.overload
+  - sr830_2.x
+  - sr830_2.y
+  - sr830_2.r
+  - sr830_2.theta
+  - sr830_2.aux1
+  - sr830_2.overload
 
 hooks:
   - when: before_scan
@@ -96,7 +96,7 @@ hooks:
         - set: {superk.rf: 0}
         - delay: {seconds: 1.0}
         - record:
-            detectors: [signaloc.dc, signaloc.x, signaloc.y, sr830.x, sr830.y, sr830.aux1]
+            detectors: [signaloc_2.dc, signaloc_2.x, signaloc_2.y, sr830_2.x, sr830_2.y, sr830_2.aux1]
             name: dark
         - set: {superk.rf: 1}
         - delay: {seconds: 1.0}

@@ -1,6 +1,6 @@
 """The MO spectrometer's scan definitions (recipes/mo_*.yaml) stay loadable.
 
-A recipe names parameters by id ("signaloc.dc"), and those ids belong to
+A recipe names parameters by id ("signaloc_2.dc"), and those ids belong to
 the MODULES. So every rig recipe is validated against a registry built from
 the modules' own `describe` -- a snapshot of it in tests/data/mo_describe.json,
 taken from the real services by `run_mo_check.py --save-describe` (run that
@@ -38,8 +38,9 @@ SIM_ONLY = {"mo_dark_current.yaml"}                  # the simulator example
 RIG = [p for p in RECIPES if p.name not in SIM_ONLY]
 
 # the MO PC's instances: parameter prefix -> module key
-INSTANCES = {"superk": "superk", "pem100_T": "pem100", "signaloc": "signaloc",
-             "sr830": "sr830", "kepco_analog": "kepco"}
+# (the Faraday pair: sr830_2 = GPIB 8, the old "Lock-In 4"; signaloc_2, see the doc)
+INSTANCES = {"superk": "superk", "pem100_T": "pem100", "signaloc_2": "signaloc",
+             "sr830_2": "sr830", "kepco_analog": "kepco"}
 
 
 class _Offline:
@@ -156,7 +157,7 @@ def test_dark_current_then_light_back_then_magnet_to_zero(path, mo_registry):
     # both lock-ins without light: the Signaloc's DC (detector offset) and what
     # reaches each lock-in's X/Y without light, plus the intensity monitor
     assert set(steps[2]["record"]["detectors"]) == {
-        "signaloc.dc", "signaloc.x", "signaloc.y", "sr830.x", "sr830.y", "sr830.aux1"}
+        "signaloc_2.dc", "signaloc_2.x", "signaloc_2.y", "sr830_2.x", "sr830_2.y", "sr830_2.aux1"}
     assert steps[2]["record"]["name"] == "dark"
     # the light is on for the measurement itself
     assert recipe.fixed["superk.rf"] == 1
@@ -174,21 +175,21 @@ def test_the_lock_in_settings_the_signaloc_cannot_report_are_set(path, mo_regist
     # the same file must be on the same scale to be subtracted (Lukas,
     # 2026-12-02: GGG reference first, then the GGG/LuBiIG films).
     fixed = Recipe.load(path, registry=mo_registry).fixed
-    assert fixed["signaloc.reference"] == "1f"          # ellipticity
-    assert "signaloc.time_constant" in fixed
-    assert "signaloc.gain" in fixed
+    assert fixed["signaloc_2.reference"] == "1f"          # ellipticity
+    assert "signaloc_2.time_constant" in fixed
+    assert "signaloc_2.gain" in fixed
     # The SR830 locks to the PEM's 1f reference output and reads its SECOND
     # harmonic (rotation); its own settle wait follows time constant + slope.
-    assert fixed["sr830.ref_source"] == "external"
-    assert fixed["sr830.harmonic"] == 2
-    assert "sr830.time_constant" in fixed and "sr830.slope" in fixed
+    assert fixed["sr830_2.ref_source"] == "external"
+    assert fixed["sr830_2.harmonic"] == 2
+    assert "sr830_2.time_constant" in fixed and "sr830_2.slope" in fixed
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)
 def test_both_lock_ins_are_recorded(path, mo_registry):
     dets = set(Recipe.load(path, registry=mo_registry).detectors)
-    assert {"signaloc.x", "signaloc.y", "signaloc.dc"} <= dets      # 1f
-    assert {"sr830.x", "sr830.y", "sr830.aux1"} <= dets             # 2f + monitor
+    assert {"signaloc_2.x", "signaloc_2.y", "signaloc_2.dc"} <= dets      # 1f
+    assert {"sr830_2.x", "sr830_2.y", "sr830_2.aux1"} <= dets             # 2f + monitor
 
 
 @pytest.mark.parametrize("path", RIG, ids=lambda p: p.name)

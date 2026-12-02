@@ -23,8 +23,8 @@ large-area balanced photoreceiver -> two lock-ins on the PEM's reference:
 
 | lock-in | module id | harmonic | measures |
 |---|---|---|---|
-| Hinds Signaloc | `signaloc` | 1f (~50 kHz) | ellipticity, ~ 2 J1(A) eta |
-| Stanford SR830 | `sr830` | 2f (~100 kHz) | rotation, ~ 2 J2(A) theta |
+| Hinds Signaloc | `signaloc_2` | 1f (~50 kHz) | ellipticity, ~ 2 J1(A) eta |
+| Stanford SR830 (GPIB 8) | `sr830_2` | 2f (~100 kHz) | rotation, ~ 2 J2(A) theta |
 
 A = 2 pi x 0.383 waves (the PEM's retardation amplitude), chosen so that
 J0(A) = 0: the DC then carries no PEM term and normalises the signal. This is
@@ -82,16 +82,16 @@ yet ("not now", 2026-12-01).
 
 | # | step | how | parameter / action ids |
 |---|---|---|---|
-| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100_T.retardation` 0.383, `signaloc.reference` "1f", `signaloc.time_constant` "64 ms", `signaloc.gain` "0 dB", `sr830.ref_source` "external", `sr830.harmonic` 2, `sr830.time_constant` "100 ms", `sr830.slope` "12 dB/oct", `kepco_analog.ramp_rate_current` 2 A/s, `kepco_analog.output` 1 |
+| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100_T.retardation` 0.383, `signaloc_2.reference` "1f", `signaloc_2.time_constant` "64 ms", `signaloc_2.gain` "0 dB", `sr830_2.ref_source` "external", `sr830_2.harmonic` 2, `sr830_2.time_constant` "100 ms", `sr830_2.slope` "12 dB/oct", `kepco_analog.ramp_rate_current` 2 A/s, `kepco_analog.output` 1 |
 | 2 | laser on, crystal free | `before_scan` call | `superk.emission_on`, `superk.release_crystal` |
 | 3 | wavelength | outer axis, **zip** ("step together") named `wavelength` | `superk.wavelength_1`, `pem100_T.wavelength` |
-| 4 | dark readings | `each_sweep` of `field`, edge start, every 1 | set `superk.rf` 0, delay 1 s, `record` `signaloc.dc`, `signaloc.x`, `signaloc.y`, `sr830.x`, `sr830.y`, `sr830.aux1` as `dark`, set `superk.rf` 1, delay 1 s |
+| 4 | dark readings | `each_sweep` of `field`, edge start, every 1 | set `superk.rf` 0, delay 1 s, `record` `signaloc_2.dc`, `signaloc_2.x`, `signaloc_2.y`, `sr830_2.x`, `sr830_2.y`, `sr830_2.aux1` as `dark`, set `superk.rf` 1, delay 1 s |
 | 5 | field loop | inner axis `field`, 8 `segments` | `kepco_analog.current` (A) |
-| 6 | read | detectors, fresh acquire of both lock-ins per point | `signaloc.{x,y,r,theta,dc,overload}`, `sr830.{x,y,r,theta,aux1,overload}` |
+| 6 | read | detectors, fresh acquire of both lock-ins per point | `signaloc_2.{x,y,r,theta,dc,overload}`, `sr830_2.{x,y,r,theta,aux1,overload}` |
 | 7 | safe end | `after_scan` call (also after an Abort or an error) | set `kepco_analog.current` 0, then `kepco_analog.output` 0 |
 
 What lands in the `.nc` file: every detector over `(wavelength, field)`; the
-dark values (`signaloc.dc_dark`, `signaloc.x_dark`, ..., `sr830.aux1_dark`)
+dark values (`signaloc_2.dc_dark`, `signaloc_2.x_dark`, ..., `sr830_2.aux1_dark`)
 over `(wavelength)`; the coordinates `field_segment` and `field_direction`
 (+1 / -1: which branch of the loop a point is on); the PEM wavelength as a
 coordinate of the zip; the conditions as scalar coordinates; and the snapshot
@@ -125,19 +125,19 @@ before every loop.
    reference output (1f) goes to the SR830's REF IN and the SR830 detects at
    2f. Its upper limit is 102 kHz, so 2f of a ~50 kHz PEM fits, barely. If
    the PEM's 2f reference output is used instead, the recipe needs
-   `sr830.harmonic: 1` -- see questions.
+   `sr830_2.harmonic: 1` -- see questions.
 4. **Retardation 0.383 waves in the conditions.** The MO formula assumes
    J0(2 pi 0.383) = 0. The old program never set it (the PEM panel did); a
    PEM that cannot reach it at a wavelength faults and the scan pauses instead
    of measuring at a wrong retardation.
 5. **The intensity for the normalisation.** The old analysis divides by the DC
    (minus dark). A balanced receiver's difference output has (almost) no DC --
-   that is the point of balancing -- so `signaloc.dc` on it is not the
+   that is the point of balancing -- so `signaloc_2.dc` on it is not the
    intensity. The receiver's monitor (or one photodiode's DC) output is. The
-   recipes record `sr830.aux1` (SR830 AUX IN 1) for it, at every point and in
+   recipes record `sr830_2.aux1` (SR830 AUX IN 1) for it, at every point and in
    the dark. Decided (Lukas, 2026-12-02): assume the monitor is on AUX IN 1;
-   he checks the wiring. If it is elsewhere, change `sr830.aux1` in the two
-   files (detectors + dark record). `signaloc.dc` stays recorded (it shows how well the bridge is
+   he checks the wiring. If it is elsewhere, change `sr830_2.aux1` in the two
+   files (detectors + dark record). `signaloc_2.dc` stays recorded (it shows how well the bridge is
    balanced).
 6. **Settling instead of fixed delays.** Field: `kepco_analog.current` is settled when
    the ramp has finished. Lock-ins: both are triggered together and the point
@@ -201,7 +201,7 @@ point:
    autophase between the substrate and the film runs (an autophase on the
    substrate's paramagnetic Faraday signal would set a different phase than
    on the film). The phase of every run is in its file's snapshot
-   (`signaloc.phase`, `sr830.phase`), so a difference is visible afterwards.
+   (`signaloc_2.phase`, `sr830_2.phase`), so a difference is visible afterwards.
 4. **Realignment** after the sample change moves the intensity; that is what
    the normalisation by the monitor (section 3.5) is for, and the dark
    readings are taken again in every run.
@@ -249,7 +249,7 @@ reading, RF on) are what the sim run proves.
 
 ## 7. Open questions for Lukas
 
-1. **Intensity monitor** -- ASSUMED SR830 AUX IN 1 (`sr830.aux1`), Lukas
+1. **Intensity monitor** -- ASSUMED SR830 AUX IN 1 (`sr830_2.aux1`), Lukas
    2026-12-02, to be checked on the rig: is the balanced receiver's monitor
    (sum / one-diode DC) output really there?
 2. **SR830 reference**: PEM 1f reference -> SR830 REF IN with harmonic 2 (set
@@ -277,11 +277,17 @@ reading, RF on) are what the sim run proves.
 12. **Laser emission at the end** of a scan: leave on (now) or switch off?
     And is switching it ON from the before_scan routine wanted?
 13. **Instance names on the MO PC** (checked there 2026-12-02): `superk`,
-    `pem100_T` (PEM T, COM20) and `kepco_analog` match. OPEN: the MO PC has
-    two Signalocs (`signaloc`, `signaloc_2`) and two SR830s (`sr830`,
-    `sr830_2`) -- which pair is on the transmission receiver? (A transmission
-    test scan there read `signaloc_2.dc`.) The recipes use `signaloc` and
-    `sr830` until that is answered.
+    `pem100_T` (PEM T, COM20) and `kepco_analog` match. The MO PC has two of
+    each lock-in; the recipes use the FARADAY pair of the old program:
+    - `sr830_2` = GPIB 8 = the old "Lock-In 4", MO4's default for
+      "Faraday 100k" (`sr830` = GPIB 11 = "Lock-In 3" = Kerr 100k). GPIB
+      addresses are set on the instrument, so this mapping is firm.
+    - `signaloc_2`: the old "Lock-In 2" (Faraday 50k) was on COM7, the Kerr
+      one on COM8, but every COM number has changed on the MO PC (PEM T was
+      COM3, now COM20), so the address does not decide it. `signaloc_2` is the
+      one Lukas's own transmission test scan read (`signaloc_2.dc`,
+      2026-12-02). TO VERIFY at the rig: block the transmitted beam and see
+      which Signaloc's signal drops.
 
 ## 8. Checking the recipes
 
