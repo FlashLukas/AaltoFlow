@@ -1,0 +1,28 @@
+# module.toml -- how the suite finds this module (INSTRUMENT_MODULE_GUIDE.md section 11).
+# Identity only; the variables come from the running service's `describe`.
+
+[module]
+key = "ls331"
+name = "Temperature controller"
+description = "Lake Shore 331 cryogenic temperature controller: 2 sensor inputs, 2 control loops, setpoint in K"
+category = "environment"
+tags = ["temperature", "cryostat", "lakeshore", "gpib", "serial"]
+icon = "icon.svg"
+order = 440
+
+[ports]
+cmd = 5643
+pub = 5644
+
+[run]
+service = "scripts/run_service.py"
+gui = "scripts/run_gui.py"
+start_after = []
+
+# Which instrument the service opens on real hardware: Mission Control's
+# "Instruments on this PC" offers a found VISA address (GPIB0::12::INSTR, or
+# ASRL5::INSTR for RS-232) to this module and passes it to the service as
+# --resource <address> (suite_local.json, this PC).
+[hardware]
+address_arg = "--resource"
+bus = "visa"

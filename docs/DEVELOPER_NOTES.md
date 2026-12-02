@@ -138,6 +138,15 @@ still assumes piezo/zpiezo.
 - **ZeroMQ**, services bind `tcp://0.0.0.0`.
 - **Commands:** REQ/REP, JSON. Every reply is `{"ok": true, ...}` or
   `{"ok": false, "error": "..."}`.
+- **`skip_point` (2026-12-02, Lukas on the MO PC):** a refusal may add
+  `"skip_point": true` = "this setpoint cannot be produced at all; nothing was
+  written". scan-core then leaves THAT point out, like a `skip_if`: not
+  measured (NaN), listed in `skipped_points` / `skipped_count`, a warning in the
+  scan log, and the scan goes on (instrument.py marks the InstrumentError,
+  engine.py skips). Only for a value that is physically impossible (superk: a
+  wavelength in the gap between two crystals), NEVER for a hardware problem:
+  that stays `hw_error` / `fault`, so a scan pauses on it. A refusal without
+  the field ends the scan as before.
 - **Fire-and-forget (by design):** a command reply `{"ok": true}` means
   *queued/accepted*, **not done**. Callers poll `status` for the effect (for
   example clMag `field_stable`, or a stage's `moving` going false).
@@ -962,6 +971,7 @@ which runs as a routine of that one step.
 | `comment` | `text` | append `{time, point, index, text}` to dataset attr `comments` (JSON); `{param.id}` filled (`%.6g`), unknown left as text + warning |
 | `compute_set` | `set: {pid: formula}` | evaluate, REFUSE (not clamp) outside the limits, blocking `Settable.set`; restored like a `set` |
 | `delay` (2026-10-12) | `seconds` (0 .. `DELAY_MAX_S` = 86400) | sleep, looking at Abort every `DELAY_POLL_S` (0.1 s); log "waiting N s" + progress every `WAIT_LOG_S`; any moment. Builder: "wait (delay)", a row "wait [N] s" (spin 0.1 s .. 24 h, C locale) |
+| `record` (2026-12-02) | `detectors` (required, scalar float/int/bool ids), `name` (default `record`, `[A-Za-z_][A-Za-z0-9_]*`) | `scan_core/record.py`: trigger every acquire group involved, wait, fault check, read, fault check (the scan point's order; never the status cache), then store in data var `<det>_<name>` (float64, NaN = not recorded; `ds_extra["vars"]`, so live / checkpoint / abort datasets carry it). Dims: `()` at before/after_scan, `dims[:index of axis]` at each_sweep, all scan dims at before/after_point; cell = `ctx["index"]` cut to those dims. Refused at every_n_points / before_axis / after_axis, per averaged repeat, on a name clash. Sets nothing (the restore is unchanged). Builder: "record a reading" |
 
 A condition has no clock: an unknown id that reads like one (`time`, `t`,
 `delay`, ... -- `expr.CLOCK_WORDS`) is reported as "unknown parameter 'time'

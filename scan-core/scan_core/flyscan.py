@@ -972,6 +972,8 @@ def fly_sweep(recipe, registry, compiled, dims, shape, total, dets, det_axes,
                            created_iso, time.monotonic() - t0,
                            det_axes, det_coords, var_attrs=ctx.get("var_attrs"),
                            ds_attrs=ctx.get("ds_attrs"),
+                           # a routine's RECORDS (record.py) live with the rest
+                           extra=ctx.get("ds_extra"),
                            # the LIVE plot shows the pixel map while the scan
                            # runs, even when the file will keep only the row
                            # means (collapse_keep_pixels: false)

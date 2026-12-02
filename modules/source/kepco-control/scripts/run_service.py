@@ -3,6 +3,8 @@
     uv run scripts/run_service.py                       # simulated BOP + coil
     uv run scripts/run_service.py --real                # the real BOP over GPIB
     uv run scripts/run_service.py --real --visa GPIB0::6::INSTR
+    uv run scripts/run_service.py --driver analog          # simulated analog chain
+    uv run scripts/run_service.py --real --driver analog --ao Dev1/ao0
     uv run scripts/run_service.py --cmd-port 5581 --pub-port 5582
 
 The service owns the supply and exposes it over ZeroMQ:
@@ -15,7 +17,15 @@ service stops (Ctrl-C, the `shutdown` command, the launcher's Stop) ramps the
 output to zero and switches it off first.
 
 This is the SAME physical BOP that clMag-control drives (GPIB0::6::INSTR):
-never run the two services at the same time. Drive it with:
+never run the two services at the same time.
+
+ANALOG PROGRAMMING (hardware.driver = "analog", or --driver analog): a second
+setup drives a BOP through its analog programming input from one NI DAQ
+analog output (backends/bop_analog.py; needs `uv sync --extra gui --extra
+analog` + NI-DAQmx). The mode is the supply's own switch, the limit its front
+panel, there is no output switch and no read-back of the AO: see the README.
+The card is claimed (hwlock), so usb6001-control / mag2d cannot drive it at
+the same time. Drive it with:
     uv run scripts/kepco_console.py --connect <host>
 """
 
@@ -29,7 +39,7 @@ _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if os.path.isdir(_SRC):
     sys.path.insert(0, os.path.abspath(_SRC))
 
-from kepco.config import Config
+from kepco.config import Config, DRIVERS
 from kepco.supply import BipolarSupply
 from kepco.sim_system import build_sim_system
 from kepco.net.service import KepcoService, PortInUse
@@ -52,12 +62,36 @@ def main() -> int:
                          "default is simulated")
     ap.add_argument("--visa", default=None,
                     help="VISA resource of the BOP (default: from config, GPIB0::6::INSTR)")
+    ap.add_argument("--driver", choices=DRIVERS, default=None,
+                    help="real interface: gpib (BIT 4886 card) or analog (NI AO on "
+                         "the programming input). Default: hardware.driver in the "
+                         "config (gpib). Also selects what the simulator simulates.")
+    ap.add_argument("--ao", default=None,
+                    help="analog driver: the NI AO channel wired to the programming "
+                         "input (default: hardware.analog_ao_channel, Dev1/ao0)")
     ap.add_argument("--config", default=None, help="path to a .ini config to load")
     args = ap.parse_args()
 
     cfg = Config.load(args.config) if args.config else Config()
+    if args.driver:
+        cfg.hardware.driver = args.driver
+    if args.ao:
+        cfg.hardware.analog_ao_channel = args.ao
+    analog = str(cfg.hardware.driver).strip().lower() == "analog"
 
-    if args.real:
+    if args.real and analog:
+        from kepco.backends.bop_analog import AnalogBOP
+        try:
+            backend = AnalogBOP(cfg.hardware)
+        except ValueError as exc:            # a bad mode / gain in the config
+            print(f"kepco: cannot start: {exc}", file=sys.stderr)
+            return 2
+        supply = BipolarSupply(backend, cfg)
+        if args.visa:
+            print(f"note: --visa {args.visa} ignored (analog driver)")
+        print(f"REAL backend -> analog programming via {cfg.hardware.analog_ao_channel} "
+              f"({backend.fixed_mode} mode)")
+    elif args.real:
         from kepco.backends.bop_gpib import VisaBOP
         resource = args.visa or cfg.hardware.visa
         backend = VisaBOP(resource, timeout_ms=cfg.hardware.visa_timeout_ms,
@@ -66,7 +100,8 @@ def main() -> int:
         print(f"REAL backend -> {resource}")
     else:
         supply, _ = build_sim_system(cfg)
-        print("SIMULATED backend (a BOP driving a coil; no hardware needed)")
+        print("SIMULATED backend (a BOP driving a coil; no hardware needed)"
+              + (" -- analog programming chain" if analog else ""))
 
     service = KepcoService(supply, host=args.host, cmd_port=args.cmd_port,
                            pub_port=args.pub_port)

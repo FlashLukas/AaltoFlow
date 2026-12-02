@@ -13,7 +13,18 @@ DYNAMIC LIMITS: the wavelength range of every line IS the active AOTF crystal's
 range (VIS-nIR, nIR2 or IR -- one RF driver, one crystal at a time). Switching
 the crystal changes min/max of 8 wavelength controls, so `revision` (a CRC over
 the manifest without values) moves and every status frame's `describe_rev`
-tells clients to re-fetch.
+tells clients to re-fetch. With AUTO CRYSTAL (filters.auto_switch, default on,
+2026-12-02) the limits are the span of the whole crystal table instead -- a
+set outside the active crystal selects the one that covers it -- so a scan
+validated against them is not clamped at a crystal edge.
+
+SETTLE AFTER A CRYSTAL SWITCH: the light is not usable for
+filters.switch_settle_s after a switch. A wavelength (and the crystal) settles
+with adopt_then_flag: the READ-BACK register must echo the request (so a stale
+frame from before the command cannot pass, gotcha #2) AND the switch's settle
+must be over. The brain starts that clock in the same lock section that
+re-sends the lines, so no frame shows the new wavelength with "settled"
+(gotchas #17/#28). With no switch the flag is simply True: as fast as before.
 
 SAFETY: switching emission on is an ACTION flagged `danger` (a control panel
 asks before firing it). It is not a sweepable control on purpose: nobody
@@ -27,7 +38,7 @@ import json
 import zlib
 
 from ..config import N_LINES
-from ..laser import EMISSION_STATES
+from ..laser import EMISSION_STATES, OVERLAP_RULES
 
 #: Bumped only if the descriptor FORMAT changes in a way clients must notice.
 SCHEMA_VERSION = 1
@@ -37,7 +48,7 @@ def _p(id, label, kind, type, *, unit="", group="", order=0, value=None,
        min=None, max=None, step=None, decimals=None, options=None,
        writable=None, plottable=False, read_path=None, scale=None, set=None,
        settle=None, args=None, wait=None, danger=False, help="", bits=None,
-       ramp=None):
+       ramp=None, timeout_s=None):
     """One descriptor. See INSTRUMENT_MODULE_GUIDE.md for the field contract.
 
     `type` (and an indicator's min/max/bits) also tells scan-core how to STORE
@@ -53,7 +64,8 @@ def _p(id, label, kind, type, *, unit="", group="", order=0, value=None,
     for k, v in (("value", value), ("min", min), ("max", max), ("step", step),
                  ("decimals", decimals), ("options", options), ("scale", scale),
                  ("set", set), ("settle", settle), ("args", args),
-                 ("wait", wait), ("help", help), ("bits", bits), ("ramp", ramp)):
+                 ("wait", wait), ("help", help), ("bits", bits), ("ramp", ramp),
+                 ("timeout_s", timeout_s)):
         if v is not None and v != "":
             d[k] = v
     if danger:
@@ -102,27 +114,56 @@ def read_path(status: dict, path):
 SWEEP_RATE_DEFAULT_NM_PER_S = 5.0
 
 
+def _settle_timeout_s(laser) -> float:
+    """How long a scan may wait for a wavelength / crystal set: the usual
+    60 s, and always well beyond the settle after a crystal switch."""
+    return max(60.0, float(laser.cfg.filters.switch_settle_s) + 30.0)
+
+
 def _line_params(laser, n: int) -> list[dict]:
     """Wavelength + amplitude controls of line n (1-based), expanded FLAT so a
     panel can place one and scan-core can sweep one (guide section 6b)."""
-    lo, hi = laser.wavelength_range()
+    lo, hi = laser.wavelength_limits()
+    a_lo, a_hi = laser.wavelength_range()
+    if laser.crystal_pinned():
+        where = (f"Crystal {laser.active_filter()} is PINNED (crystal_index): "
+                 f"only {lo:g}..{hi:g} nm, a wavelength outside it is refused "
+                 f"until the pin is released.")
+    elif laser.auto_crystal():
+        if laser.overlap_rule() == "switch_at":
+            rule = ("Where two crystals overlap, the crystal is fixed by the "
+                    "crossover (" + ", ".join(f"{a}/{b} at {x:g} nm"
+                                              for a, b, x in laser.crossovers()) + ").")
+        else:
+            rule = "Where two crystals overlap, the active one is kept."
+        where = (f"Any wavelength of the crystal table ({lo:g}..{hi:g} nm): "
+                 f"outside the active crystal ({laser.active_filter()}, "
+                 f"{a_lo:g}..{a_hi:g} nm) a set selects the crystal that covers "
+                 f"it, and the light counts as settled "
+                 f"{float(laser.cfg.filters.switch_settle_s):g} s later. {rule} "
+                 f"A gap between crystals is clamped.")
+    else:
+        where = f"Limited to the active crystal ({laser.active_filter()}, {lo:g}..{hi:g} nm)."
+
     lim = laser.cfg.limits
     r_lo, r_hi = laser.ramp_rate_limits()
     i = n - 1
     group = "Line 1 (scan)" if n == 1 else f"Line {n}"
     return [
         # Settle = the driver's wavelength register READ BACK equals the
-        # command. The AOTF itself retunes in microseconds (only the RF
-        # frequency changes), so the echo is the honest and sufficient check.
-        # Tolerance: the register stores whole picometres.
+        # command (the AOTF itself retunes in microseconds: only the RF
+        # frequency changes) AND the settle after a crystal switch is over
+        # (wavelength_settled[i], the same flag per line: the `index` applies
+        # to both keys). Tolerance: the register stores whole picometres.
         _p(f"wavelength_{n}", f"Line {n} wavelength", "control", "float",
            unit="nm", group=group, order=10 * n, decimals=3, step=1.0,
            plottable=(n == 1), min=lo, max=hi,
            read_path=["wavelength_nm", i],
            set={"verb": "set_wavelength", "arg": "wavelength_nm",
                 "extra": {"line": n}},
-           settle={"policy": "echoes", "key": "wavelength_nm", "index": i,
-                   "tol": 0.002},
+           settle={"policy": "adopt_then_flag", "setpoint_key": "wavelength_nm",
+                   "flag_key": "wavelength_settled", "index": i, "tol": 0.002},
+           timeout_s=_settle_timeout_s(laser),
            # A CONTINUOUS SWEEP for fly scans (2026-10-10; guide 6b,
            # "Ramps"): the SERVICE walks this line's wavelength register
            # (softramp.py) and records every value it sent; the fly scan bins
@@ -139,8 +180,8 @@ def _line_params(laser, n: int) -> list[dict]:
                  "readback": {"stream": {"group": "ramp", "channel": f"wavelength_{n}"},
                               "measured": False},
                  "done": {"key": "ramping", "id_key": "ramp_id"}},
-           help=f"Limited to the active crystal ({laser.active_filter()}, "
-                f"{lo:g}..{hi:g} nm)."),
+           help=f"Wavelength of AOTF line {n} in nm, as the RF driver reads it "
+                f"back. " + where),
         _p(f"amplitude_{n}", f"Line {n} amplitude", "control", "float",
            unit="%", group=group, order=10 * n + 1, decimals=1, step=1.0,
            plottable=(n == 1), min=0.0, max=lim.amplitude_max_pct,
@@ -219,12 +260,93 @@ def build_manifest(laser) -> dict:
         _p("filter", "Crystal", "control", "enum", group="Filter", order=2,
            options=laser.filter_names(), read_path=["filter"],
            set={"verb": "set_filter", "arg": "filter"},
-           # no settle block: an enum is not scannable in scan-core (its
-           # Settables are numeric), and the switch is done when the reply
-           # comes (the brain selects the crystal inside the command).
+           # An enum control is a scan-core settable (exact match). Settled =
+           # the crystal is echoed AND the light has had
+           # filters.switch_settle_s since the switch (both scalar keys).
+           settle={"policy": "adopt_then_flag", "setpoint_key": "filter",
+                   "flag_key": "crystal_settled"},
+           timeout_s=_settle_timeout_s(laser),
            help="Which AOTF crystal the single RF driver drives. Changes the "
                 "wavelength limits of every line. A crystal in the other SELECT "
-                "housing needs the RF cable moved by hand (refused otherwise)."),
+                "housing needs the RF cable moved by hand (refused otherwise). "
+                "With auto crystal on, a line wavelength outside it selects "
+                "another crystal by itself. A plain choice here does NOT pin "
+                "the crystal (auto crystal keeps working) and ends a "
+                "crystal_index pin; to hold a crystal through a scan use "
+                "Crystal index."),
+        # THE SCAN-FRIENDLY CRYSTAL CHOICE (2026-12-02): the same selection as
+        # an INT (0..n-1), so a scan can sweep it as a plain numeric axis
+        # (outer crystal x inner wavelength) as well as set it as a condition
+        # or in a routine. Unlike `filter` it PINS the crystal: auto crystal
+        # is suspended and a wavelength it does not cover is refused -- a
+        # point can never land on another crystal than the one in the file.
+        # Settle exactly like `filter`: the index is ECHOED by the poll
+        # snapshot (a stale frame cannot pass) AND the switch's settle is over.
+        _p("crystal_index", "Crystal index", "control", "int", group="Filter",
+           order=11, step=1, min=0, max=max(len(laser.filter_names()) - 1, 0),
+           read_path=["crystal_index"],
+           set={"verb": "set_crystal_index", "arg": "index"},
+           settle={"policy": "adopt_then_flag", "setpoint_key": "crystal_index",
+                   "flag_key": "crystal_settled"},
+           timeout_s=_settle_timeout_s(laser),
+           help="Active AOTF crystal as a number in the filter table ("
+                + ", ".join(f"{k} = {n} {a:g}-{b:g} nm" for k, (n, (a, b)) in
+                            enumerate(zip(laser.filter_names(), laser.crystal_table())))
+                + "). SETTING it selects that crystal and PINS it: auto crystal "
+                "is suspended, a line wavelength the crystal covers (overlap "
+                "included) is set on it and one it does not cover is REFUSED, "
+                "until Release crystal. Use it to measure each crystal's full "
+                "range, e.g. a zip axis crystal_index 0,0,..,1,1 with "
+                "wavelength 500..900, 800..1300."),
+        _p("crystal_pinned", "Crystal pinned", "indicator", "bool",
+           group="Filter", order=12, read_path=["crystal_pinned"],
+           help="True while the crystal is pinned by a Crystal index set: auto "
+                "crystal is suspended and wavelengths outside the crystal are "
+                "refused. A state of the service, not a reading of the laser."),
+        _p("release_crystal", "Release crystal", "action", "action",
+           group="Filter", order=13, wait={"ready": {"policy": "immediate"}},
+           help="End a Crystal index pin: the crystal stays as it is and auto "
+                "crystal works again. Writes nothing to the laser. Put it in an "
+                "after_scan routine of a scan that set Crystal index."),
+        # The OVERLAP RULE (2026-12-02, Lukas: "allow to select option"),
+        # settable live by an operator holding control (filters is not a
+        # protected config group). Echo settle on the service's own value.
+        _p("crystal_overlap", "Overlap rule", "control", "enum", group="Filter",
+           order=14, options=list(OVERLAP_RULES), read_path=["overlap"],
+           set={"verb": "set_overlap", "arg": "overlap"},
+           settle={"policy": "echoes", "key": "overlap"},
+           help="Which crystal auto crystal uses where two crystals overlap: "
+                "'keep' = the active crystal stays while it covers the "
+                "wavelength (fewest switches); 'switch_at' = a fixed crossover "
+                "at Switch wavelength (below it the lower crystal, at or above "
+                "it the upper one), for a pair whose overlap does not contain "
+                "it the middle of their overlap. Applies to the next set; "
+                "suspended while the crystal is pinned."),
+        _p("switch_wavelength", "Switch wavelength", "control", "float",
+           unit="nm", group="Filter", order=15, decimals=1, step=1.0,
+           min=laser.table_span()[0], max=laser.table_span()[1],
+           read_path=["switch_nm"],
+           set={"verb": "set_overlap", "arg": "switch_nm"},
+           settle={"policy": "echoes", "key": "switch_nm", "tol": 1e-6},
+           help="Crossover wavelength in nm of the 'switch_at' overlap rule "
+                "(default 828 nm, the old MO program's): a line set below it "
+                "uses the lower crystal, at or above it the upper one. Only "
+                "used with Overlap rule = switch_at."),
+        _p("auto_crystal", "Auto crystal", "indicator", "bool", group="Filter",
+           order=8, read_path=["auto_crystal"],
+           help="True when filters.auto_switch is on: a line wavelength outside "
+                "the active crystal selects the crystal that covers it (set in "
+                "Settings > Filters)."),
+        _p("crystal_settled", "Crystal settled", "indicator", "bool",
+           group="Filter", order=9, read_path=["crystal_settled"],
+           help="False for filters.switch_settle_s after a crystal switch, while "
+                "the light is not yet usable; True otherwise. A clock in the "
+                "service, not a reading of the laser."),
+        _p("switch_remaining", "Settle remaining", "indicator", "float",
+           unit="s", group="Filter", order=10, decimals=1,
+           read_path=["switch_remaining_s"],
+           help="Seconds left of the settle after the last crystal switch "
+                "(0 = settled). Live status value."),
         _p("filter_min", "Crystal min", "indicator", "float", unit="nm",
            group="Filter", order=3, decimals=1, read_path=["filter_min_nm"],
            help="Shortest wavelength the active crystal can select."),

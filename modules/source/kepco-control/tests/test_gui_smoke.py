@@ -82,3 +82,23 @@ def test_settings_dialog_builds_every_group(app):
     assert cfg.limits.current_max_A == 5.0
     assert cfg.ramp.enabled is False
     assert applied == [True]
+
+
+def test_settings_with_fixed_values_are_drop_downs(app):
+    # Lukas (2026-12-02): analog_mode was a text box -- a typo would only fail
+    # at the next start. Every setting with a fixed set of values is a list.
+    from PySide6 import QtWidgets
+    from kepco.apps.settings_dialog import SettingsDialog
+    cfg = Config()
+    supply, _ = build_sim_system(cfg)
+    dlg = SettingsDialog(supply, cfg, lambda: None)
+    for key, items in {("hardware", "driver"): ["gpib", "analog"],
+                       ("hardware", "analog_mode"): ["current", "voltage"],
+                       ("output", "mode"): ["current", "voltage"],
+                       ("sim", "found_mode"): ["current", "voltage"]}.items():
+        w = dlg.w[key]
+        assert isinstance(w, QtWidgets.QComboBox), key
+        assert [w.itemText(i) for i in range(w.count())] == items, key
+    dlg.w[("hardware", "analog_mode")].setCurrentText("voltage")
+    dlg._apply_and_close()
+    assert cfg.hardware.analog_mode == "voltage"

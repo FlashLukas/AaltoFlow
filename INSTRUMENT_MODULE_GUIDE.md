@@ -217,6 +217,13 @@ the same code:
   `{"ok": true, ...}` or `{"ok": false, "error": "..."}`. **Fire-and-forget**:
   `ok:true` means *accepted/queued*, not necessarily physically settled; clients
   poll `status` to see the effect.
+- **`"skip_point": true`** on a refusal (2026-12-02) tells a scan: this setpoint
+  cannot be produced at all and nothing was written -- leave THIS point out
+  (not measured, listed in `skipped_points`, a warning in the log) and go on.
+  Use it only for a value that is physically impossible right there (superk: a
+  wavelength in the gap between two crystals). Never for a hardware fault: a
+  failing instrument reports `hw_error` / `fault`, and the scan pauses on it.
+  Without the field a refusal ends the scan. Developer notes section 4.
 - **Telemetry** — `PUB`/`SUB`, multipart `[topic, json]`. Topics are
   `b"status"` and `b"event"`. Status is published at **5–10 Hz**; events
   (`{"level","msg"}`) are forwarded as they happen.

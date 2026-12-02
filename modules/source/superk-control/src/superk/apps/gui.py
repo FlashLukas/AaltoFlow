@@ -373,6 +373,38 @@ class MainWindow(QtWidgets.QMainWindow):
         self.range_label = QtWidgets.QLabel("-")
         self.range_label.setStyleSheet(f"color:{COLORS['muted']};")
         flay.addWidget(self.range_label)
+        # OVERLAP RULE (2026-12-02): which crystal auto crystal uses where two
+        # overlap -- keep the active one, or a fixed crossover. Sent at once
+        # on a user choice (`activated`, not the poll's own update); the
+        # crossover goes with its Set button. Takes effect on the next set.
+        orow = QtWidgets.QHBoxLayout()
+        olbl = QtWidgets.QLabel("Overlap")
+        olbl.setStyleSheet(f"color:{COLORS['muted']};")
+        self.overlap_combo = QtWidgets.QComboBox()
+        self.overlap_combo.addItem("keep active", "keep")
+        self.overlap_combo.addItem("switch at", "switch_at")
+        self.overlap_combo.setToolTip(
+            "Where two crystals overlap (e.g. VIS-nIR / nIR2, 800-900 nm):\n"
+            "keep active = stay on the active crystal while it covers the wavelength;\n"
+            "switch at = below the switch wavelength the lower crystal, at or above it "
+            "the upper one.")
+        self.overlap_combo.activated.connect(self._set_overlap_rule)
+        self.switch_spin = _dspin(400, 2400, 1, 1.0, self.cfg.filters.switch_nm, "nm")
+        self.switch_spin.setToolTip("Crossover wavelength of the 'switch at' rule")
+        set_sw = QtWidgets.QPushButton("Set")
+        set_sw.clicked.connect(self._set_switch_nm)
+        orow.addWidget(olbl); orow.addWidget(self.overlap_combo, 1)
+        orow.addWidget(self.switch_spin, 1); orow.addWidget(set_sw)
+        flay.addLayout(orow)
+        # PINNED CRYSTAL: a scan chose the crystal with crystal_index; auto
+        # crystal is suspended until released. Shown only while pinned.
+        self.release_btn = QtWidgets.QPushButton("Release crystal pin")
+        self.release_btn.setToolTip("A scan pinned this crystal (crystal_index): "
+                                    "wavelengths outside it are refused. Release "
+                                    "to let auto crystal choose again.")
+        self.release_btn.clicked.connect(lambda: self._safe(self.ctrl.release_crystal))
+        self.release_btn.setVisible(False)
+        flay.addWidget(self.release_btn)
         col.addWidget(fcard)
 
         # line 1 = the scan line
@@ -513,6 +545,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def _set_filter(self, index: int):
         self._safe(self.ctrl.set_filter, self.filter_combo.itemText(index))
 
+    def _set_overlap_rule(self, index: int):
+        self._safe(self.ctrl.set_overlap, self.overlap_combo.itemData(index))
+
+    def _set_switch_nm(self):
+        self._safe(self.ctrl.set_overlap, None, self.switch_spin.value())
+
     def _toggle_rf(self):
         self._safe(self.ctrl.set_rf, not bool(self.ctrl.status().rf_set))
 
@@ -608,12 +646,48 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.filter_combo.blockSignals(True)
                 self.filter_combo.setCurrentIndex(i)
                 self.filter_combo.blockSignals(False)
-        rng = (s.filter_min_nm, s.filter_max_nm)
+        # The spin boxes take what a line may be SET to: the active crystal,
+        # or in AUTO CRYSTAL mode the whole table (a set outside the active
+        # crystal selects another one; the service does it, not this GUI).
+        rng = (getattr(s, "limit_min_nm", 0.0), getattr(s, "limit_max_nm", 0.0))
+        if not rng[1] > rng[0]:
+            rng = (s.filter_min_nm, s.filter_max_nm)
         if rng != self._range and rng[1] > rng[0]:
             self._range = rng
             for sp in [self.wl1_spin] + list(self.line_wl.values()):
                 sp.setRange(*rng)
-            self.range_label.setText(f"{s.filter or '--'}: {rng[0]:g} - {rng[1]:g} nm")
+        # the crystal line: name, its range, auto mode, and the settle after
+        # a switch (light not usable yet) as a countdown
+        text = f"{s.filter or '--'}: {s.filter_min_nm:g} - {s.filter_max_nm:g} nm"
+        pinned = bool(getattr(s, "crystal_pinned", False))
+        if pinned:
+            text += "  |  PINNED"
+        elif getattr(s, "auto_crystal", False):
+            text += "  |  auto crystal"
+        if pinned != self.release_btn.isVisible():
+            self.release_btn.setVisible(pinned)
+        # the overlap rule as the service has it (not while the list is open)
+        rule = getattr(s, "overlap", "keep")
+        if not self.overlap_combo.view().isVisible():
+            i = self.overlap_combo.findData(rule)
+            if i >= 0 and i != self.overlap_combo.currentIndex():
+                self.overlap_combo.blockSignals(True)
+                self.overlap_combo.setCurrentIndex(i)
+                self.overlap_combo.blockSignals(False)
+        sw = float(getattr(s, "switch_nm", 828.0))
+        if sw != getattr(self, "_switch_shown", None) and not self.switch_spin.hasFocus():
+            self._switch_shown = sw
+            self.switch_spin.setValue(sw)
+        self.switch_spin.setEnabled(rule == "switch_at")
+        settling = not getattr(s, "crystal_settled", True)
+        if settling:
+            text += f"  |  settling {getattr(s, 'switch_remaining_s', 0.0):.1f} s"
+        if text != self.range_label.text():
+            self.range_label.setText(text)
+        if settling != getattr(self, "_settling_shown", None):
+            self._settling_shown = settling
+            self.range_label.setStyleSheet(
+                f"color:{COLORS['accent'] if settling else COLORS['muted']};")
 
         # The input boxes start from the presets; the first time the laser is
         # seen they are filled with what it is REALLY set to (the service

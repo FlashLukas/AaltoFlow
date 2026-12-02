@@ -416,3 +416,21 @@ def test_the_already_there_check_uses_the_recorded_position_not_a_stale_status(r
         stop.set()
     assert np.all(ds["lockin_r_n"].values >= 2)
     assert sets == [40.0, 0.0], sets
+
+
+def test_a_record_step_per_fly_row(reg):
+    """record (2026-12-02) at the start of each row of a fly axis: one value
+    per row, in the file and in the live snapshots."""
+    _fast(reg)
+    hooks = [{"when": "each_sweep", "axis": "pos_x", "edge": "start",
+              "action": "call",
+              "args": {"steps": [{"record": {"detectors": ["aux_in"], "name": "dark"}}]}}]
+    r = _recipe(axes=[{"type": "linear", "param": "pos_y", "start": -1, "stop": 1,
+                       "num": 3}, _fly(start=-4, stop=4, num=9, speed=80)],
+                hooks=hooks)
+    assert r.validate(reg) == []
+    live = []
+    ds = run(r, reg, on_point=lambda d, t, snap: live.append(snap()))
+    assert ds["aux_in_dark"].dims == ("pos_y",)
+    assert np.isfinite(ds["aux_in_dark"].values).all()
+    assert "aux_in_dark" in live[-1]

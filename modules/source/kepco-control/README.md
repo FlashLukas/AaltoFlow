@@ -6,6 +6,10 @@ or voltage mode**, set the **setpoint** and the complementary **limit**, switch
 the **output** on and off, and read back the **measured voltage and current** --
 over GPIB (SCPI), or fully simulated with a coil on the output.
 
+A second real interface, the **analog programming input** driven by one NI
+DAQ analog output (`hardware.driver = "analog"`), serves setups without GPIB
+-- see [Analog programming](#analog-programming-ni-daq-ao).
+
 ![kepco front panel](../../../front-panels/kepco.png)
 
 *Current mode, 2.5 A into the simulated coil (2 ohm, 0.1 H) with an 8 V
@@ -74,6 +78,8 @@ src/kepco/
     base.py              BipolarSupplyBackend Protocol -- the interface everything depends on
     sim.py               SimulatedBOP -- a BOP driving an R-L coil, runs offline
     bop_gpib.py          VisaBOP -- the real unit over GPIB (SCPI, lazy pyvisa import)
+    bop_analog.py        AnalogBOP -- the programming input from an NI AO (lazy nidaqmx import)
+  analog_chain.py        the analog chain's arithmetic (gain, clamp, envelope) -- no hardware
   supply.py              BipolarSupply -- clamps, ramps, safety, measures, acquires (one worker thread), sweeps
   softramp.py            the current sweep's walk (a byte-identical copy of suite-common's)
   stream.py              the record of every measurement, for fly scans
@@ -111,6 +117,49 @@ instrument yet: every call is marked `# VERIFY` in `bop_gpib.py`. Default
 address `GPIB0::6::INSTR` (the BIT 4886 factory setting) -- change it in the
 `.ini` or with `--visa`.
 
+## Analog programming (NI DAQ AO)
+
+The magneto-optical spectrometer drives its Kepco bipolar supply (feeding an
+electromagnet) through the supply's **analog programming input**, from one NI
+DAQ analog output. No GPIB, no Hall probe:
+
+```
+NI AO (Dev1/ao0), clamped to +-4.9 V  ->  BOP programming input (x gain)  ->  coil
+```
+
+Select it with `hardware.driver = analog` in the `.ini` (or `--driver
+analog`); GPIB stays the default. Everything above the backend -- ramps,
+clamps, ramp-to-zero before "off", acquire, sweeps, describe, the GUI -- is the
+same brain. What the analog path cannot do, it refuses or reports as unknown
+instead of pretending:
+
+| | GPIB (BIT 4886) | analog programming |
+|---|---|---|
+| mode | software (`FUNC:MODE`) | the supply's own switch: only `hardware.analog_mode` is accepted, the other mode is **refused** |
+| limit (compliance) | programmed | the front-panel limit control: limit setters are **refused**, the limit shows as null |
+| output on/off | `OUTP ON/OFF` | no switch: **off = ramp to 0, then 0 V** on the input; on = drive the input |
+| envelope | `limits` | `limits` narrowed to `+-analog_ao_limit_V x gain` (default 4.9 A) |
+| state at start | read and adopted | **cannot be read back** (an NI AO): nothing is written, 0 is *assumed* and `output_unknown` is true until the first write |
+| measured V / I | `MEAS:VOLT?` / `MEAS:CURR?` | only from wired monitor inputs (`analog_ai_current` / `analog_ai_voltage`); otherwise **null**, never the commanded value (that is `programmed`) |
+| address claim (hwlock) | the GPIB address | the NI **card** (device name + serial), the same strings usb6001-control and mag2d claim -- so they can never drive it at the same time |
+
+Settings (all in `[hardware]`, which only this PC may change remotely):
+`driver`, `analog_mode` (current/voltage), `analog_ao_channel` (Dev1/ao0),
+`analog_ao_limit_V` (4.9), `analog_amps_per_volt` (1.0) /
+`analog_volts_per_volt` (2.0) -- output per programming volt, a BOP 20-10 takes
++-10 V for full scale (VERIFY on the unit) -- and the optional monitor inputs
+`analog_ai_current` / `analog_ai_voltage` with `analog_monitor_*_per_volt`.
+
+Shutdown, and a restart: ramp to zero, then 0 V is left on the AO (also when
+the service never drove it -- the old program zeroed on close too). Nothing in
+`bop_analog.py` has run on the card yet: every hardware call is `# VERIFY`.
+
+```powershell
+.\dev.ps1 sync --extra gui --extra analog            # nidaqmx; + the NI-DAQmx runtime
+.\dev.ps1 run python scripts\run_service.py --driver analog                       # simulated chain
+.\dev.ps1 run python scripts\run_service.py --real --driver analog --ao Dev1/ao0  # the card
+```
+
 ## Setup and run
 
 The tree lives in OneDrive, so keep the environment outside it with `dev.ps1`
@@ -121,8 +170,10 @@ cd modules\source\kepco-control
 .\dev.ps1 sync --extra gui                  # add --extra real on the lab PC (pyvisa)
 .\dev.ps1 run pytest -q
 .\dev.ps1 run python scripts\smoke_test.py
-.\dev.ps1 run python scripts\run_service.py              # simulated
-.\dev.ps1 run python scripts\run_service.py --real       # the BOP over GPIB
+.\dev.ps1 run python scripts
+un_service.py              # simulated
+.\dev.ps1 run python scripts
+un_service.py --real       # the BOP over GPIB
 .\dev.ps1 run python scripts\run_gui.py --connect localhost
 .\dev.ps1 run python scripts\run_gui.py --demo           # local sim, output on at 2.5 A
 ```

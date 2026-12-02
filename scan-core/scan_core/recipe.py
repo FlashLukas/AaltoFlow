@@ -649,6 +649,8 @@ class Recipe:
         errs += seg_errs
         errs += self._validate_names(registry)
         errs += self._validate_hooks(registry)
+        from .record import validate as validate_records
+        errs += validate_records(self, registry)
         from .flyscan import validate_fly
         errs += validate_fly(self, registry)
         from .window import validate as validate_window

@@ -198,3 +198,132 @@ class SimulatedBOP:
         a = dt / _TAU_MEAS
         self._I_avg += (I_new - self._I_avg) * a
         self._V_avg += (V - self._V_avg) * a
+
+
+class SimulatedAnalogBOP(SimulatedBOP):
+    """The same BOP + coil, but programmed through its ANALOG input by an NI
+    AO (hardware.driver = "analog"), with every restriction of that path, so
+    the service, the GUI and the tests can show them without a DAQ:
+
+      * the mode is the supply's switch (hardware.analog_mode); the other
+        mode is refused;
+      * the limit is the front panel's (sim: found_voltage_V in current mode,
+        the full current rating in voltage mode) -- not programmable, and
+        unknown to the brain;
+      * no output switch: the output is always live and follows the
+        programming input; "off" = 0 V programmed;
+      * the AO cannot be read back: read_state() says "known": False;
+      * measurements only if a monitor AI channel is configured, else NaN.
+
+    The physics underneath is SimulatedBOP's: the coil, the compliance."""
+
+    limit_programmable = False
+    has_output_switch = False
+
+    def __init__(self, load: Sim | None = None, hw=None, clock=time.monotonic,
+                 v_rating: float = 20.0, i_rating: float = 10.0, seed=None):
+        from ..config import Hardware
+        from .. import analog_chain as chain
+        super().__init__(load=load, clock=clock, v_rating=v_rating,
+                         i_rating=i_rating, seed=seed)
+        self.hw = hw or Hardware(driver="analog")
+        self._chain = chain
+        self.fixed_mode = chain.analog_mode(self.hw)
+        ld = self.load
+        # what the programming input was LEFT at (found_output: a previous
+        # session left it driven; the brain cannot know -- that is the point)
+        left = bool(getattr(ld, "found_output", False))
+        self._mode = self.fixed_mode
+        if self.fixed_mode == "current":
+            self._prog_v = abs(float(getattr(ld, "found_voltage_V", 10.0)))   # limit pot
+            self._prog_i = float(getattr(ld, "found_current_A", 0.0)) if left else 0.0
+        else:
+            self._prog_i = i_rating                                           # limit pot
+            self._prog_v = float(getattr(ld, "found_voltage_V", 0.0)) if left else 0.0
+        self._prog_i = max(-i_rating, min(i_rating, self._prog_i))
+        self._prog_v = max(-v_rating, min(v_rating, self._prog_v))
+        self._output = True                   # no switch: always live
+        R = max(1e-6, float(ld.load_R_ohm))
+        if self.fixed_mode == "current":
+            i = self._prog_i
+            if abs(i * R) > abs(self._prog_v):
+                i = math.copysign(abs(self._prog_v) / R, i)
+        else:
+            i = self._prog_v / R
+            if abs(i) > abs(self._prog_i):
+                i = math.copysign(abs(self._prog_i), i)
+        self._I, self._V = i, i * R
+        self._I_avg, self._V_avg = self._I, self._V
+        self.ao_V = None                      # what has been written (None: nothing yet)
+
+    def output_envelope(self) -> dict:
+        return self._chain.envelope(self.hw)
+
+    @property
+    def readback(self) -> dict:
+        return self._chain.readback(self.hw)
+
+    def read_state(self) -> dict:
+        self._advance()
+        main_key, lim_key = (("current_A", "voltage_V") if self.fixed_mode == "current"
+                             else ("voltage_V", "current_A"))
+        return {"mode": self.fixed_mode, "output": False,
+                main_key: 0.0, lim_key: float("nan"), "known": False}
+
+    def close(self, output_off: bool = True) -> None:
+        self._advance()
+        if output_off:
+            self._write(0.0)                  # the 0 V backstop, as the real one
+        self._open = False
+
+    def disconnect(self) -> None:
+        self._open = False
+
+    def set_mode(self, mode: str) -> None:
+        from .bop_analog import _mode_refusal
+        if mode != self.fixed_mode:
+            raise ValueError(_mode_refusal(self.fixed_mode))
+
+    def program_current(self, amps: float) -> None:
+        self._program("current", amps)
+
+    def program_voltage(self, volts: float) -> None:
+        self._program("voltage", volts)
+
+    def set_output(self, on: bool) -> None:
+        self._advance()
+        self.writes.append(("set_output", bool(on)))
+        if not on:
+            self._write(0.0)
+
+    def measure_current(self) -> float:
+        if not self.readback["current"]:
+            return float("nan")
+        return super().measure_current()
+
+    def measure_voltage(self) -> float:
+        if not self.readback["voltage"]:
+            return float("nan")
+        return super().measure_voltage()
+
+    def idn(self) -> str:
+        return (f"Kepco BOP via analog programming SIMULATED ({self.hw.analog_ao_channel})"
+                if self._open else "")
+
+    def _program(self, quantity: str, value: float) -> None:
+        if quantity != self.fixed_mode:
+            raise RuntimeError(f"the {quantity} limit cannot be set through the "
+                               f"analog programming input (front-panel limit)")
+        volts, _ = self._chain.to_ao_volts(self.hw, value)
+        self._write(volts)
+
+    def _write(self, volts: float) -> None:
+        """One AO write: volts x gain is what the BOP is programmed to."""
+        self._advance()
+        self.writes.append(("ao", float(volts)))
+        self.ao_V = float(volts)
+        out = float(volts) * self._chain.gain(self.hw)
+        if self.fixed_mode == "current":
+            self._prog_i = max(-self._i_rating, min(self._i_rating, out))
+        else:
+            self._prog_v = max(-self._v_rating, min(self._v_rating, out))

@@ -17,7 +17,15 @@ here. What there IS, because this is a CLASS 4 LASER, is safety logic:
     or the laser is not connected -- the caller gets {"ok": false, "error": ...};
   * the power level is clamped to `limits.power_max_pct`, amplitudes to
     `limits.amplitude_max_pct`, wavelengths to the ACTIVE crystal's range,
-    and every clamp is announced as a warn event;
+    and every clamp is announced as a warn event -- except that with
+    filters.auto_switch (AUTO CRYSTAL, default on) a wavelength outside the
+    active crystal but inside another one SELECTS that crystal instead
+    (set_wavelength), and the light counts as settled only
+    filters.switch_settle_s after such a switch (status crystal_settled).
+    Where two crystals overlap, filters.overlap decides: "keep" the active
+    one, or "switch_at" filters.switch_nm (set_overlap, live). A crystal
+    chosen with set_crystal_index is PINNED: auto crystal is suspended and a
+    wavelength it does not cover is refused, until release_crystal();
   * `shutdown()` switches RF and emission OFF before it disconnects, and the
     laser's own watchdog (hardware.watchdog_s) switches emission off if the
     process dies without running any code at all;
@@ -57,6 +65,10 @@ from .stream import StreamRecorder
 
 INTERLOCK_TEXT = {0: "open", 1: "needs reset", 2: "OK"}
 
+#: The overlap rules of auto crystal (filters.overlap). describe declares the
+#: crystal_overlap control an enum with exactly these options.
+OVERLAP_RULES = ("keep", "switch_at")
+
 #: Every value Status.emission_state can take. describe declares it an enum
 #: with exactly these options: scan-core stores an enum as a code, and a value
 #: missing from the list would be recorded as "not measured" (developer notes 4b).
@@ -66,6 +78,16 @@ EMISSION_STATES = ("off", "starting", "on", "interlock", "error")
 class SafetyError(ValueError):
     """A request refused for safety reasons (e.g. emission with an open interlock).
     A ValueError, so the service turns it into {"ok": false, "error": ...}."""
+
+
+class WavelengthInGap(ValueError):
+    """A wavelength in a gap between two crystals: no crystal can give it.
+
+    Still refused, and nothing is written, so the laser stays where it was.
+    The service marks the reply with "skip_point": true, and a scan then
+    leaves THAT point out (not measured, with a warning) and goes on, instead
+    of stopping (Lukas, MO PC, 2026-12-02: "change it so it warns and does
+    not measure"). A set from a GUI or a script is refused as before."""
 
 
 @dataclass
@@ -116,6 +138,28 @@ class Status:
     ramp_line: int = 0
     ramp_target_nm: float = 0.0
     ramp_rate_nm_per_s: float = 0.0
+    # AUTO CRYSTAL + the settle after a crystal switch (2026-12-02). Laid over
+    # the snapshot LIVE by status(), like the sweep fields (a clock, no
+    # hardware). crystal_settled is False for filters.switch_settle_s after a
+    # switch; wavelength_settled is the same flag once per line, because a
+    # line's settle block carries an `index` that scan-core applies to BOTH of
+    # its keys (manifest._k). limit_min/max_nm = what a wavelength may be set
+    # to: the active crystal's range, or the span of the whole crystal table
+    # when auto_crystal is on.
+    auto_crystal: bool = False
+    crystal_settled: bool = True
+    switch_remaining_s: float = 0.0
+    wavelength_settled: list = field(default_factory=lambda: [True] * N_LINES)
+    limit_min_nm: float = 0.0
+    limit_max_nm: float = 0.0
+    # OVERLAP RULE + PINNED CRYSTAL (2026-12-02). crystal_index = the active
+    # crystal's index in the filter table (0-based), from the SNAPSHOT like
+    # `filter`, so a scan's adopt check on it cannot pass on a stale frame.
+    # crystal_pinned / overlap / switch_nm are laid over live by status().
+    crystal_index: int = 0
+    crystal_pinned: bool = False
+    overlap: str = "keep"
+    switch_nm: float = 828.0
 
 
 def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
@@ -148,6 +192,17 @@ class SuperK:
         # switched to / adopted: apply_config re-switches only if someone edits
         # the table so that this number changes
         self._applied_code = None
+        # end of the settle after the last crystal SWITCH (time.monotonic());
+        # 0 = no switch yet, i.e. settled. Set inside the same lock section
+        # that switches the crystal and re-sends the lines, so no status frame
+        # can show a line's new wavelength together with "settled" (gotcha #2).
+        self._settle_until = 0.0
+        # PINNED CRYSTAL (2026-12-02): True after an explicit crystal_index
+        # set (a scan choosing the crystal). While pinned, auto crystal is
+        # suspended and a wavelength the active crystal does not cover is
+        # REFUSED. Released by release_crystal() or a plain set_filter().
+        # Never True at start: adopting the laser pins nothing.
+        self._pinned = False
         self._sanitise_limits()
         self._wl = C.floats(s.wavelengths_nm, N_LINES, 0.0)
         self._amp = C.floats(s.amplitudes_pct, N_LINES, 0.0)
@@ -208,6 +263,163 @@ class SuperK:
     def active_filter(self) -> str:
         names = self.filter_names()
         return names[self._filter] if names else ""
+
+    # ---- AUTO CRYSTAL (filters.auto_switch, 2026-12-02) -------------------
+
+    def auto_crystal(self) -> bool:
+        return bool(self.cfg.filters.auto_switch) and len(self.filter_names()) > 1
+
+    def _crystal_ranges(self) -> list[tuple[float, float]]:
+        """(min, max) of every crystal in the table. The ACTIVE one is the
+        range the brain actually uses (the RF driver's reading wins on the
+        real laser); the others come from the config."""
+        out = [self._config_range(k) for k in range(len(self.filter_names()))]
+        if out:
+            out[min(self._filter, len(out) - 1)] = self._range
+        return out
+
+    def crystal_table(self) -> list[tuple[float, float]]:
+        """(min, max) nm of every crystal, in table order (public copy)."""
+        return list(self._crystal_ranges())
+
+    def table_span(self) -> tuple[float, float]:
+        """Shortest..longest wavelength of the whole crystal table."""
+        rngs = self._crystal_ranges() or [self._range]
+        return min(a for a, _ in rngs), max(b for _, b in rngs)
+
+    def wavelength_limits(self) -> tuple[float, float]:
+        """What a line's wavelength may be SET to: the active crystal's range,
+        or -- in auto mode -- the span of every crystal in the table (a set
+        there selects the crystal that covers it). describe publishes this as
+        the wavelength controls' min/max, so scan-core's validate lets a
+        500 -> 1000 nm sweep through. A wavelength in a GAP between two
+        crystals is inside this span and is REFUSED (_refuse_if_in_gap)."""
+        if not self.auto_crystal() or self._pinned:
+            return self._range
+        rngs = self._crystal_ranges()
+        return min(lo for lo, _ in rngs), max(hi for _, hi in rngs)
+
+    # ---- the OVERLAP RULE (filters.overlap / filters.switch_nm) -----------
+
+    def overlap_rule(self) -> str:
+        """"keep" or "switch_at"; anything else in a hand-edited .ini = keep."""
+        r = str(self.cfg.filters.overlap).strip().lower()
+        return r if r in OVERLAP_RULES else "keep"
+
+    def switch_nm(self) -> float:
+        return float(self.cfg.filters.switch_nm)
+
+    def _boundary(self, lower: tuple[float, float], upper: tuple[float, float]) -> float:
+        """The crossover between two overlapping crystals under "switch_at":
+        switch_nm if it lies inside their overlap, else the overlap's middle.
+        One number (switch_nm) for the pair it falls into; every other pair
+        gets a fixed, predictable point instead of a second setting."""
+        lo, hi = max(lower[0], upper[0]), min(lower[1], upper[1])
+        sw = self.switch_nm()
+        return sw if lo <= sw <= hi else 0.5 * (lo + hi)
+
+    def crossovers(self) -> list[tuple[str, str, float]]:
+        """(lower, upper, crossover nm) for every overlapping pair of crystals
+        under "switch_at" -- for help texts and the GUI."""
+        rngs = self._crystal_ranges()
+        names = self.filter_names()
+        order = sorted(range(len(rngs)), key=lambda k: (rngs[k][0], rngs[k][1], k))
+        out = []
+        for a_i, a in enumerate(order):
+            for b in order[a_i + 1:]:
+                if max(rngs[a][0], rngs[b][0]) <= min(rngs[a][1], rngs[b][1]):
+                    out.append((names[a], names[b], self._boundary(rngs[a], rngs[b])))
+        return out
+
+    def _rule_crystal(self, nm: float) -> int | None:
+        """"switch_at": the crystal for `nm`, whichever is active. The crystals
+        that cover nm are ordered by their range (lowest first); walking up,
+        the next one takes over once nm reaches its crossover with the one
+        chosen so far. At exactly the crossover the UPPER crystal is used
+        (">= switch_nm", like the old MO program). None if no crystal covers."""
+        rngs = self._crystal_ranges()
+        cands = [k for k, (a, b) in enumerate(rngs) if a <= nm <= b]
+        if not cands:
+            return None
+        cands.sort(key=lambda k: (rngs[k][0], rngs[k][1], k))
+        cur = cands[0]
+        for k in cands[1:]:
+            if nm >= self._boundary(rngs[cur], rngs[k]):
+                cur = k
+        return cur
+
+    def _crystal_for(self, nm: float) -> int | None:
+        """Index of the crystal a set of `nm` should SWITCH to in auto mode, or
+        None for "stay on the active one".
+          * pinned (crystal_index): None -- the pin suspends auto crystal
+            (set_wavelength refuses what the pinned crystal does not cover);
+          * rule "keep": None while the active crystal covers nm (an overlap
+            keeps the active one), else the first crystal of the table that
+            covers nm;
+          * rule "switch_at": the crystal the crossover assigns to nm.
+        A wavelength NO crystal covers -> None (it is clamped, and warned)."""
+        if self._pinned:
+            return None
+        if self.overlap_rule() == "switch_at":
+            k = self._rule_crystal(nm)
+            return None if k is None or k == self._filter else k
+        lo, hi = self._range
+        if lo <= nm <= hi:
+            return None
+        for k, (a, b) in enumerate(self._crystal_ranges()):
+            if k != self._filter and a <= nm <= b:
+                return k
+        return None
+
+    def _refuse_if_pinned(self, i: int, nm: float, what: str = "set") -> None:
+        """A PINNED crystal refuses a wavelength it does not cover: switching
+        would put the point on another crystal than the scan chose (and the
+        file would file it under the wrong crystal), clamping would record a
+        wrong wavelength. Refusing stops the scan loudly. Nothing is written."""
+        if not self._pinned:
+            return
+        lo, hi = self._range
+        if not lo <= nm <= hi:
+            raise ValueError(
+                f"line {i + 1}: {what} {nm:g} nm refused -- crystal "
+                f"{self.active_filter()} ({lo:g}..{hi:g} nm) is PINNED by "
+                f"crystal_index; choose a wavelength inside it, or release the "
+                f"pin (release_crystal, or pick a crystal in the Crystal box)")
+
+    def _refuse_if_in_gap(self, i: int, nm: float, what: str = "set") -> None:
+        """Auto crystal: a wavelength INSIDE the table's span that NO crystal
+        covers is refused (Lukas, 2026-12-02). Found on the MO laser: VIS/nIR
+        ends at 810 nm and nIR/IR starts at 830 nm. The controls advertise
+        500..1400 nm, so a scan through 820 nm validates -- and clamping it to
+        810 would record 820 nm in the file where the laser gave 810. So it is
+        refused, and nothing is written. A scan leaves such a point out (not
+        measured, with a warning) and goes on: WavelengthInGap tells the
+        service to mark its reply "skip_point". (Outside the span, the usual
+        clamp-and-warn of a setpoint applies.)"""
+        if self._pinned or not self.auto_crystal():
+            return
+        rngs = self._crystal_ranges()
+        if any(a <= nm <= b for a, b in rngs):
+            return
+        lo, hi = self.table_span()
+        if lo <= nm <= hi:
+            names = self.filter_names()
+            below = max(((b, names[k]) for k, (a, b) in enumerate(rngs) if b < nm), default=None)
+            above = min(((a, names[k]) for k, (a, b) in enumerate(rngs) if a > nm), default=None)
+            gap = (f"between {below[1]} (up to {below[0]:g} nm) and {above[1]} "
+                   f"(from {above[0]:g} nm)") if below and above else "in no crystal"
+            raise WavelengthInGap(f"line {i + 1}: {what} {nm:g} nm refused -- it lies in a gap "
+                                  f"{gap}; no crystal of the SELECT can give this wavelength")
+
+    def crystal_pinned(self) -> bool:
+        return self._pinned
+
+    def crystal_settled(self) -> bool:
+        """False until filters.switch_settle_s after the last crystal switch."""
+        return time.monotonic() >= self._settle_until
+
+    def switch_remaining_s(self) -> float:
+        return max(0.0, self._settle_until - time.monotonic())
 
     # ============================================================== lifecycle
 
@@ -434,6 +646,95 @@ class SuperK:
             self._emit("info", "wavelength sweep stopped by a crystal change")
         with self._lock:
             self._apply_filter_locked(idx, announce=True, switch=True)
+            was, self._pinned = self._pinned, False
+        # a plain crystal choice (the GUI's Crystal box, the `filter` control)
+        # is NOT a pin: auto crystal goes on working after it -- and it ends
+        # a pin, because it is an explicit "this crystal now"
+        if was:
+            self._emit("info", "crystal pin released (crystal selected)")
+
+    def set_crystal_index(self, index) -> None:
+        """Select crystal number `index` (0-based, the filter table's order)
+        and PIN it -- the scan-friendly crystal choice: an INT control a scan
+        can set as a condition, in a routine, or sweep as an axis.
+
+        While pinned, auto crystal is suspended: a wavelength the crystal
+        covers is set on it (the overlap included, whatever the overlap rule
+        says), and a wavelength it does NOT cover is REFUSED. So "500-900 nm
+        on VIS-nIR, then 800-1300 nm on nIR2" measures the overlap on each
+        crystal, and no point can be recorded under the wrong crystal or at a
+        clamped wavelength. release_crystal() (or set_filter) ends the pin."""
+        names = self.filter_names()
+        bad = ValueError(f"crystal index must be a whole number 0..{len(names) - 1}, "
+                         f"got {index!r}")
+        if isinstance(index, bool):
+            raise bad
+        try:
+            k = float(index)
+        except (TypeError, ValueError):
+            raise bad from None
+        if k != k or k != int(k) or not 0 <= int(k) < len(names):
+            raise ValueError(f"crystal index {index!r} not in 0..{len(names) - 1} ("
+                             + ", ".join(f"{j} = {n}" for j, n in enumerate(names)) + ")")
+        k = int(k)
+        if self._ramp.stop():
+            self._emit("info", "wavelength sweep stopped by a crystal change")
+        with self._lock:
+            # the crystal that is ALREADY in place is only pinned: no select,
+            # no RF blip, no lines re-sent (a scan may set the same index at
+            # every row of an outer axis or in every routine)
+            again = k == self._filter and self._crystal_code(k) == self._applied_code
+            self._apply_filter_locked(k, announce=True, switch=not again)
+            # pinned only once the crystal is really in place (a failed
+            # switch raises above and leaves the pin as it was)
+            self._pinned = True
+        lo, hi = self._range
+        self._emit("info", f"crystal {self.active_filter()} ({lo:g}..{hi:g} nm) PINNED "
+                           f"by crystal_index {k}: auto crystal suspended until released")
+
+    def release_crystal(self) -> bool:
+        """End a crystal_index pin (auto crystal works again). True if one was
+        set. Changes nothing on the laser."""
+        was, self._pinned = self._pinned, False
+        if was:
+            self._emit("info", f"crystal pin released ({self.active_filter()} stays "
+                               f"active; auto crystal works again)")
+        return was
+
+    def set_overlap(self, rule=None, switch_nm=None) -> None:
+        """Change the OVERLAP RULE of auto crystal (filters.overlap) and/or its
+        crossover (filters.switch_nm), live. Nothing is written to the laser:
+        the rule decides the crystal of the NEXT wavelength set. Stored in the
+        config, so get_config / Settings / a saved .ini see it too. switch_nm
+        is clamped to the span of the crystal table (and the clamp announced)."""
+        f = self.cfg.filters
+        r = None
+        if rule is not None:
+            r = str(rule).strip().lower()
+            if r not in OVERLAP_RULES:
+                raise ValueError(f"overlap must be one of {', '.join(OVERLAP_RULES)}, "
+                                 f"got {rule!r}")
+        c = None
+        if switch_nm is not None:
+            v = float(switch_nm)
+            if v != v or v in (float("inf"), float("-inf")):
+                raise ValueError(f"switch_nm must be a finite number, got {switch_nm!r}")
+            lo, hi = self.table_span()
+            c, clamped = _clamp(v, lo, hi)
+            if clamped:
+                self._emit("warn", f"switch wavelength clamped to {c:g} nm (the crystal "
+                                   f"table spans {lo:g}..{hi:g} nm)")
+        # validated both first: a bad rule must not leave a half-applied change
+        if c is not None:
+            f.switch_nm = c
+        if r is not None:
+            f.overlap = r
+        if self.overlap_rule() == "switch_at":
+            pts = ", ".join(f"{a}/{b} at {x:g} nm" for a, b, x in self.crossovers())
+            self._emit("info", f"crystal overlap rule: switch_at ({pts or 'no overlaps'})")
+        else:
+            self._emit("info", "crystal overlap rule: keep (the active crystal stays "
+                               "while it covers the wavelength)")
 
     def set_wavelength(self, line: int, nm: float) -> None:
         """Line is 1-based (1..8), like the channels on the RF driver.
@@ -442,13 +743,40 @@ class SuperK:
         stopped first (BEFORE the lock its step may be waiting for). A set of
         another line leaves the sweep running -- it does not touch that line."""
         i = self._line_index(line)
-        if self._ramp.running and i == self._ramp_line and self._ramp.stop():
+        target = float(nm)
+        if target != target or target in (float("inf"), float("-inf")):
+            raise ValueError(f"wavelength must be a finite number, got {nm!r}")
+        self._refuse_if_pinned(i, target)
+        self._refuse_if_in_gap(i, target)
+        # AUTO CRYSTAL: the overlap rule names another crystal (rule "keep":
+        # outside the active one but inside another; "switch_at": on the
+        # other side of the crossover) -> select that one first. Decided before the lock, like set_filter: a
+        # crystal change must first stop ANY sweep, whose step may be waiting
+        # for the lock.
+        idx = self._crystal_for(target) if self.auto_crystal() else None
+        if idx is not None:
+            if self._ramp.stop():
+                self._emit("info", "wavelength sweep stopped by a crystal change")
+        elif self._ramp.running and i == self._ramp_line and self._ramp.stop():
             self._emit("info", f"wavelength sweep of line {i + 1} stopped by a set")
-        lo, hi = self._range
-        value, clamped = _clamp(float(nm), lo, hi)
-        self._wl[i] = value
-        if self._connected:
-            with self._lock:
+        with self._lock:
+            if idx is not None:
+                old = self._wl[i]
+                # the new wavelength goes in FIRST, so the switch re-sends this
+                # line already at its new value (one write, no clamp warning)
+                self._wl[i] = target
+                try:
+                    self._apply_filter_locked(idx, announce=True, switch=True)
+                except Exception:
+                    self._wl[i] = old           # the crystal did not change
+                    raise
+                self._emit("info", f"line {i + 1}: {target:g} nm -> crystal "
+                                   f"{self.active_filter()} (auto); light usable after "
+                                   f"{float(self.cfg.filters.switch_settle_s):g} s")
+            lo, hi = self._range
+            value, clamped = _clamp(target, lo, hi)
+            self._wl[i] = value
+            if self._connected:
                 self.backend.set_wavelength(i, value)
         if clamped:
             self._emit("warn", f"line {i + 1}: wavelength clamped to {value:g} nm "
@@ -490,7 +818,28 @@ class SuperK:
         target = float(nm)
         if target != target or target in (float("inf"), float("-inf")):
             raise ValueError(f"wavelength must be a finite number, got {nm!r}")
+        self._refuse_if_pinned(i, target, what="a sweep to")
+        self._refuse_if_in_gap(i, target, what="a sweep to")
         lo, hi = self._range
+        # A sweep stays on the ACTIVE crystal whatever the overlap rule says:
+        # only a target the active crystal does not cover but another one does
+        # is a crossing. (Rule "switch_at" decides the crystal of a SET; the
+        # start of a fly row is such a set.)
+        other = None
+        if self.auto_crystal() and not lo <= target <= hi:
+            other = next((k for k, (a, b) in enumerate(self._crystal_ranges())
+                          if k != self._filter and a <= target <= b), None)
+        if other is not None:
+            # A sweep cannot cross a crystal edge: the switch blips the RF and
+            # the light needs filters.switch_settle_s, so a fly row would bin
+            # dark points. In auto mode the controls advertise the whole table,
+            # so clamping a target ANOTHER crystal covers would be a silently
+            # wrong wavelength: refuse loudly. (A target no crystal covers is
+            # clamped and warned below, as a set is.)
+            raise ValueError(f"line {i + 1}: a sweep to {target:g} nm leaves the "
+                             f"active crystal {self.active_filter()} ({lo:g}..{hi:g} nm)"
+                             f" -- a sweep cannot switch crystals; set the start "
+                             f"inside {self.filter_names()[other]} first")
         value, clamped = _clamp(target, lo, hi)
         r, rclamped = _clamp(rate, *self.ramp_rate_limits())
         # the line is switched only with no walk running: stop, THEN point the
@@ -564,10 +913,23 @@ class SuperK:
         end of a sweep should not wait a poll period for nothing."""
         r = self._ramp.status()
         st = self._status
+        # The settle after a crystal switch is a CLOCK, read live too. Its
+        # deadline is set in the same lock section as the switch, so a frame
+        # that already shows the new wavelength also shows "not settled".
+        settled = self.crystal_settled()
+        lo, hi = self.wavelength_limits()
         live = {"ramping": r["ramping"], "ramp_id": r["ramp_id"],
                 "ramp_line": self._ramp_line + 1 if r["ramp_id"] else 0,
                 "ramp_target_nm": r["ramp_target"] or 0.0,
-                "ramp_rate_nm_per_s": r["ramp_rate"] or 0.0}
+                "ramp_rate_nm_per_s": r["ramp_rate"] or 0.0,
+                "auto_crystal": self.auto_crystal(),
+                "crystal_settled": settled,
+                "switch_remaining_s": round(self.switch_remaining_s(), 1),
+                "wavelength_settled": [settled] * N_LINES,
+                "limit_min_nm": lo, "limit_max_nm": hi,
+                "crystal_pinned": self._pinned,
+                "overlap": self.overlap_rule(),
+                "switch_nm": self.switch_nm()}
         if all(getattr(st, k) == v for k, v in live.items()):
             return st                        # nothing to lay over: the snapshot itself
         return replace(st, **live)           # a COPY: the snapshot is never edited
@@ -588,6 +950,10 @@ class SuperK:
           * a changed PRESET (group "startup") is sent through its setter.
         An unchanged Settings > Apply therefore writes nothing at all."""
         self._sanitise_limits()
+        if str(self.cfg.filters.overlap).strip().lower() not in OVERLAP_RULES:
+            self._emit("warn", f"filters.overlap {self.cfg.filters.overlap!r} unknown; "
+                               f"using 'keep'")
+            self.cfg.filters.overlap = "keep"
         self._filter = min(self._filter, max(len(self.filter_names()) - 1, 0))
         # a settings change may move the crystal's range under a running sweep
         if self._ramp.stop():
@@ -690,9 +1056,21 @@ class SuperK:
                 self.backend.set_rf(False)          # no RF while the crystal changes
             try:
                 self.backend.select_crystal(self._crystal_code(idx))
-            except Exception:
+            except Exception as exc:
                 self._rf = False
+                # LOUD in the log too, not only in the command's reply: on the
+                # MO laser (2026-12-02) a refused switch was visible only to
+                # whoever read the reply, and RF had silently stayed OFF.
+                names = self.filter_names()
+                self._emit("error", f"crystal switch to {names[idx] if idx < len(names) else idx} "
+                                    f"FAILED, RF left OFF, crystal unchanged: {exc}")
                 raise
+            if self._crystal_code(idx) != self._applied_code:
+                # a REAL switch: the light is not usable for a while. Set
+                # BEFORE the lines are re-sent below (same lock section), so
+                # no frame pairs a new wavelength with "settled".
+                self._settle_until = (time.monotonic()
+                                      + max(0.0, float(self.cfg.filters.switch_settle_s)))
             self._applied_code = self._crystal_code(idx)
         self._filter = idx
         if self._connected:
@@ -807,6 +1185,7 @@ class SuperK:
         st.power_set_pct = power_w
         st.rf_set = rf_w
         st.filter = names[filt_w] if 0 <= filt_w < len(names) else None
+        st.crystal_index = filt_w
         st.filter_min_nm, st.filter_max_nm = range_w
         st.wavelength_set_nm = wl_w
         st.amplitude_set_pct = amp_w

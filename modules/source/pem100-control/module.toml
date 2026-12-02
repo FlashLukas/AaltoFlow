@@ -1,0 +1,27 @@
+# module.toml -- how the suite finds this module (INSTRUMENT_MODULE_GUIDE.md section 11).
+# Identity only; the variables come from the running service's `describe`.
+
+[module]
+key = "pem100"
+name = "Photoelastic modulator (PEM-100)"
+description = "Hinds Instruments PEM-100 controller: wavelength, retardation, inhibit (RS-232)"
+category = "source"
+tags = ["PEM", "photoelastic modulator", "polarization", "Hinds", "serial"]
+icon = "icon.svg"
+order = 420
+
+[ports]
+cmd = 5639
+pub = 5640
+
+[run]
+service = "scripts/run_service.py"
+gui = "scripts/run_gui.py"
+start_after = []
+
+# Which instrument the service opens on real hardware: Mission Control's
+# "Instruments on this PC" offers a found serial address to this module and
+# passes it to the service as --port <address> (suite_local.json, this PC).
+[hardware]
+address_arg = "--port"
+bus = "serial"

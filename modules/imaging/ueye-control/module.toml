@@ -1,0 +1,29 @@
+# module.toml -- how the suite finds this module (INSTRUMENT_MODULE_GUIDE.md section 11).
+# Identity only; the variables come from the running service's `describe`.
+
+[module]
+key = "ueye"
+name = "uEye camera"
+description = "IDS uEye USB 2 camera (UI-124x and similar, uEye API): image acquisition with exposure, gain and frame rate"
+category = "imaging"
+tags = ["camera", "ids", "ueye", "usb", "image"]
+icon = "icon.svg"
+order = 450
+
+[ports]
+cmd = 5645
+pub = 5646
+
+[run]
+service = "scripts/run_service.py"
+gui = "scripts/run_gui.py"
+start_after = []
+
+# Which camera the service opens on real hardware: Mission Control's
+# "Instruments on this PC" lists the uEye cameras with scripts/probe.py (list
+# only) and passes the chosen serial as --serial <serial> (suite_local.json,
+# this PC). bus "device" = an id the module takes verbatim.
+[hardware]
+address_arg = "--serial"
+bus = "device"
+probe = "scripts/probe.py"

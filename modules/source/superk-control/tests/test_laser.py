@@ -370,7 +370,9 @@ def test_amplitude_clamped(rig):
 
 
 def test_wavelength_clamped_to_active_crystal(rig):
+    """Per-crystal mode (filters.auto_switch off): every set is clamped."""
     laser, _, events = rig
+    laser.cfg.filters.auto_switch = False
     lo, hi = laser.wavelength_range()           # VIS-nIR 500..900
     laser.set_wavelength(1, 1500.0)
     assert wait_for(lambda: laser.status().wavelength_nm[0] == hi)
@@ -551,11 +553,16 @@ class _FakeBus:
         self.cable_at = cable_at_select        # 0 = first housing, 1 = second
         self.cable_input = cable_input         # which RF input the cable is in
         self.writes = []
+        self.nak_switch = 0                    # refuse this many RF-switch writes (result 4)
+        self.sleeps = []
 
     def attach(self, b):
         from superk.backends import nktp
         b._dll = object()                      # "connected"
         b.select_addrs = [17, 18]
+        # no real waiting in tests; the waits asked for are recorded
+        b._sleep = lambda s: self.sleeps.append(s)
+        b.switch_readback_s = 0.0
 
         def r(dev, reg):
             if dev == b.rf_addr and reg == nktp.REG_CONNECTED_XTAL:
@@ -564,6 +571,9 @@ class _FakeBus:
             return self.regs.get((dev, reg), 0)
 
         def w(dev, reg, v):
+            if reg == nktp.REG_RF_SWITCH and dev in b.select_addrs and self.nak_switch > 0:
+                self.nak_switch -= 1
+                raise nktp.NKTError(f"write U8 dev {dev} reg 0x{reg:02X} = {v}: result 4")
             self.writes.append((dev, reg, v))
             self.regs[(dev, reg)] = v
         for n in ("_r8", "_r16", "_rs16", "_r32"):
@@ -600,6 +610,32 @@ def test_real_backend_selects_crystal_with_the_select_rf_switch():
     assert not any(reg == nktp.REG_CONNECTED_XTAL for _, reg, _ in bus.writes)
 
 
+def test_real_backend_waits_after_rf_off_and_retries_a_nak():
+    # Found on the MO laser (2026-12-02): the SELECT NAKed (result 4) the RF
+    # switch write right after RF off. The old MO program waited 1 s first.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    bus.nak_switch = 2                                        # refused twice, then accepted
+    b.select_crystal(2)
+    assert b.read_crystal() == 2
+    assert bus.sleeps[0] == b.rf_off_settle_s == 1.0          # the wait comes FIRST
+    assert (17, nktp.REG_RF_SWITCH, 1) in bus.writes
+
+
+def test_real_backend_nak_on_both_positions_is_reported():
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    b.switch_retry_s = 0.0
+    bus.nak_switch = 99
+    with pytest.raises(nktp.NKTError, match="SELECT refused.*result 4"):
+        b.select_crystal(2)
+    assert b.read_crystal() == 1                              # nothing changed
+
+
 def test_real_backend_refuses_switch_under_rf_and_names_the_cable():
     from superk.backends import nktp
     b = nktp.NktpSuperK("COM99")
@@ -611,6 +647,70 @@ def test_real_backend_refuses_switch_under_rf_and_names_the_cable():
     bus.regs[(b.rf_addr, nktp.REG_RF_POWER)] = 0
     with pytest.raises(nktp.NKTError, match="move the RF cable to SuperK SELECT #2"):
         b.select_crystal(4)                                   # cable is at SELECT #1
+
+
+def test_real_backend_checks_rf_only_after_the_wait():
+    # Found on the MO laser (2026-12-02, second retest): right after the RF
+    # off write the RF register can still read 1. The check used to come
+    # BEFORE the 1 s wait and refused a switch the brain had prepared
+    # correctly; now the wait comes first, then the check.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    bus.regs[(b.rf_addr, nktp.REG_RF_POWER)] = 1            # still running down
+
+    def sleep(s):                                            # ... and off once waited
+        bus.sleeps.append(s)
+        bus.regs[(b.rf_addr, nktp.REG_RF_POWER)] = 0
+    b._sleep = sleep
+    b.select_crystal(2)
+    assert b.read_crystal() == 2
+    assert bus.sleeps[0] == b.rf_off_settle_s
+
+
+def test_real_backend_waits_for_the_range_to_follow_the_switch():
+    # Found on the MO laser (2026-12-02): on a switch BACK from nIR/IR to
+    # VIS/nIR, 75h already said crystal 1 while 34h/35h still read 830..1400
+    # nm, and the brain clamped a 600 nm line to 830 nm on VIS/nIR.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    bus.regs[(17, nktp.REG_RF_SWITCH)] = 1                  # start on crystal 2
+    assert b.read_crystal() == 2
+    ranges = {1: (500000, 810000), 2: (830000, 1400000)}   # pm, as the driver reports
+    shown = {"xtal": 2, "lag": 6}                           # 34h/35h lag 75h by 6 reads
+    plain_r32 = b._r32
+
+    def r32(dev, reg):
+        if dev == b.rf_addr and reg in (nktp.REG_MIN_WL, nktp.REG_MAX_WL):
+            if shown["xtal"] != b.read_crystal():
+                if shown["lag"] > 0:
+                    shown["lag"] -= 1
+                else:
+                    shown["xtal"] = b.read_crystal()
+            lo, hi = ranges[shown["xtal"]]
+            return lo if reg == nktp.REG_MIN_WL else hi
+        return plain_r32(dev, reg)
+    b._r32 = r32
+    b.select_crystal(1)
+    assert b.read_crystal() == 1
+    assert b.read_crystal_range() == (500.0, 810.0)         # fresh, not 830..1400
+
+
+def test_real_backend_range_wait_gives_up_quietly():
+    # Two crystals with the same range (or a slow driver): the wait ends at
+    # range_readback_s without an error, and the switch still counts.
+    from superk.backends import nktp
+    b = nktp.NktpSuperK("COM99")
+    bus = _FakeBus(cable_at_select=0)
+    bus.attach(b)
+    b.range_readback_s = 0.0
+    bus.regs[(b.rf_addr, nktp.REG_MIN_WL)] = 500000
+    bus.regs[(b.rf_addr, nktp.REG_MAX_WL)] = 900000
+    b.select_crystal(2)
+    assert b.read_crystal() == 2
 
 
 def test_real_backend_start_is_read_only():

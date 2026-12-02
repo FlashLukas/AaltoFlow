@@ -342,6 +342,8 @@ class KepcoService:
             "voltage_min_V": vlo, "voltage_max_V": vhi,
             "current_limit_max_A": s.current_limit_max(),
             "voltage_limit_max_V": s.voltage_limit_max(),
+            # gpib or analog (programming input from an NI AO, bop_analog.py)
+            "interface": getattr(s, "interface", "gpib"),
         }
 
 

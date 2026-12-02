@@ -36,6 +36,10 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`vna`](../modules/detector/vna-control) `--driver s5085` | Copper Mountain S5085 (S2VNA 24.3.4) | **verified** (connect = look, the analyser's limits and state adopted, sweeps read, S11 and the switch to S21 equal point for point to S2VNA's own markers; S11 + S21 from ONE sweep, both equal to S2VNA's Tr1 / Tr2 markers; no transmission path on the rig yet) | 2026-11-10 |
 | [`kim001`](../modules/motion/kim001-control) | Thorlabs KIM001 + PIA13 (objective focus) | **partly verified** (opens by serial, adopts without writing, step moves both ways and seen to move; client status fix and the 74 prefix not yet re-run) | 2026-11-10 |
 | [`agilis`](../modules/motion/agilis-control) | Newport AG-UC2 + 2 x AG-LS25 | **partly verified** (start / adopt, step moves both axes with status polled during them, stop at rest -- after the rewrite to Newport's one-command-per-write rule; limit switch, step size, jog not yet) | 2026-11-10 |
+| [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-02 |
+| [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
+| [`ueye`](../modules/imaging/ueye-control) | IDS uEye UI124xSE-C (colour, USB 2) | **partly verified** (camera list, open + adopt, colour mode, pixel clock set, exposure / gain / frame rate set and read back, live view, numbered snapshots, save picture, no shear, RGB channel order) | 2026-12-02 |
+| [`pem100`](../modules/source/pem100-control) | 2 x Hinds PEM-100 (RS-232) | **partly verified** (open, wavelength W and retardation R read on both units, wavelength and retardation set + confirmed by read-back, following the laser's wavelength; not yet: a scan, inhibit) | 2026-12-02 |
 | scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
 | all others | -- | simulation only | -- |
 
@@ -731,3 +735,96 @@ vna (drivers pna = Keysight PNA-X, cmt = Copper Mountain C1209, s5085 = Copper
 Mountain S5085, harogic = Harogic PNB-60; only librevna is verified),
 windfreak, zpiezo. The per-module hardware checklists are in
 [`DEVELOPER_NOTES.md`](DEVELOPER_NOTES.md) section 11 and each module's README.
+
+## superk -- NKT SuperK EXTREME + SELECT (MO setup)
+
+**Checked (2026-12-02, commits 805c7a2 .. 5938ddb, a person at the setup):**
+start found the EXTREME (bus address 15), the RF driver (6, internal) and the
+SELECT (16) by type and adopted emission, RF, power, crystal and all lines
+without writing; emission on/off (0x30 = 0 / 3, read back on status bit 0,
+"starting" for ~0.3 s); RF on/off (RF driver 0x30); a line's wavelength /
+amplitude read back (not yet checked optically); crystal switch VIS/nIR <->
+nIR/IR, explicit (`filter`) and automatic (a wavelength outside the active
+crystal), reply in 1.6-1.9 s, then the 10 s settle; the pinned crystal
+(`crystal_index`) refusing a wavelength outside it; `shutdown` (emission and RF
+off, watchdog 0x36 = 10) and a keep-outputs restart that adopts emission and RF
+on. `check_modules --live` 30/0. A scan-core scan of line 1 over 770..870 nm
+(6 points, the 811-829 nm gap left out, commit 5938ddb) switched crystal at
+830 nm and read that point only after the 10 s settle; `crystal_settled` was
+true at every recorded point. The beam was blocked for safety, so the scan
+proves the mechanics, not the optics.
+
+A wavelength in the 811-829 nm gap is REFUSED (stops a scan) since the
+following commit; before, it was clamped to 810 nm with a warning.
+
+**Tests:** [`tests/test_laser.py`](../modules/source/superk-control/tests/test_laser.py)
+(the register layer against a fake Interbus, incl. the NAK, the RF check after
+the wait and the lagging range),
+[`test_auto_crystal.py`](../modules/source/superk-control/tests/test_auto_crystal.py),
+[`test_overlap_rule.py`](../modules/source/superk-control/tests/test_overlap_rule.py).
+
+**Caveats found on the hardware:**
+- The SELECT on this setup holds **VIS/nIR (500-810 nm)** and **nIR/IR
+  (830-1400 nm)**, as the RF driver reports them (0x34/0x35, pm). They do not
+  overlap: 811-829 nm is in neither crystal (the old program's 828 nm
+  crossover sits in that gap), so the overlap rule never applies to this pair.
+- The crystal switch needs time around RF off: the RF register still reads
+  "on" right after the off write, and the SELECT refuses (NAK, result 4) the
+  RF-switch write if it comes at once. The module now switches RF off, waits
+  1 s, checks RF is off, then writes the switch (as the old MO program did),
+  retrying a refusal.
+- After a switch the crystal number (0x75) follows before the range registers
+  do; the module waits up to 2 s for the range to change, or a wavelength on
+  the new crystal would be clamped to the old one's range.
+
+## ls331 -- Lake Shore 331S (MO setup)
+
+**Checked (2026-12-02, commit 3cbf0ee):** the real service on GPIB0::10 answers
+with `LSCI,MODEL331S,...` (model check passes) and reads input A. Input B has no
+sensor: its status flips between 96 (units zero) and 32 (T over range); since
+3cbf0ee that is one warning per bad stretch instead of an error at every flip.
+Loops, heater, ramp and the settle a scan waits on are not tried yet.
+
+## ueye -- IDS uEye UI124xSE-C (MO setup)
+
+**Checked (2026-12-02, commit 9eba80f, IDS uEye SDK 4.96.1, pyueye 4.96.952):**
+the camera list (serial, model); open by device id with the claim; the sensor
+reads as colour (Bayer) and RGB8 is used; the pixel clock set at open and read
+back; exposure, gain and frame rate set and read back, the exposure maximum
+following the frame rate; live view at the set frame rate (4.39 fps measured
+at 4.39 set); numbered snapshots (acq_id 1, 2 with fresh frame ids); save
+picture (1280 x 1024 RGB PNG + .json); no shear between rows.
+
+**Caveats found on the hardware:**
+- Behind a shared USB hub every grab failed with error 178 (transfer error)
+  at the driver's default pixel clock (24 MHz) and at 10-35 MHz. Through that
+  hub 7 MHz works 20/20, 8 MHz 20/20, 9 MHz 15/20. On that PC
+  `hardware.pixel_clock_MHz = 7`; the default stays 0 (driver default) for a
+  camera plugged in directly (not tested).
+- pyueye returns `SENSORINFO.nColorMode` as its own c_char object, not bytes.
+- RGB channel order checked with a red object (red shows red).
+
+## pem100 -- 2 x Hinds PEM-100 (MO setup)
+
+**Checked (2026-12-02, commit 728558f):** both controllers (PEM R and PEM T,
+two instances of the module) open through the module's own backend and read
+back their wavelength (`W`, 0.1 nm units: 1400.0 nm and 540.0 nm) and
+retardation (`R`, 1/1000 wave: 0.383).
+
+**Caveats found on the hardware:**
+- The FIRST command after opening the port is sometimes answered `?`
+  (stray characters in the controller's input line), and the service then
+  refused to start. The module now sends an empty line at open and retries a
+  `?` reply once.
+- `I` (inhibit) is not a query on these controllers: the module cannot read
+  the inhibit state back.
+- An unreachable retardation is silently NOT applied (no `?`): at 1400 nm the
+  head took 0.383 wave but kept 0.383 when asked for 0.5 or 1.0; at 800 nm 0.3
+  and 0.4 were accepted. The head's maximum retardation falls with wavelength.
+  The module reads every set back, so this ends in a fault, not a wrong value.
+- Following the laser (commit f4b8aa7): PEM R followed SuperK line 1
+  (800 -> 750 -> 800 nm) within 1-1.5 s, the PEM's settle included. A scan does
+  NOT wait for following: in a scan put the PEM wavelengths in a zip axis with
+  the laser.
+- Not yet tried: inhibit, a scan.
+

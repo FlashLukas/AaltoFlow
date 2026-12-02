@@ -1,0 +1,28 @@
+name: mo_dark_current
+comment: >-
+  The magneto-optical spectrometer's DARK CURRENT, on the simulator. Outer axis =
+  the "wavelength" (here rf_freq), inner = the field. At the start of every field
+  sweep the light is switched off (here rf_power to its minimum), a fresh reading
+  of the lock-in is RECORDED (lockin_r_dark, aux_in_dark: one value per
+  rf_freq), and the light goes back on. On the rig: superk.rf 0 / 1,
+  signaloc_kerr.dc and signaloc_far.dc, and delays of 1 s.
+fixed: {rf_power: 10}
+axes:
+  - {type: linear, param: rf_freq, start: 900, stop: 1100, num: 3}   # outer: the "wavelength"
+  - {type: linear, param: field,   start: 0,   stop: 60,   num: 7}   # inner: swept at each one
+detectors: [lockin_r]
+hooks:
+  - when: each_sweep
+    axis: field
+    edge: start
+    every: 1
+    on_error: stop
+    action: call
+    args:
+      steps:
+        - set: {rf_power: -30.0}           # "light off"
+        - delay: {seconds: 0.1}
+        - record: {detectors: [lockin_r, aux_in], name: dark}
+        - set: {rf_power: 10.0}          # "light on" again
+        - delay: {seconds: 0.1}
+output: {dir: ., basename: mo_dark_current, format: netcdf}

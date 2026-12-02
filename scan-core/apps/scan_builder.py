@@ -157,6 +157,38 @@ def _where_index(where) -> dict:
             if a.get("i") is not None}
 
 
+def linked_zip(ax):
+    """A zip axis that an AxisRow can EDIT: every member has the same values
+    (the same from / to / pts, log, list, file or segments), so it is one
+    row's axis with STEP TOGETHER parameters (2026-12-02). Returns
+    (the first member as a plain axis for load_axis, the other members' ids),
+    or None for a zip whose members differ -- that one stays a pass-through
+    row as before."""
+    if not isinstance(ax, dict) or ax.get("type") != "zip":
+        return None
+    ms = ax.get("members")
+    if not isinstance(ms, list) or len(ms) < 2:
+        return None
+    if not all(isinstance(m, dict) and m.get("param") for m in ms):
+        return None
+
+    def spec(m):
+        return {k: v for k, v in m.items() if k != "param"}
+    if any(spec(m) != spec(ms[0]) for m in ms[1:]):
+        return None
+    m0 = ms[0]
+    kind = "array" if "values" in m0 else "file" if "path" in m0 else "linear"
+    main = dict(m0, type=kind)
+    if ax.get("name") and ax["name"] != m0["param"]:
+        main["name"] = ax["name"]
+    if ax.get("zigzag") is True:
+        main["zigzag"] = True
+    for k, v in ax.items():                 # anything else the zip carried
+        if k not in ("type", "name", "members", "zigzag"):
+            main.setdefault(k, v)
+    return main, [m["param"] for m in ms[1:]]
+
+
 def _raw_axis_text(ax) -> str:
     """One line for a loaded axis the row shows but does not edit: a 2-D
     grid (two knobs) or a zip (several in lockstep)."""
@@ -836,6 +868,9 @@ class AxisRow(_StackRow):
         self._registry = registry
         #: unmodelled keys of a loaded axis (written back as they came)
         self.extra: dict = {}
+        #: STEP TOGETHER: other parameters set to THIS row's values at every
+        #: point (saved as a zip axis; _build_linked)
+        self.linked: list[str] = []
         #: a loaded scout margin that differs between the dims of one row (a
         #: raster's x and y): kept as loaded until the margin is edited
         self._loaded_margins: dict | None = None
@@ -930,6 +965,7 @@ class AxisRow(_StackRow):
         self._point_group(with_name=True)
         self.name_edit.setPlaceholderText(param.id)
         self._build_direction()
+        self._build_linked()
         self._build_side()
         self.changed.connect(self.refresh_tags)
         self._fly_toggled(False)
@@ -956,6 +992,7 @@ class AxisRow(_StackRow):
         self._raw = value
         plain = value is None
         self.fly_group.setVisible(plain and self.numeric)
+        self.linked_group.setVisible(plain and self.numeric)
         self.name_lbl.setVisible(plain)
         self.name_edit.setVisible(plain)
         self.spacing_w.setVisible(plain)
@@ -1074,7 +1111,7 @@ class AxisRow(_StackRow):
         if hasattr(self, "fly"):
             if mode != "linear" and self.fly.isChecked():
                 self.fly.setChecked(False)
-            self.fly.setEnabled(self.streams and mode == "linear")
+            self.fly.setEnabled(self.streams and mode == "linear" and not self.linked)
         self.changed.emit()
 
     def list_values(self) -> list:
@@ -1622,6 +1659,7 @@ class AxisRow(_StackRow):
             "A flown axis is one continuous move, binned into equal steps: its\n"
             "spacing is linear. Untick fly (Advanced) to choose log, list or file."
             if on else self._spacing_tip)
+        self._sync_linking()                      # fly and STEP TOGETHER exclude
         self.changed.emit()
 
     def is_fly(self) -> bool:
@@ -1742,6 +1780,7 @@ class AxisRow(_StackRow):
         self.scout_step.setEnabled(on)
         self.margin_auto.setEnabled(on)
         self.margin_spin.setEnabled(on and not self.margin_auto.isChecked())
+        self._sync_linking()                      # scout and STEP TOGETHER exclude
         self.changed.emit()
 
     def _margin_edited(self):
@@ -1810,6 +1849,166 @@ class AxisRow(_StackRow):
         self._scout_toggled(self.is_scout())
 
     # ---- copy / reset ----------------------------------------------------------
+    # ---- STEP TOGETHER: a zip axis from the GUI (2026-12-02) ----------------
+    #: the group's width: FLY, SCOUT, POINT and this one must still fit side by
+    #: side in the ~1100 px Scan tab (test_the_groups_wrap_to_one_column_when_narrow)
+    LINKED_W = 130
+
+    def _build_linked(self):
+        """STEP TOGETHER: other parameters that take THIS row's values at every
+        point -- the laser's wavelength with both PEMs' on the MO setup (Lukas,
+        2026-12-02: "we should add the zip axis from the gui"). Saved as a
+        `zip` axis named after this row's parameter, whose members all carry
+        the row's own spacing (from / to / pts, log, list, file, segments), so
+        the scan sets every one of them and waits for each to settle before it
+        measures. The linked parameters ride along as coordinates in the file.
+
+        A zip row cannot fly (one continuous move of ONE knob) nor be scouted,
+        so linking and those two exclude each other, and say why."""
+        self.linked_group, g = self.advanced.add_group("STEP TOGETHER")
+        holder = QtWidgets.QWidget()
+        self.linked_box = QtWidgets.QVBoxLayout(holder)
+        self.linked_box.setContentsMargins(0, 0, 0, 0); self.linked_box.setSpacing(2)
+        g.addWidget(holder, 0, 0, 1, 2)
+        self.link_btn = QtWidgets.QToolButton()
+        self.link_btn.setText("Add…")
+        self.link_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.link_btn.setToolTip(
+            "Step another parameter together with this axis: it gets the SAME\n"
+            "values at every point (e.g. both PEMs' wavelength with the laser's).\n"
+            "The scan sets all of them and waits for each one before measuring.\n"
+            "Saved as a zip axis.")
+        menu = QtWidgets.QMenu(self.link_btn)
+        menu.aboutToShow.connect(lambda m=menu: self._fill_link_menu(m))
+        self.link_btn.setMenu(menu)
+        g.addWidget(self.link_btn, 1, 0, QtCore.Qt.AlignLeft)
+        self.linked_note = _muted("", small=True)
+        self.linked_note.setWordWrap(True)
+        self.linked_note.setFixedWidth(self.LINKED_W)
+        g.addWidget(self.linked_note, 2, 0, 1, 2)
+        if not self.numeric:
+            self.linked_group.setVisible(False)    # an option list: not linked
+        self._refresh_linked()
+
+    def _link_candidates(self) -> list:
+        """Numeric knobs this row may take along: not itself, not one it
+        already has, not one another axis sweeps."""
+        reg = self._registry
+        if reg is None:
+            return []
+        taken = {self.param.id, *self.linked}
+        for r in self._siblings():
+            if r is not self and isinstance(r, AxisRow):
+                taken.add(r.param.id)
+                taken.update(r.linked)
+        return [p for p in reg.settables()
+                if p.id not in taken and is_numeric_param(p)]
+
+    def _fill_link_menu(self, menu) -> None:
+        menu.clear()
+        cands = self._link_candidates()
+        if not cands:
+            a = menu.addAction("(no other parameter to add)")
+            a.setEnabled(False)
+            return
+        unit = self.param.unit or ""
+        same = [p for p in cands if (p.unit or "") == unit]
+        other = [p for p in cands if (p.unit or "") != unit]
+        if same:
+            head = menu.addAction(f"same unit ({unit})" if unit else "no unit")
+            head.setEnabled(False)
+            for p in same:
+                a = menu.addAction(f"{p.label}    {p.id}")
+                a.triggered.connect(lambda _=False, pid=p.id: self.add_linked(pid))
+        if other:
+            sub = menu.addMenu("other units")
+            for mod, ps in group_by_module(other).items():
+                msub = sub.addMenu(mod)
+                for p in ps:
+                    a = msub.addAction(f"{p.label} [{p.unit}]    {p.id}")
+                    a.triggered.connect(lambda _=False, pid=p.id: self.add_linked(pid))
+
+    def add_linked(self, pid: str) -> None:
+        if pid and pid != self.param.id and pid not in self.linked:
+            self.set_linked(self.linked + [pid])
+            self._say(f"{self.param.label}: {pid} steps together with it")
+
+    def remove_linked(self, pid: str) -> None:
+        if pid in self.linked:
+            self.set_linked([p for p in self.linked if p != pid])
+
+    def set_linked(self, ids) -> None:
+        self.linked = [p for p in dict.fromkeys(ids or []) if p and p != self.param.id]
+        self._refresh_linked()
+        self.changed.emit()
+
+    def _refresh_linked(self) -> None:
+        """Redraw the list and keep fly / scout / linking mutually exclusive."""
+        while self.linked_box.count():
+            w = self.linked_box.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        reg = self._registry
+        for pid in self.linked:
+            p = reg.get(pid) if reg is not None else None
+            line = QtWidgets.QWidget()
+            h = QtWidgets.QHBoxLayout(line); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
+            text = pid if p is not None else f"{pid} (not connected)"
+            lbl = QtWidgets.QLabel()
+            lbl.setFixedWidth(self.LINKED_W - 24)     # x button beside it
+            lbl.setText(lbl.fontMetrics().elidedText(text, QtCore.Qt.ElideMiddle,
+                                                     self.LINKED_W - 24))
+            lbl.setToolTip(f"{pid}: {p.label} [{p.unit}]" if p is not None else
+                           f"{pid}: this parameter's module is not running -- start "
+                           f"it, or remove it here.")
+            x = QtWidgets.QToolButton(); x.setText("×"); x.setAutoRaise(True)
+            x.setToolTip(f"Stop stepping {pid} with this axis")
+            x.clicked.connect(lambda _=False, q=pid: self.remove_linked(q))
+            h.addWidget(lbl); h.addWidget(x); h.addStretch(1)
+            self.linked_box.addWidget(line)
+        if not self.linked:
+            # narrow: the groups must still fit side by side in the ~1100 px
+            # Scan tab (test_the_groups_wrap_to_one_column_when_narrow)
+            alone = _muted("none: steps alone", small=True)
+            alone.setWordWrap(True)
+            alone.setFixedWidth(self.LINKED_W)
+            self.linked_box.addWidget(alone)
+        self._sync_linking()
+
+    def _sync_linking(self) -> None:
+        """A linked row cannot fly or be scouted; a flown or scouted row cannot
+        take parameters along. Grey the other side and say why."""
+        if not hasattr(self, "link_btn"):
+            return                                   # still being built
+        has = bool(self.linked)
+        fly_on = self.fly.isChecked()
+        scout_on = self.scout.isChecked()
+        self.link_btn.setEnabled(not fly_on and not scout_on)
+        self.fly.setEnabled(self.streams and self.spacing() == "linear" and not has)
+        self.scout.setEnabled(not has)
+        if has:
+            self.linked_note.setText("Same values as this axis; the scan waits "
+                                     "for each. No fly / scout.")
+        elif fly_on or scout_on:
+            self.linked_note.setText("Untick fly / scout to add.")
+        else:
+            self.linked_note.setText("")
+
+    def _as_zip(self, ax: dict) -> dict:
+        """The plain axis `ax` plus the linked parameters, as a zip axis whose
+        members all carry the same values. Named after this row's parameter
+        (or the name typed in POINT), so the file's dimension is what a plain
+        axis of it would be called; the linked ones are coordinates on it."""
+        member = {k: ax[k] for k in ("param", "start", "stop", "num", "step", "spacing",
+                                     "values", "path", "segments") if k in ax}
+        z = {"type": "zip", "name": ax.get("name") or self.param.id,
+             "members": [member] + [dict(member, param=pid) for pid in self.linked]}
+        if ax.get("zigzag"):
+            z["zigzag"] = True
+        for k, v in self.extra.items():
+            z.setdefault(k, v)
+        return z
+
     def _build_side(self):
         self.copy_btn = QtWidgets.QToolButton()
         self.copy_btn.setText("Copy from axis…")
@@ -1979,6 +2178,8 @@ class AxisRow(_StackRow):
             self._fill_knobs(self._default_knob)
         self._loaded_margins = None
         self.scout_note.hide()
+        self.linked = []                          # steps alone again
+        self._refresh_linked()
         self._fly_toggled(False)
         self._scout_toggled(False)
         self._say(f"{self.param.label}: reset to plain stepping")
@@ -2029,6 +2230,8 @@ class AxisRow(_StackRow):
             elif not self.margin_auto.isChecked():
                 t += f", margin {self.margin_spin.value():g}"
             out.append(t)
+        if self._raw is None and self.linked:
+            out.append("with " + ", ".join(self.linked))
         if self._raw is None and self.dim_name() and self.dim_name() != self.param.id:
             out.append(f"name {self.dim_name()}")
         return out
@@ -2209,6 +2412,8 @@ class AxisRow(_StackRow):
             # only when on, like every other advanced setting: a plain axis
             # is written exactly as before
             ax["zigzag"] = True
+        if self.linked and not self.is_fly():
+            return self._as_zip(ax)             # STEP TOGETHER: a zip axis
         for k, v in self.extra.items():
             ax.setdefault(k, v)
         return ax
@@ -2994,12 +3199,13 @@ STEP_CHOICES = (("wait until ...", "wait_until"),
                 ("pause for the operator", "pause"),
                 ("comment into the file", "comment"),
                 ("set from a formula", "compute_set"),
-                ("wait (delay)", "delay"))
+                ("wait (delay)", "delay"),
+                ("record a reading", "record"))
 
 #: The short word at the left of each generic step (the columns are narrow).
 STEP_TAGS = {"wait_until": "wait until", "abort_if": "abort if", "skip_if": "skip if",
              "pause": "pause:", "comment": "comment:", "compute_set": "set",
-             "delay": "wait"}
+             "delay": "wait", "record": "record"}
 
 #: What each generic step does, for its tooltip.
 STEP_HELP = {
@@ -3025,6 +3231,11 @@ STEP_HELP = {
     "delay": "Wait this many seconds, then go on (0.1 s to 24 h). Abort\n"
              "ends the wait at once. To wait for a VALUE instead, use\n"
              "'wait until ...'.",
+    "record": "Take a FRESH reading of the chosen detectors (triggered and\n"
+              "waited for, like a scan point) and keep it in the data file as\n"
+              "<detector>_<name>: one value before/after the scan, one per\n"
+              "sweep of the axis (e.g. a dark current per wavelength), or one\n"
+              "per point. Numbers only (no traces).",
 }
 
 #: The defaults of the optional keys: a step writes such a key back only when
@@ -3324,6 +3535,48 @@ class GenericStepRow(QtWidgets.QFrame):
             self.seconds.valueChanged.connect(lambda *_: self._changed())
             line1.addWidget(self.seconds)
             line1.addStretch(1)
+        self.rec_btn = self.rec_name = None
+        if kind == "record":
+            # the detectors: a button with a menu of ticks (every scalar
+            # number this registry can read, record.recordable), and the name
+            # the variables end in ("dark" -> lockin_r_dark)
+            from scan_core.record import recordable
+            dets = [d for d in (spec.get("detectors") or []) if isinstance(d, str)]
+            self.rec_btn = QtWidgets.QToolButton()
+            self.rec_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+            self.rec_btn.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                       QtWidgets.QSizePolicy.Fixed)
+            self.rec_btn.setMinimumWidth(110)
+            self.rec_btn.setToolTip("The detectors to read (tick one or more).")
+            self.rec_menu = QtWidgets.QMenu(self.rec_btn)
+            self.rec_btn.setMenu(self.rec_menu)
+            self.rec_actions = {}
+            self._rec_order = list(dets)      # ticked order = the file's order
+            ids = [p.id for p in recordable(registry)]
+            for pid in ids + [d for d in dets if d not in ids]:
+                p = registry.get(pid) if registry is not None else None
+                if pid not in ids:
+                    text = f"{pid} (not here)"
+                elif p is not None and p.label and p.label != pid:
+                    text = f"{p.label}   ({pid})"
+                else:
+                    text = pid
+                a = self.rec_menu.addAction(text)
+                a.setCheckable(True)
+                a.setChecked(pid in dets)
+                a.setData(pid)
+                a.toggled.connect(lambda *_: self._changed())
+                self.rec_actions[pid] = a
+            line1.addWidget(self.rec_btn, 1)
+            line1.addWidget(QtWidgets.QLabel("as _"))
+            self.rec_name = QtWidgets.QLineEdit(str(spec.get("name") or ""))
+            self.rec_name.setPlaceholderText("record")
+            self.rec_name.setFixedWidth(80)
+            self.rec_name.setToolTip("The end of the variables' names: dark ->\n"
+                                     "<detector>_dark (empty = record).")
+            self.rec_name.textChanged.connect(lambda *_: self._changed())
+            line1.addWidget(self.rec_name)
+            self._rec_label()
         if line2.count():
             body.addLayout(line2)
         self.err_lbl = QtWidgets.QLabel("")
@@ -3339,9 +3592,31 @@ class GenericStepRow(QtWidgets.QFrame):
 
     # ---- live check ------------------------------------------------------------
 
+    def record_detectors(self) -> list[str]:
+        """record: the ticked detectors, in the order they were ticked."""
+        ticked = {pid for pid, a in self.rec_actions.items() if a.isChecked()}
+        self._rec_order = ([d for d in self._rec_order if d in ticked]
+                           + [d for d in self.rec_actions
+                              if d in ticked and d not in self._rec_order])
+        return list(self._rec_order)
+
+    def set_record_detectors(self, ids) -> None:
+        """record: tick exactly these (tests, scripts)."""
+        for pid, a in self.rec_actions.items():
+            a.setChecked(pid in ids)
+
+    def _rec_label(self):
+        dets = self.record_detectors()
+        self.rec_btn.setText(", ".join(dets) if dets else "pick detectors ...")
+
     def problems(self) -> list[str]:
         """What validate() would say about this step's text ([] = fine)."""
         from scan_core import expr as _expr
+        if self.kind == "record":
+            from scan_core.hooks import step_problems
+            if not self.record_detectors():
+                return ["pick the detectors to record"]
+            return step_problems("record", self.spec(), self.registry)
         if self.cond is None:
             if self.kind == "pause" and not self.text_edit.text().strip():
                 return ["write the message the banner should show"]
@@ -3361,6 +3636,8 @@ class GenericStepRow(QtWidgets.QFrame):
         self.err_lbl.setVisible(bool(msgs))
 
     def _changed(self):
+        if self.kind == "record":
+            self._rec_label()
         self._validate()
         self.changed.emit()
 
@@ -3409,6 +3686,12 @@ class GenericStepRow(QtWidgets.QFrame):
             return {"text": self.text_edit.text()}
         if k == "delay":
             return {"seconds": self._back("seconds", float(self.seconds.value()))}
+        if k == "record":
+            out = {"detectors": self.record_detectors()}
+            name = self.rec_name.text().strip()
+            if name:                           # empty = the default, "record"
+                out["name"] = name
+            return out
         return {"set": {self.param_box.currentData() or "": self.cond.text()}}
 
     def to_step(self) -> dict:
@@ -3429,6 +3712,9 @@ class GenericStepRow(QtWidgets.QFrame):
             return f"comment: {s['text']}"
         if self.kind == "delay":
             return f"wait {float(s['seconds']):g} s"
+        if self.kind == "record":
+            from scan_core.record import record_name
+            return f"record {', '.join(s['detectors'])} as _{record_name(s)}"
         (pid, text), = s["set"].items()
         return f"{pid} = {text}"
 
@@ -3444,6 +3730,9 @@ def _generic_missing(kind: str, spec, registry) -> list[str]:
     out = []
     if kind in ("wait_until", "abort_if", "skip_if"):
         texts.append(spec.get("condition"))
+    if kind == "record" and isinstance(spec.get("detectors"), list):
+        out += [d for d in spec["detectors"]
+                if isinstance(d, str) and registry.get(d) is None]
     if kind == "compute_set" and isinstance(spec.get("set"), dict):
         for pid, text in spec["set"].items():
             p = registry.get(pid)
@@ -7717,6 +8006,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
             if not pid or self.registry.get(pid) is None:
                 missing.append(pid or f"<{ax.get('type', 'axis')}>")
                 continue
+            lz = linked_zip(ax)
             if ax.get("type") in ("linear", "fly", "array", "file"):
                 self.add_axis(pid)
                 # every fly option has its box in Advanced now (the speed
@@ -7725,7 +8015,17 @@ class ScanBuilder(QtWidgets.QMainWindow):
                 # list (array) or file axis is the row's SPACING since
                 # 2026-10-12
                 missing += self.rows[-1].load_axis(ax)
+            elif lz is not None and all(self.registry.get(p) is not None for p in lz[1]):
+                # a zip whose members share their values: ONE editable row
+                # with STEP TOGETHER parameters (2026-12-02)
+                self.add_axis(pid)
+                missing += self.rows[-1].load_axis(lz[0])
+                self.rows[-1].set_linked(lz[1])
             else:
+                if lz is not None:
+                    # editable, but a linked module is not running: keep the
+                    # zip as it came, and say which parameter is missing
+                    missing += [p for p in lz[1] if self.registry.get(p) is None]
                 # grid / zip: keep as a pass-through row on the first member
                 self.add_axis(pid, raw=ax)
                 self.rows[-1].hint = ax["type"]
