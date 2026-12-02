@@ -281,6 +281,17 @@ class SuperkService:
                 L.set_rf(_bool(msg["on"]))
             elif cmd == "set_filter":
                 L.set_filter(msg["filter"])
+            elif cmd == "set_crystal_index":
+                # select + PIN a crystal by its table index (scan-friendly int)
+                L.set_crystal_index(msg["index"])
+            elif cmd == "release_crystal":
+                return {"ok": True, "released": L.release_crystal(),
+                        **self._rev_moved()}
+            elif cmd == "set_overlap":
+                # either or both: overlap ("keep" / "switch_at"), switch_nm
+                if "overlap" not in msg and "switch_nm" not in msg:
+                    raise KeyError("overlap or switch_nm")
+                L.set_overlap(msg.get("overlap"), msg.get("switch_nm"))
             elif cmd == "set_wavelength":
                 L.set_wavelength(int(msg.get("line", 1)), float(msg["wavelength_nm"]))
             elif cmd == "ramp_wavelength":
@@ -331,12 +342,18 @@ class SuperkService:
                         "kept_outputs": self._keep_outputs}
             else:
                 return {"ok": False, "error": f"unknown command: {cmd!r}"}
-            if cmd in ("set_filter",):
+            if cmd in ("set_filter", "set_crystal_index", "set_overlap",
+                       "set_wavelength"):
+                # the wavelength range / pin / rule (all in describe) moved
                 self._rev_at = -1e9              # the wavelength range moved
             return {"ok": True}
         except (KeyError, ValueError, TypeError) as exc:
             # SafetyError is a ValueError: a refused emission lands here too
             return {"ok": False, "error": f"{cmd}: {exc}"}
+
+    def _rev_moved(self) -> dict:
+        self._rev_at = -1e9          # describe changed (pin / limits)
+        return {}
 
     def _info(self) -> dict:
         lim = self.laser.cfg.limits

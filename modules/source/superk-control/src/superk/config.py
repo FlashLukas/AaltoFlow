@@ -127,6 +127,21 @@ class Filters:
     # switch, status `crystal_settled` is False and a scan's wavelength / crystal
     # settle keeps waiting. # VERIFY on the instrument how long it really takes.
     switch_settle_s: float = 10.0
+    # OVERLAP RULE (2026-12-02, Lukas: "allow to select option"). Which crystal
+    # auto crystal picks for a wavelength that TWO crystals cover:
+    #   "keep"      -- the ACTIVE crystal stays as long as it covers the
+    #                  wavelength (no needless RF blip and settle). Default.
+    #   "switch_at" -- a fixed crossover: below switch_nm the lower crystal,
+    #                  at/above it the upper one, whichever is active (the old
+    #                  MO program's behaviour, 828 nm). For a pair whose overlap
+    #                  does not contain switch_nm (nIR2/IR: 1100-1400 nm) the
+    #                  crossover is the MIDDLE of their overlap (1250 nm).
+    # Settable live (describe controls crystal_overlap / switch_wavelength,
+    # verb set_overlap, or Settings > Filters); applies to the NEXT set.
+    # An explicit crystal_index (a scan choosing the crystal) PINS the crystal
+    # and suspends both rules until the pin is released (laser.py).
+    overlap: str = "keep"
+    switch_nm: float = 828.0
 
 
 @dataclass

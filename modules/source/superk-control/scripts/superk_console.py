@@ -30,6 +30,10 @@ Commands
     power <pct>            EXTREME power level in %
     rf on|off              AOTF RF drive on/off
     filter <name>          select the AOTF crystal (VIS-nIR, nIR2, IR, ...)
+    crystal <index>        select AND pin crystal 0, 1, 2 ... (auto crystal off,
+                           wavelengths outside it refused) until `unpin`
+    unpin                  release the crystal pin (auto crystal works again)
+    overlap keep|switch_at [nm]  overlap rule of auto crystal (+ crossover nm)
     wl <line> <nm>         set the wavelength of line 1..8
     amp <line> <pct>       set the RF amplitude of line 1..8 (0 = line off)
     line <line> <nm> <pct> set both at once
@@ -222,6 +226,15 @@ class Console:
                 print(self.send({"cmd": "set_rf", "on": _on(args[0])}))
             elif cmd == "filter":
                 print(self.send({"cmd": "set_filter", "filter": args[0]}))
+            elif cmd == "crystal":
+                print(self.send({"cmd": "set_crystal_index", "index": int(args[0])}))
+            elif cmd == "unpin":
+                print(self.send({"cmd": "release_crystal"}))
+            elif cmd == "overlap":
+                d = {"cmd": "set_overlap", "overlap": args[0]}
+                if len(args) > 1:
+                    d["switch_nm"] = float(args[1])
+                print(self.send(d))
             elif cmd == "wl":
                 print(self.send({"cmd": "set_wavelength", "line": int(args[0]),
                                  "wavelength_nm": float(args[1])}))

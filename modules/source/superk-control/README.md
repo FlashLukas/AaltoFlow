@@ -52,8 +52,8 @@ the Crystal control (RF off, select, every line re-sent, RF back on). So a
 spectrum scan 500 -> 1000 nm really gets 1000 nm instead of being clamped at
 the VIS-nIR edge (900 nm) with a warning nobody sees during a scan.
 
-- Where two crystals overlap (800-900 nm) the **active one is kept**: no
-  needless switch.
+- Where two crystals overlap (800-900 nm) the **overlap rule** decides (next
+  section); by default the **active one is kept**: no needless switch.
 - A wavelength **no crystal covers** is still clamped to the active crystal and
   announced, as before.
 - The other lines are re-clamped into the new crystal (a lit one that moves is
@@ -76,6 +76,59 @@ the VIS-nIR edge (900 nm) with a warning nobody sees during a scan.
 - A switch to a crystal in the other SELECT housing needs the RF cable moved
   by hand; without it the set is refused (the crystal and the line stay as
   they were, RF off), loudly rather than clamped.
+
+### Overlap rule (`filters.overlap`, `filters.switch_nm`)
+
+Which crystal auto crystal uses where two crystals overlap. Selectable LIVE:
+the filter card (Overlap: *keep active* / *switch at* + the switch
+wavelength), Settings > Filters, the describe controls `crystal_overlap` and
+`switch_wavelength`, or the verb `set_overlap`. It changes nothing on the
+laser by itself; it decides the crystal of the NEXT wavelength set.
+
+| rule | a wavelength two crystals cover goes to |
+|---|---|
+| `keep` (default) | the **active** crystal, as long as it covers it (fewest switches) |
+| `switch_at` | a fixed crossover: below `switch_nm` the lower crystal, **at or above** it the upper one, whichever is active |
+
+`switch_nm` defaults to **828 nm** (the old MO program's crossover between
+VIS-nIR and nIR2). With more than two crystals: the crystals covering a
+wavelength are ordered by range and the upper one of each overlapping pair
+takes over at that pair's crossover -- `switch_nm` if it lies inside their
+overlap, otherwise the **middle of the overlap** (nIR2 / IR: 1100-1400 nm ->
+1250 nm). A sweep never switches, so it may run past the crossover while the
+active crystal covers its target.
+
+### Pinned crystal (`crystal_index`) -- both full ranges
+
+To measure the whole range of **each** crystal, overlap included (e.g. signal
+alignment: 500-900 nm on VIS-nIR, then 800-1300 nm on nIR2), choose the crystal
+with the int control **`crystal_index`** (0 = VIS-nIR, 1 = nIR2, 2 = IR, in the
+order of `filters.names`). Setting it selects that crystal and **pins** it:
+
+- auto crystal is suspended; a wavelength the pinned crystal covers is set on
+  it (the overlap included, whatever the overlap rule);
+- a wavelength it does **not** cover is **refused** (an error; nothing is
+  written). Auto-switching would put the point on another crystal than the one
+  the scan filed it under; clamping would record a wrong wavelength. A refusal
+  stops the scan instead -- no point can be recorded wrong;
+- the wavelength controls in `describe` shrink to the pinned crystal's range
+  (`crystal_pinned` is True, the filter card shows PINNED and a *Release* button);
+- **release** with the action `release_crystal` (put it in the after_scan
+  routine) or by picking a crystal in the Crystal box / the `filter` control,
+  which is a plain choice that does not pin. A restart pins nothing.
+
+Its settle is the crystal's: the index echoed by the poll AND the switch's
+settle over (`switch_settle_s`). Setting the crystal that is already active
+only pins it (no RF blip). In scan-core:
+
+- two scans (or a queue): condition `superk.crystal_index = 0` with
+  `wavelength_1` 500..900, then `= 1` with 800..1300;
+- ONE file: a **zip** axis `crystal_index` 0,0,...,1,1 with `wavelength_1`
+  500..900, 800..1300 (list `crystal_index` FIRST in the zip, so the crystal
+  is in place before the wavelength is set);
+- an outer `crystal_index` axis x inner wavelength works when the inner range
+  lies inside every crystal (e.g. the 800-900 nm overlap on both); a
+  rectangular 500-1300 grid would hit a refused point.
 
 ## Ports
 
@@ -114,8 +167,11 @@ Universal: `status`, `info`, `get_config`, `set_config`, `describe`,
 | `reset_interlock` | -- | acknowledge a closed interlock; never switches emission on |
 | `set_power` | `power_pct` | clamped to `limits.power_max_pct` (default 50 %) |
 | `set_rf` | `on` | AOTF RF drive |
-| `set_filter` | `filter` | crystal name; RF paused while switching, lines re-clamped |
-| `set_wavelength` | `line` (1..8), `wavelength_nm` | auto crystal: selects the crystal that covers it; else clamped to the crystal |
+| `set_filter` | `filter` | crystal name; RF paused while switching, lines re-clamped; ends a pin |
+| `set_crystal_index` | `index` (0..n-1) | select AND pin a crystal (see *Pinned crystal*) |
+| `release_crystal` | -- | end the pin; reply `released` |
+| `set_overlap` | `overlap` (`keep` / `switch_at`) and/or `switch_nm` | the overlap rule, live |
+| `set_wavelength` | `line` (1..8), `wavelength_nm` | auto crystal: may select another crystal (overlap rule); pinned: refused outside the crystal; else clamped |
 | `set_amplitude` | `line`, `amplitude_pct` | 0 % = line off |
 | `set_line` | `line`, `wavelength_nm`, `amplitude_pct` | both at once |
 | `ramp_wavelength` | `line`, `wavelength_nm`, `rate_nm_per_s` | sweep one line (see Sweep); reply `ramp_id` |
@@ -132,6 +188,9 @@ wavelengths and the crystal use `adopt_then_flag` with `wavelength_settled` /
 
 `superk.wavelength_1` is the natural scan axis (a wavelength sweep; with auto
 crystal across crystals, waiting `filters.switch_settle_s` at each switch); `amplitude_n`, `power` and the other lines are controls too.
+`crystal_index` chooses (and pins) the crystal as a number -- a condition, a
+routine `set`, or an axis; `crystal_overlap` / `switch_wavelength` set the
+overlap rule (see *Overlap rule* and *Pinned crystal*).
 `emission_on` / `emission_off` can run in a scan routine: their `wait` block
 waits until the laser *reports* emission (or its absence).
 

@@ -81,6 +81,11 @@ class RemoteStatus:
         self.wavelength_settled = d.get("wavelength_settled", [True] * N_LINES)
         self.limit_min_nm = float(d.get("limit_min_nm", self.filter_min_nm) or 0.0)
         self.limit_max_nm = float(d.get("limit_max_nm", self.filter_max_nm) or 0.0)
+        # overlap rule + crystal pin (an older service: keep, never pinned)
+        self.crystal_index = int(d.get("crystal_index") or 0)
+        self.crystal_pinned = bool(d.get("crystal_pinned", False))
+        self.overlap = str(d.get("overlap") or "keep")
+        self.switch_nm = float(d.get("switch_nm") or 828.0)
         self.describe_rev = d.get("describe_rev")
 
 
@@ -194,6 +199,27 @@ class SuperkClient(ControlClient):
 
     def set_filter(self, name: str):
         self._must({"cmd": "set_filter", "filter": str(name)})
+
+    def set_crystal_index(self, index: int):
+        """Select crystal number `index` (table order) and PIN it."""
+        self._must({"cmd": "set_crystal_index", "index": int(index)})
+
+    def release_crystal(self):
+        """End a crystal_index pin (auto crystal works again)."""
+        return self._must({"cmd": "release_crystal"}).get("released")
+
+    def crystal_pinned(self) -> bool:
+        return self.status().crystal_pinned
+
+    def set_overlap(self, rule=None, switch_nm=None):
+        """Overlap rule of auto crystal ("keep" / "switch_at") and/or its
+        crossover in nm; either may be left out."""
+        d = {"cmd": "set_overlap"}
+        if rule is not None:
+            d["overlap"] = str(rule)
+        if switch_nm is not None:
+            d["switch_nm"] = float(switch_nm)
+        self._must(d)
 
     def set_wavelength(self, line: int, nm: float):
         self._must({"cmd": "set_wavelength", "line": int(line), "wavelength_nm": float(nm)})
