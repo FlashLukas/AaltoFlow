@@ -1062,6 +1062,29 @@
       },
       "gui": true,
       "start_after": []
+    },
+    {
+      "key": "gm08",
+      "name": "Gaussmeter GM08",
+      "description": "Hirst Magnetic Instruments GM08 gaussmeter (USB HID), Hall probe, readings in mT",
+      "category": "detector",
+      "category_label": "Detectors & analyzers",
+      "tags": [
+        "gaussmeter",
+        "magnetic field",
+        "Hall probe",
+        "Hirst",
+        "USB HID",
+        "read-only"
+      ],
+      "folder": "gm08-control",
+      "version": "0.4.0",
+      "ports": {
+        "cmd": 5661,
+        "pub": 5662
+      },
+      "gui": true,
+      "start_after": []
     }
   ]
 }

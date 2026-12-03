@@ -1,0 +1,450 @@
+"""The Gaussmeter: the brain between the wire and the GM08 backend.
+
+READ ONLY. The GM08's settings (range, units, mode) are set on the meter's own
+keys; this module reads them and reports them, and never sends a command
+that changes them (Lukas, 2026-12-03: first a read-only module; settings
+later and only if asked). Starting the service changes nothing on the meter.
+
+Two ways to read the field:
+
+  live      the latest reading from the polling thread (status `field_mT`).
+            Right for a front panel and a plot. Not guaranteed fresh for a
+            scan point.
+
+  acquire   the scan-safe read. `acquire()` returns an id at once (the suite's
+            fire-and-forget contract). The polling thread then averages the
+            next `acquisition.readings` readings that STARTED at least
+            `acquisition.settle_s` after the trigger, and latches mean and
+            standard deviation as `sample`. Callers wait until status shows
+            `acq_id` == their id AND `acquiring` False -- the id check stops a
+            stale "not acquiring" frame from the previous point fooling them
+            (suite gotcha #17).
+
+What a reading IS follows the meter: every reading brings its own range and
+units byte (so an auto-range switch or a unit changed on the keys can never
+scale a number wrongly), and the mode (DC / AC / peak / hold) and the probe
+are re-read every `hardware.sync_s` seconds and once before every
+acquisition. Only the DC mode gives `measured_field_mT`, the key a field-
+source subscriber files with its data.
+
+Threads and locks (the suite's rules for a polled detector):
+
+  * ONE polling thread owns the readings. `status()` only copies what that
+    thread stored and never touches the hardware, so a slow USB answer cannot
+    stall the status publisher, and an unplugged meter shows as `hw_error`
+    instead of a healthy-looking panel full of old numbers.
+  * EVERY backend call runs under `_hw` (an RLock).
+  * The snapshot is BUILT in status() from brain attributes, never edited in
+    place (gotcha #1).
+  * An acquisition's result and its "done" become visible in ONE critical
+    section (gotcha #28).
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import dataclass, field
+
+from .backends.base import (FLAG_OK, MODE_WORDS, Gm08Backend, decode, mode_name,
+                            probe_letters, probe_name)
+from .config import Config
+
+_NAN = float("nan")
+
+
+@dataclass
+class Status:
+    """One snapshot of the gaussmeter, for status() and the wire."""
+
+    connected: bool
+    idn: str = ""
+    hw_error: str = ""
+    # the probe, as the meter reports it
+    probe: str = ""                    # its letters: 'T', 'lT', 'fA' ...
+    probe_code: int = -1
+    probe_desc: str = ""               # 'Hall transverse'
+    # the live reading
+    field_mT: float = _NAN             # the reading now, in mT (whatever the mode)
+    measured_field_mT: float = _NAN    # DC field only (NaN otherwise) -- for field-source subscribers
+    quantity: str = "DC field"         # what field_mT and the acquired sample ARE
+    value: float = _NAN                # the number as the meter shows it ...
+    unit: str = ""                     # ... in this unit (T, G, A/m, Oe)
+    raw: int = 0                       # the meter's raw count
+    flag: str = ""                     # "" or "overload"
+    read_ms: float = _NAN              # how long the last reading took
+    readings: int = 0                  # live readings since start
+    # the meter's settings, as read (never set here)
+    mode: str = "dc"
+    range: int = -1                    # 0..3
+    auto_range: bool = False
+    resolution_mT: float = _NAN        # what one count is worth on this range
+    settle_s: float = 0.0
+    # acquisition
+    acq_readings: int = 1
+    acq_id: int = 0
+    acquiring: bool = False
+    acq_progress: float = 0.0
+    sample: dict = field(default_factory=dict)
+
+
+def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
+    if value < lo:
+        return lo, True
+    if value > hi:
+        return hi, True
+    return value, False
+
+
+def _finite(value, what: str) -> float:
+    """float(value), refusing NaN and inf -- NaN passes every `<`/`>` clamp."""
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError(f"{what} must be a finite number, got {value!r}")
+    return v
+
+
+class Gaussmeter:
+    def __init__(self, backend: Gm08Backend, cfg: Config | None = None,
+                 clock=time.monotonic):
+        self.backend = backend
+        self.cfg = cfg or Config()
+        self._clock = clock
+        self._hw = threading.RLock()        # serialises EVERY backend call
+        self._lock = threading.Lock()       # guards readings + acquisition
+
+        self._connected = False
+        self._idn = ""
+        self._hw_error = ""
+        self._last_err_emit = -1e9
+
+        # the meter's state, READ from it (written by start / the poll thread)
+        self._probe_code = -1
+        self._mode = "dc"
+        self._next_sync = 0.0
+        self._sync_now = False              # set by acquire(): re-read first
+
+        # written only by the polling thread (under _lock)
+        self._reading: dict = {}
+        self._read_ms = _NAN
+        self._n_read = 0
+
+        # acquisition state (under _lock)
+        self._acq_id = 0
+        self._acq: dict | None = None
+        self._sample: dict = {}
+
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        # replaced by the service / GUI to forward events; default = no-op
+        self._on_event = lambda level, msg: None
+
+    # ---- lifecycle -----------------------------------------------------------
+
+    def start(self, poll: bool = True) -> None:
+        """Open the meter, READ its probe and mode, start polling. Nothing is
+        written to the meter. `poll=False` skips the thread, so a test can
+        drive `poll_once()` by hand."""
+        with self._hw:
+            # open() claims the device (hwlock) -- a HardwareBusy from it
+            # means another service owns the meter and simply propagates.
+            self.backend.open()
+            try:
+                self._idn = self._try(self.backend.idn, "")
+                self._connected = True
+                self._probe_code = int(self.backend.read_probe())
+                self._mode = mode_name(self.backend.read_mode())
+            except BaseException:
+                # half-way failure: release the device so it is not "busy"
+                self._connected = False
+                try:
+                    self.backend.close()
+                except Exception:
+                    pass
+                raise
+        self._next_sync = self._clock() + float(self.cfg.hardware.sync_s)
+        self._emit("info", f"connected: {self._idn or 'GM08'}")
+        self._emit("info", f"probe '{probe_letters(self._probe_code)}' "
+                           f"({probe_name(self._probe_code)}); meter in "
+                           f"{self._mode.upper()} mode (read only: change range, "
+                           "units and mode on the meter's keys)")
+        if self._mode != "dc":
+            self._emit("warn", f"the meter is in {self._mode.upper()} mode: readings "
+                               f"are the {self.quantity()}, and measured_field_mT "
+                               "(the field-source key) is empty")
+        if poll:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._poll_loop,
+                                            name="gm08-poll", daemon=True)
+            self._thread.start()
+
+    def shutdown(self, keep_outputs: bool = False) -> None:
+        """Stop polling and disconnect. Safe to call more than once. A
+        gaussmeter drives nothing, so there is no output to make safe; the
+        meter is left exactly as it is. `keep_outputs` (the restart flag of
+        the universal `shutdown` verb) therefore changes nothing here."""
+        self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=3.0)
+        self._thread = None
+        was = self._connected
+        try:
+            with self._hw:
+                self.backend.close()
+        finally:
+            self._connected = False
+            with self._lock:
+                self._acq = None
+            if was:
+                self._emit("info", "disconnected")
+
+    # ---- what a reading is ----------------------------------------------------
+
+    def quantity(self) -> str:
+        """What field_mT and an acquired sample ARE, in words (follows the
+        meter's mode, read from it)."""
+        return MODE_WORDS.get(self._mode, self._mode)
+
+    def probe_desc(self) -> str:
+        if self._probe_code < 0:
+            return ""
+        return probe_name(self._probe_code)
+
+    def settle_s(self) -> float:
+        return float(self.cfg.acquisition.settle_s)
+
+    def acquire_timeout_s(self) -> float:
+        """How long a client should wait for one acquisition before giving up:
+        the settling wait plus 0.5 s per reading (one takes ~0.27 s) plus the
+        configured margin."""
+        n = max(1, int(self.cfg.acquisition.readings))
+        return float(self.cfg.acquisition.timeout_s) + self.settle_s() + 0.5 * n
+
+    # ---- the only settings: how to acquire --------------------------------------
+
+    def set_acquisition(self, readings: int | None = None,
+                        settle_s: float | None = None) -> None:
+        """Readings per acquisition and/or the settling wait. These are THIS
+        module's settings, not the meter's."""
+        lim, a = self.cfg.limits, self.cfg.acquisition
+        notes = []
+        if readings is not None:
+            n = int(round(_finite(readings, "readings")))
+            value, clamped = _clamp(n, lim.readings_min, lim.readings_max)
+            a.readings = int(value)
+            notes.append(f"{int(value)} readings" + (" (clamped)" if clamped else ""))
+        if settle_s is not None:
+            value, clamped = _clamp(_finite(settle_s, "settle_s"), 0.0, lim.settle_max_s)
+            a.settle_s = float(value)
+            notes.append(f"settle {value:g} s" + (" (clamped)" if clamped else ""))
+        if not notes:
+            raise ValueError("readings or settle_s")
+        self._emit("info", "acquire: " + ", ".join(notes))
+
+    def reread_probe(self) -> None:
+        """Ask the meter again which probe is plugged in and which mode it is
+        in (after swapping the probe). Queries only."""
+        if not self._connected:
+            raise ValueError("not connected")
+        self._sync()
+
+    # ---- the scan-safe read ---------------------------------------------------
+
+    def acquire(self) -> int:
+        """Start an acquisition; returns its id immediately. The clock starts
+        NOW: call it after everything the measurement depends on has been set."""
+        if not self._connected:
+            raise ValueError("not connected")
+        n = max(1, int(self.cfg.acquisition.readings))
+        with self._lock:
+            # id and "acquiring" change TOGETHER, under the lock, so no status
+            # snapshot can ever show the new id with a stale "not acquiring".
+            self._acq_id += 1
+            self._acq = {"id": self._acq_id, "t0": self._clock() + self.settle_s(),
+                         "want": n, "vals": [], "taken": 0, "flags": set()}
+            # re-read mode and probe before the first reading that counts, so
+            # the reported quantity is the meter's NOW
+            self._sync_now = True
+            return self._acq_id
+
+    def get_sample(self) -> dict:
+        with self._lock:
+            return dict(self._sample)
+
+    # ---- status ------------------------------------------------------------------
+
+    def status(self) -> Status:
+        """A snapshot. Never touches the hardware (see the module docstring)."""
+        with self._lock:
+            a = self._acq
+            r = dict(self._reading)
+            b = r.get("field_mT", _NAN)
+            # A number that is not a measurement must not look like one: after
+            # a failed read or in overload, measured_field_mT (what a field
+            # SOURCE subscriber files with its data) goes NaN; field_mT keeps
+            # the raw value for the panel, next to `flag`.
+            valid = (self._connected and not self._hw_error
+                     and not r.get("flag") and math.isfinite(b))
+            return Status(
+                connected=self._connected, idn=self._idn, hw_error=self._hw_error,
+                probe=probe_letters(self._probe_code) if self._probe_code >= 0 else "",
+                probe_code=self._probe_code, probe_desc=self.probe_desc(),
+                field_mT=b,
+                measured_field_mT=b if (self._mode == "dc" and valid) else _NAN,
+                quantity=self.quantity(),
+                value=r.get("value", _NAN), unit=r.get("unit", ""),
+                raw=int(r.get("raw", 0)), flag=r.get("flag", ""),
+                read_ms=self._read_ms, readings=self._n_read,
+                mode=self._mode, range=int(r.get("range", -1)),
+                auto_range=bool(r.get("auto_range", False)),
+                resolution_mT=r.get("resolution_mT", _NAN),
+                settle_s=self.settle_s(),
+                acq_readings=int(self.cfg.acquisition.readings),
+                acq_id=self._acq_id, acquiring=a is not None,
+                acq_progress=0.0 if a is None else a["taken"] / a["want"],
+                sample=dict(self._sample),
+            )
+
+    # ---- config (Settings dialog / wire) ------------------------------------------
+
+    def get_config(self) -> Config:
+        return self.cfg
+
+    def apply_config(self) -> None:
+        """Re-clamp cfg (possibly edited in place over the wire). Nothing is
+        sent to the meter: none of these settings is the meter's."""
+        lim, a, hw = self.cfg.limits, self.cfg.acquisition, self.cfg.hardware
+        a.readings = int(_clamp(int(a.readings), lim.readings_min, lim.readings_max)[0])
+        a.settle_s = float(_clamp(float(a.settle_s), 0.0, lim.settle_max_s)[0])
+        hw.poll_hz = float(_clamp(float(hw.poll_hz), 0.1, 50.0)[0])
+        hw.sync_s = float(_clamp(float(hw.sync_s), 0.5, 3600.0)[0])
+        self._emit("info", "settings applied")
+
+    # ---- polling --------------------------------------------------------------------
+
+    def _poll_loop(self) -> None:
+        while not self._stop.is_set():
+            period = 1.0 / max(0.1, float(self.cfg.hardware.poll_hz))
+            t = self._clock()
+            self.poll_once()
+            # a reading itself takes ~0.27 s on the real meter; only sleep
+            # what is left of the period
+            self._stop.wait(max(0.005, period - (self._clock() - t)))
+
+    def poll_once(self) -> None:
+        """One reading, then advance any acquisition. Public so tests and
+        single-threaded scripts can drive it."""
+        try:
+            if self._sync_now or self._clock() >= self._next_sync:
+                self._sync()
+            with self._hw:
+                t_start = self._clock()
+                raw, rng, units = self.backend.read_reading()
+                t_end = self._clock()
+            r = decode(raw, rng, units, self._probe_code)
+        except Exception as exc:          # never let the polling thread die
+            self._report_hw_error(exc)
+            return
+
+        with self._lock:
+            recovered = bool(self._hw_error)
+            self._hw_error = ""
+            self._reading = r
+            self._read_ms = (t_end - t_start) * 1e3
+            self._n_read += 1
+            self._advance_acquisition(t_start, r["field_mT"], r["flag"])
+        if recovered:
+            self._emit("info", "hardware reads recovered")
+            # a meter that was unplugged may come back with another probe
+            self._sync_now = True
+
+    def _sync(self) -> None:
+        """Re-read the probe and the mode (QUERIES ONLY); adopt and log a change."""
+        self._sync_now = False
+        self._next_sync = self._clock() + float(self.cfg.hardware.sync_s)
+        with self._hw:
+            code = int(self.backend.read_probe())
+            mode = mode_name(self.backend.read_mode())
+        changed = []
+        if code != self._probe_code:
+            changed.append(f"probe '{probe_letters(code)}' ({probe_name(code)})")
+        if mode != self._mode:
+            changed.append(f"{mode.upper()} mode")
+        if not changed:
+            return
+        self._probe_code, self._mode = code, mode
+        with self._lock:
+            if self._acq is not None and self._acq["taken"] > 0:
+                # this acquisition already counted readings taken BEFORE the
+                # change: its mean mixes two settings
+                self._acq["flags"].add("settings changed")
+        self._emit("warn", "changed on the meter: " + ", ".join(changed)
+                           + f"; readings are now the {self.quantity()}")
+
+    def _advance_acquisition(self, t_start: float, value: float, flag: str) -> None:
+        """Called with _lock held. Only readings that STARTED after the trigger
+        plus the settling time count; the result and "done" are published in
+        this same critical section (gotcha #28)."""
+        a = self._acq
+        if a is None or t_start < a["t0"]:
+            return
+        # EVERY reading counts toward `want`, but only valid ones enter the
+        # mean: an overloaded reading is pinned at the end of the count range.
+        # Counting them anyway means an acquisition always FINISHES (with NaN
+        # and a flag) instead of hanging until the client's timeout.
+        a["taken"] += 1
+        if flag:
+            a["flags"].add(flag)
+        elif math.isfinite(value):
+            a["vals"].append(value)
+        if a["taken"] < a["want"]:
+            return
+        vals = a["vals"]
+        n = len(vals)
+        mean = sum(vals) / n if n else _NAN
+        std = (math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1)) if n > 1
+               else (0.0 if n == 1 else _NAN))
+        r = self._reading
+        self._sample = {"acq_id": a["id"], "field_mT": mean, "std_mT": std, "n": n,
+                        "flag": ",".join(sorted(a["flags"])),
+                        "mode": self._mode, "quantity": self.quantity(),
+                        "unit": r.get("unit", ""), "range": r.get("range", -1),
+                        "resolution_mT": r.get("resolution_mT", _NAN),
+                        "time": time.time()}
+        self._acq = None
+
+    def _report_hw_error(self, exc: Exception) -> None:
+        msg = f"{type(exc).__name__}: {exc}"
+        with self._lock:
+            self._hw_error = msg
+        now = self._clock()
+        if now - self._last_err_emit >= 5.0:      # rate-limit: one event per 5 s
+            self._last_err_emit = now
+            self._emit("error", f"hardware read failed: {msg}")
+
+    @staticmethod
+    def _try(fn, default):
+        """For optional queries: a meter that refuses one should not stop start-up."""
+        try:
+            return fn()
+        except Exception:
+            return default
+
+    def _emit(self, level: str, msg: str) -> None:
+        self._on_event(level, msg)
+
+
+def fmt_mT(value: float) -> str:
+    """Human-scaled field for the event log (ASCII: 'uT')."""
+    v = float(value)
+    if not math.isfinite(v):
+        return "--"
+    if abs(v) >= 1000:
+        return f"{v / 1000:.4g} T"
+    if abs(v) >= 1:
+        return f"{v:.4g} mT"
+    return f"{v * 1000:.4g} uT"
+
+
+__all__ = ["Gaussmeter", "Status", "FLAG_OK", "fmt_mT"]

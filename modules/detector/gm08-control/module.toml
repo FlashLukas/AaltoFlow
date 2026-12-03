@@ -1,0 +1,28 @@
+# module.toml -- how the suite finds this module (INSTRUMENT_MODULE_GUIDE.md section 11).
+# Identity only; the variables come from the running service's `describe`.
+
+[module]
+key = "gm08"
+name = "Gaussmeter GM08"
+description = "Hirst Magnetic Instruments GM08 gaussmeter (USB HID), Hall probe, readings in mT"
+category = "detector"
+tags = ["gaussmeter", "magnetic field", "Hall probe", "Hirst", "USB HID", "read-only"]
+icon = "icon.svg"
+order = 460
+
+[ports]
+cmd = 5661
+pub = 5662
+
+[run]
+service = "scripts/run_service.py"
+gui = "scripts/run_gui.py"
+start_after = []
+
+[hardware]
+# The GM08 is a USB HID device (no COM port, no VISA): its address is its USB
+# ids, HID::04D8:0002 -- the meter has no serial number. scripts/probe.py
+# lists it (reads the USB product string only; nothing is sent to the meter).
+address_arg = "--device"
+bus = "device"
+probe = "scripts/probe.py"

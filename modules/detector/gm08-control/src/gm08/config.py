@@ -1,0 +1,153 @@
+"""Configuration: every tunable number in one place.
+
+Same idea as the other modules -- dataclasses with sensible defaults, saved to /
+loaded from a plain-text .ini file so nothing is lost across a restart.
+
+Units are explicit in every field name. The module speaks ONE field unit on the
+wire and in every file: millitesla (mT). The GM08 itself can show tesla,
+gauss, A/m or oersted on its display; the module reads which one and converts,
+so a scan never has to care what someone left on the meter.
+
+There is no [meter] group: this module never changes the meter's settings
+(range, units, mode). It reads them, all the time, and reports them. Change
+them on the meter's own keys.
+
+Useful numbers: 1 G = 0.1 mT, 1 kG = 100 mT, 1 T = 1000 mT.
+"""
+
+from __future__ import annotations
+
+import configparser
+from dataclasses import dataclass, asdict, fields
+
+
+@dataclass
+class Acquisition:
+    """The scan-safe read (`acquire`): average N readings that were all taken
+    after the trigger AND after the meter had time to follow a field step, so
+    nothing measured before the scan step can leak in.
+
+    settle_s  -- how long after the trigger readings start to count. The
+                 GM08's own filtering is not documented; a reading already
+                 takes ~0.27 s over USB, and 0.5 s more lets the meter's
+                 display update at least once. # VERIFY with a field step.
+    readings  -- readings averaged per acquisition (each ~0.27 s on the real
+                 meter, so 5 readings ~ 1.4 s).
+    timeout_s -- a MARGIN: a client waits this long on top of the settling
+                 time and 0.5 s per reading before it calls the acquisition failed.
+    """
+
+    readings: int = 3
+    settle_s: float = 0.5
+    timeout_s: float = 30.0
+
+
+@dataclass
+class Limits:
+    """Bounds for what a user may set (only the acquisition here)."""
+
+    readings_min: int = 1
+    readings_max: int = 200
+    settle_max_s: float = 60.0
+
+
+@dataclass
+class Hardware:
+    """Only used by the REAL backend; the simulator ignores these.
+
+    vid, pid      -- the GM08's USB ids: Microchip's PIC16C745 HID firmware,
+                     04D8:0002 (seen in Device Manager on the MO PC, 2026-12-03).
+    product_match -- the USB product string must contain this, because
+                     04D8:0002 is Microchip's generic id that other gadgets
+                     may share. Empty = do not check.
+    timeout_ms    -- how long one USB answer may take before the read is
+                     called failed (one answer takes ~35 ms).
+    poll_hz       -- live readings per second. One reading is 8 USB round trips
+                     (~0.27 s on the real meter), so the meter manages ~3/s;
+                     asking for more just reads back to back.
+    sync_s        -- how often the meter's mode and probe are re-read (the
+                     range and units come with every reading).
+    """
+
+    vid: int = 0x04D8
+    pid: int = 0x0002
+    product_match: str = "Pic16C745"
+    timeout_ms: int = 1000
+    poll_hz: float = 2.5
+    sync_s: float = 5.0
+
+
+@dataclass
+class UI:
+    """User-interface preferences. `theme` is a START-UP setting (no live toggle)."""
+
+    theme: str = "dark"               # "dark" or "light"
+
+
+@dataclass
+class Config:
+    """The whole configuration, one object to pass around."""
+
+    acquisition: Acquisition = None
+    limits: Limits = None
+    hardware: Hardware = None
+    ui: UI = None
+
+    def __post_init__(self):
+        # dataclasses can't use a mutable default directly, so fill in here.
+        self.acquisition = self.acquisition or Acquisition()
+        self.limits = self.limits or Limits()
+        self.hardware = self.hardware or Hardware()
+        self.ui = self.ui or UI()
+
+    # ---- plain-text persistence (INI format, human-editable) --------------
+
+    _GROUPS = {
+        "acquisition": Acquisition,
+        "limits": Limits,
+        "hardware": Hardware,
+        "ui": UI,
+    }
+
+    def save(self, path: str) -> None:
+        parser = configparser.ConfigParser()
+        for name in self._GROUPS:
+            parser[name] = {k: str(v) for k, v in asdict(getattr(self, name)).items()}
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# gm08-control configuration -- edit values, keep keys.\n")
+            parser.write(fh)
+
+    @classmethod
+    def load(cls, path: str) -> "Config":
+        parser = configparser.ConfigParser()
+        parser.read(path, encoding="utf-8")
+        kwargs = {}
+        for name, klass in cls._GROUPS.items():
+            if name not in parser:
+                continue
+            section = parser[name]
+            values = {}
+            for f in fields(klass):
+                if f.name not in section:
+                    continue
+                # with `from __future__ import annotations`, f.type is a string
+                # like "float"/"bool", so we always route through _cast.
+                values[f.name] = _cast(section[f.name], f.type)
+            kwargs[name] = klass(**values)
+        return cls(**kwargs)
+
+
+def _cast(raw: str, type_name):
+    """Cast a string read from the .ini back to the field's declared type.
+
+    The bool case matters: bool("False") is True, so parse the text instead.
+    int accepts hex too ("0x04D8"), as USB ids are written.
+    """
+    if type_name in ("bool", bool):
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    if type_name in ("int", int):
+        text = str(raw).strip()
+        return int(text, 0) if text.lower().startswith("0x") else int(float(text))
+    if type_name in ("float", float):
+        return float(raw)
+    return raw

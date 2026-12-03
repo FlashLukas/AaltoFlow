@@ -64,6 +64,13 @@ KNOWN_USB: dict = {
                                "DS Instruments generator / any USB-serial cable)", ""),
     (0x0403, 0x6015): ("FTDI", "FT-X USB-serial (could be: DS Instruments generator / "
                                "TG44A tracking generator / any USB-serial cable)", ""),
+    # Microchip's GENERIC HID id (PIC16C745 USB firmware). On the MO PC
+    # (2026-12-03) it is the Hirst GM08 gaussmeter, product string
+    # "Pic16C745/765 USB Support Firmware, Ver. 2.00" -- but any gadget built
+    # on that chip reads the same, so no module here: gm08's probe checks the
+    # product string and offers the row to gm08.
+    (0x04D8, 0x0002): ("Microchip", "PIC16C745 USB HID (could be: Hirst GM08 gaussmeter / "
+                                    "any PIC USB gadget)", ""),
     # --- from module code / notes, not seen on the lab PC -------------------
     # PM400 console: the TLPMX wrapper's PID table (pm400 notes, question 1)
     (0x1313, 0x807D): ("Thorlabs", "PM400 power meter", "pm400"),          # VERIFY
