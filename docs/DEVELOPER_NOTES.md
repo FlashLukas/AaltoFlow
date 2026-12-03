@@ -291,6 +291,14 @@ still assumes piezo/zpiezo.
   the full band at the first point and every `full_every`-th, and fills the rest
   from that baseline -- with a `<det>_measured` mask in the file. Stepped scans
   only. Spec: `INSTRUMENT_MODULE_GUIDE.md`, "Window".
+- **The echo is the request (2026-12-03).** What an `echoes` /
+  `adopt_then_flag` settle compares is the value the module was ASKED for,
+  never the instrument's rounded read-back, and never a value the brain
+  clamped inside describe's min/max. Where it can differ, declare `tol` /
+  `resolution`; where the brain would clamp, publish the live limit or
+  refuse. The simulator rounds like the hardware. `check_modules --live`
+  probes it, and scan-core stops an echo that holds one wrong value for
+  60 s. Why: gotcha #51; how: guide section 6b, "The echo is the REQUEST".
 - **Target echo (motion settle, 2026-09-28).** A module whose move ends with a
   `moving` flag also publishes the TARGET it is moving to (kim/stage/piezo:
   `target_um`, per axis) and declares
@@ -2237,6 +2245,46 @@ zpiezo has no GUI.
     for the answer, accept only the line that answers the question, and only
     after a silence send a release query in its own write. agilis-control's
     ag_uc2.py; its test fake models the controller's release rule.
+51. **A rounded echo hangs a scan, silently, for the whole timeout**
+    (2026-12-03, the MO night scan; Lukas). The scan stepped
+    `ls331.setpoint_1` 4 -> 250 K in 50 points. The module sent
+    `SETP 1,104.408`, and the 331 (a 5-digit field) stored 104.40. The brain
+    re-read SETP? every 5 s, took the difference for a front-panel change and
+    reported 104.4. scan-core waited for the echo of 104.408163 (`tol` 1e-6)
+    for the setpoint's whole timeout, about 8 h. Every service answered,
+    nothing was in fault, and nothing on screen said why. Below 100 K the
+    331 keeps 3 decimals, so the first 19 points passed. The simulator did
+    not round, so no test could see it.
+
+    The audit that followed found the same hang in 14 more modules, in two
+    forms:
+    - **instrument rounding reaching the echo**: sr830's idle re-read, smb's
+      live POW?/PHAS?, chopper and dssg phase wrapping 360 to 0;
+    - **a clamp INSIDE describe's limits**: mag2d bx/by vector shortening,
+      the AFG/AD2 peak rule, shsna rbw, signalhound's minimum span,
+      dsamp/dsphase off-grid limits, dssg fine power, agilis's mean step
+      size.
+
+    The rule ("the echo is the request") and its fixes are in the guide,
+    section 6b ("settle"). Three nets catch it now:
+    1. every module echoes the request, or declares the `tol` /
+       `resolution` it needs;
+    2. `check_modules.py --live` probes every echoed control at an ugly
+       value and at both limits on the simulator, which must round like the
+       hardware;
+    3. scan-core's `_clamp_guard` raises when an echo has held ONE wrong
+       value for `STEADY_MISMATCH_S` (60 s), naming both values and the
+       `tol` that would cover it.
+
+    The third net is safe because an echo is a setpoint, not a
+    measurement. It changes once per set (gotcha #40's ordering), and a
+    ramp or a move shows its progress in the FLAG, so a minute on one wrong
+    number is never just a slow instrument. An echo that keeps changing
+    restarts the clock.
+
+    Found on the way: the clamp guard compared the WIRE value (Hz) with
+    describe's min/max (MHz). A scaled control whose echo lagged 2 s was
+    reported "clamped" for nothing. It now compares in the control's unit.
 
 ---
 
