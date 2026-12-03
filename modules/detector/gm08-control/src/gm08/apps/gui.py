@@ -1,4 +1,4 @@
-"""Front panel for the Hirst GM08 gaussmeter (read-only).
+"""Front panel for the Hirst GM08 gaussmeter (reads; sets only the range).
 
     uv run scripts/run_gui.py                  # local simulator
     uv run scripts/run_gui.py --real           # the real meter, in this process
@@ -8,9 +8,10 @@ The window holds a Gaussmeter-like object (an in-process Gaussmeter or a
 Gm08Client facade) and never cares which. A 60 ms timer reads status();
 events cross into the GUI thread on a Qt signal.
 
-READ-ONLY: the window shows the meter's range, units, mode and probe but has
-no control that changes them -- set those on the meter's own keys. What can be
-set here is only how THIS program averages (the acquisition).
+READ-ONLY EXCEPT THE RANGE: the window shows the meter's units, mode and
+probe but has no control that changes them -- set those on the meter's own
+keys. The range has a selector (auto / 0..3). Everything else that can be set
+here is how THIS program averages (the acquisition).
 
 Signature widget: TransverseProbeIndicator -- a transverse Hall probe seen
 from the side: a flat stem with the Hall plate at its tip, and flux lines
@@ -29,6 +30,7 @@ from collections import deque
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..backends.base import UNITS, convert, from_units_to_mT_factor, probe_offset
 from .theme import COLORS, build_stylesheet, apply_palette, set_theme
 from .settings_dialog import SettingsDialog
 from .control_bar import ControlBar, mark_always
@@ -304,8 +306,8 @@ class MainWindow(QtWidgets.QMainWindow):
         clay.addWidget(self.probe_btn)
         col.addWidget(ccard)
 
-        # the meter's own settings: shown, never set
-        mcard, mlay = _card("Meter (set on its keys)")
+        # the meter's own settings: shown; only the range can be set here
+        mcard, mlay = _card("Meter")
         grid = QtWidgets.QGridLayout(); grid.setHorizontalSpacing(12); grid.setVerticalSpacing(4)
         self.meter_labels = {}
         rows = (("mode", "Mode"), ("probe", "Probe"), ("units", "Display units"),
@@ -318,8 +320,24 @@ class MainWindow(QtWidgets.QMainWindow):
             self.meter_labels[key] = v
         grid.setColumnStretch(1, 1)
         mlay.addLayout(grid)
-        note = QtWidgets.QLabel("This program only reads the meter. Change range, "
-                                "units or mode on the GM08 itself; the panel follows.")
+        # The ONE setting of the meter this program changes. Sent the moment
+        # a choice is made (`activated` = a user's pick only, never our own
+        # setCurrentIndex), so the box is never "typed but not sent"; the
+        # Range row above then shows what the meter reads back.
+        rrow = QtWidgets.QHBoxLayout()
+        lbl = QtWidgets.QLabel("Set range"); lbl.setObjectName("hint")
+        self.range_combo = QtWidgets.QComboBox()
+        for choice in ("auto", "0", "1", "2", "3"):
+            self.range_combo.addItem(choice, choice)
+        self.range_combo.setToolTip("The meter's range: 0 = coarsest .. 3 = finest, or "
+                                    "auto (the meter picks). The only setting of the "
+                                    "meter this program changes.")
+        self.range_combo.activated.connect(self._set_range)
+        self._range_key = None          # (probe code, unit) the item texts were made for
+        rrow.addWidget(lbl); rrow.addWidget(self.range_combo, 1)
+        mlay.addLayout(rrow)
+        note = QtWidgets.QLabel("Units and mode are set on the GM08's own keys; "
+                                "the panel follows.")
         note.setObjectName("hint"); note.setWordWrap(True)
         mlay.addWidget(note)
         col.addWidget(mcard)
@@ -475,6 +493,33 @@ class MainWindow(QtWidgets.QMainWindow):
         if isinstance(r, dict) and not r.get("ok", True):
             self._on_event("warn", f"refused: {r.get('error')}")
 
+    def _set_range(self, index: int):
+        choice = self.range_combo.itemData(index)
+        try:
+            self.ctrl.set_range(choice)
+        except Exception as exc:
+            self._on_event("warn", f"range not set: {exc}")
+
+    def _sync_range_combo(self, s):
+        """Item texts say what one count is worth on each range (for the
+        probe and display unit in use); the selection follows the meter's
+        read-back -- not while the user has the list open."""
+        key = (s.probe_code, s.unit)
+        if key != self._range_key and s.unit in UNITS:
+            self._range_key = key
+            u, off = UNITS.index(s.unit), probe_offset(s.probe_code)
+            for i in range(1, self.range_combo.count()):
+                r = int(self.range_combo.itemData(i))
+                res = abs(convert(1, r, u, off) * from_units_to_mT_factor(u))
+                tag = " (coarsest)" if r == 0 else " (finest)" if r == 3 else ""
+                self.range_combo.setItemText(i, f"{r}{tag}   1 count = {short_mT(res)}")
+        want = self.range_combo.findData(getattr(s, "range_setting", ""))
+        if (want >= 0 and want != self.range_combo.currentIndex()
+                and not self.range_combo.view().isVisible()):
+            self.range_combo.blockSignals(True)       # not a user's pick (gotcha #13)
+            self.range_combo.setCurrentIndex(want)
+            self.range_combo.blockSignals(False)
+
     def _reread_probe(self):
         try:
             self.ctrl.reread_probe()
@@ -540,7 +585,19 @@ class MainWindow(QtWidgets.QMainWindow):
             + (f"= {gauss:.5g} G   " if math.isfinite(gauss) else "")
             + (f"{s.read_ms:.0f} ms/reading" if math.isfinite(s.read_ms) else ""))
         disp = fmt_display(s.value, s.unit, s.resolution_mT, _MT_PER_UNIT.get(s.unit, 0.0))
-        self.display_label.setText(f"meter shows {disp}" if disp != "--" else "")
+        shows = f"meter shows {disp}" if disp != "--" else ""
+        factor = float(getattr(s, "field_factor", 1.0) or 1.0)
+        if factor != 1.0:
+            # the big number is NOT what the probe reads: say so, loudly
+            at_probe = s.meter_field_mT
+            self.display_label.setText(
+                f"field at sample = meter x {factor:g}   ({shows}"
+                + (f" = {fmt_mT(at_probe)} at the probe" if math.isfinite(at_probe) else "")
+                + ")")
+            self.display_label.setStyleSheet(f"color:{COLORS['accent']};")
+        else:
+            self.display_label.setText(shows)
+            self.display_label.setStyleSheet("")
         self.field_value.setStyleSheet(
             f"font-size: 54px; color: {COLORS['danger'] if s.flag else COLORS['text']};")
         rng = (f"range {s.range}" + (" (auto)" if s.auto_range else "")) if s.range >= 0 else ""
@@ -554,7 +611,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.conn_dot.setStyleSheet(f"color:{COLORS['danger']}; font-weight:700;")
             self.conn_dot.setToolTip(s.hw_error)
         elif s.connected:
-            self.conn_dot.setText("●  connected (read-only)")
+            self.conn_dot.setText("●  connected")
             self.conn_dot.setStyleSheet(f"color:{COLORS['ok']}; font-weight:700;")
             self.conn_dot.setToolTip("")
         else:
@@ -571,6 +628,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ml["probe"].setText(f"{s.probe_desc} ('{s.probe}')" if s.probe else "—")
         ml["units"].setText(s.unit or "—")
         ml["range"].setText(rng or "—")
+        self._sync_range_combo(s)
         ml["resolution"].setText(short_mT(s.resolution_mT) if math.isfinite(s.resolution_mT) else "—")
         ml["raw"].setText(str(s.raw) + (f"  {s.flag.upper()}" if s.flag else ""))
         self._sync_inputs()

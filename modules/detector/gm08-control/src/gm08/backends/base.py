@@ -109,10 +109,14 @@ def range_index(range_byte: int) -> int:
     return int(range_byte) & 0x03
 
 
+#: set_range(RANGE_AUTO) = auto-ranging (gm0.h GM_RANGE_AUTO)
+RANGE_AUTO = 4
+
+
 def is_auto_range(range_byte: int) -> bool:
     """The meter is auto-ranging. gm0.h names 4 as GM_RANGE_AUTO; a reply
-    with bit 2 set is read as "auto, currently on range (byte & 3)".
-    # VERIFY: put the meter on auto and read the byte."""
+    with bit 2 set is "auto, currently on range (byte & 3)" -- verified on
+    the meter, 2026-12-03 (set auto, read 4..7 back)."""
     return bool(int(range_byte) & 0x04)
 
 
@@ -179,9 +183,10 @@ def decode(raw: int, range_byte: int, units_byte: int, probe_code: int) -> dict:
 
 @runtime_checkable
 class Gm08Backend(Protocol):
-    """A Hirst GM08 gaussmeter. Every method only ASKS the meter: this module
-    sends no command that changes a setting (range, units, mode, null,
-    sample interval, clock, EEPROM)."""
+    """A Hirst GM08 gaussmeter. Every method only ASKS the meter, except
+    set_range: the one setting this module changes (Lukas, 2026-12-03). It
+    sends nothing else that changes a setting (units, mode, null, sample
+    interval, clock, EEPROM)."""
 
     def open(self) -> None:
         """Connect (and claim the device in hwlock). Changes nothing on the meter."""
@@ -201,3 +206,6 @@ class Gm08Backend(Protocol):
 
     def read_reading(self) -> tuple[int, int, int]:
         """One reading: (raw signed count, range byte, units byte)."""
+
+    def set_range(self, rng: int) -> None:
+        """Put the meter on range 0..3 (0 = coarsest) or RANGE_AUTO (4)."""

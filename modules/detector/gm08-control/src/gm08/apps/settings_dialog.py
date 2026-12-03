@@ -19,9 +19,10 @@ from PySide6 import QtWidgets
 
 from ..config import Config, _cast
 
-# No "Meter" tab: this module never changes the GM08's own settings (range,
-# units, mode). Those are set on the meter's keys and only READ here.
-_TABS = [("acquisition", "Acquisition"), ("limits", "Limits"),
+# No "Meter" tab: units and mode are set on the GM08's keys and only READ
+# here; the range has its selector on the front panel (it is the meter's state).
+_TABS = [("acquisition", "Acquisition"), ("calibration", "Calibration"),
+         ("limits", "Limits"),
          ("hardware", "Hardware"), ("ui", "Appearance")]
 
 _HINTS = {
@@ -29,7 +30,15 @@ _HINTS = {
                    "trigger, then averages this many readings (~0.27 s each on "
                    "the real meter). timeout_s is the extra margin a client "
                    "waits before calling it failed.",
-    "limits": "The envelope the acquisition settings are clamped to.",
+    "calibration": "field_factor: every field this module reports (live, scan "
+                   "samples, the plot, the field-source key) is the meter's reading "
+                   "x this factor. For a probe that sits off the magnet's centre: "
+                   "measure at the sample position and at the probe's position with "
+                   "the same current, factor = sample / probe. 1 = the probe's own "
+                   "reading. Saved and kept across restarts; the meter's display is "
+                   "not changed.",
+    "limits": "The envelope the acquisition settings and the field factor are "
+              "clamped to.",
     "hardware": "Used by the real USB backend only. vid / pid: the meter's USB "
                 "ids (decimal here: 1240 = 0x04D8, 2 = 0x0002). product_match: "
                 "text the USB product name must contain. poll_hz: live readings "

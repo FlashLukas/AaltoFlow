@@ -1,14 +1,18 @@
-# gm08-control -- Hirst GM08 gaussmeter (read-only)
+# gm08-control -- Hirst GM08 gaussmeter (reads; sets only the range)
 
 The Hirst Magnetic Instruments GM08 hand-held gaussmeter with a Hall probe,
 on USB. Every field on the wire is in **mT**, whatever unit the meter's own
 display is set to.
 
-**Read-only by design.** The module reads the meter's range, units, mode and
-probe and shows them; it never changes them. Set those on the GM08's keys --
-the panel and the data follow within a few seconds (and immediately before
-every acquisition). The only settings here are this module's own: how many
-readings an acquisition averages and how long it waits first.
+**Reads the meter; the one thing it changes is the range.** The module
+reads the meter's range, units, mode and probe and shows them. Units and mode
+are set on the GM08's keys -- the panel and the data follow within a few
+seconds (and immediately before every acquisition). The range can also be set
+from here (front panel "Set range", `set_range`, the `range_set` control in
+`describe`): auto, or 0 (coarsest) .. 3 (finest). Every other setter of the
+meter is refused in the driver before it reaches USB. The other settings are
+this module's own: how many readings an acquisition averages, how long it
+waits first, and the field factor.
 
 Ports 5661 / 5662.
 
@@ -35,16 +39,21 @@ tables come from the GPL Hirst driver (sourceforge.net/projects/gm05).
 04D8:0002 is Microchip's *generic* id: the backend and the probe also check
 the USB product string (`hardware.product_match`).
 
-The only bytes the module sends are queries (attention, reading, range,
-units, mode, probe, firmware); `_SENDABLE` in `backends/gm08.py` is the
-whole list and anything else is refused before it reaches USB.
+The bytes the module sends are queries (attention, reading, range, units,
+mode, probe, firmware) -- `_SENDABLE` in `backends/gm08.py` -- and one setter:
+set range, as the driver's gm0_setrange sends it (attention, a report with
+command 12, then a report with the range + 128; auto = 4). `_SETTERS` allows
+exactly those five (command, data) pairs. Anything else is refused before it
+reaches USB -- above all EEPROM write (7) and the simulated "off" key (14).
 
 ## What a reading is
 
 | key | meaning |
 | --- | --- |
-| `field_mT` | the latest reading in mT, whatever the mode |
+| `field_mT` | the latest reading in mT, whatever the mode, x the field factor |
 | `measured_field_mT` | the same, but only in DC mode and when valid (NaN otherwise) -- the field-source key |
+| `meter_field_mT` | what the meter itself reads, in mT, WITHOUT the field factor |
+| `field_factor` | the field factor in use (below) |
 | `value`, `unit` | the number as the meter's display shows it |
 | `raw`, `range`, `resolution_mT` | the count, the range 0..3, what one count is worth |
 | `quantity` | "DC field", "AC field", "DC peak field", "held reading", ... |
@@ -53,10 +62,36 @@ whole list and anything else is refused before it reaches USB.
 One reading is 8 USB round trips, ~0.27 s, so the meter is polled at
 2.5 Hz (`hardware.poll_hz`).
 
+## Field factor (probe off the magnet's centre)
+
+When the probe cannot sit where the sample is, set **Settings > Calibration >
+field_factor**. Every field the module reports (live value, scan samples, the
+plot, `measured_field_mT` for a field source) is then the meter's reading x
+the factor. To find it: same magnet current, read the field at the sample
+position and at the probe's working position; factor = sample / probe. 1 =
+report what the meter reads. The meter's own display is not changed (the
+factor is applied in this module only), and the panel says in orange when a factor
+is active, with the meter's own reading next to it. A positive factor from
+0.01 to 100 (`limits.field_factor_*`); anything else is refused and the old
+factor kept. A factor changed during an acquisition flags that sample
+"settings changed".
+
+The service loads `gm08.ini` from this folder (or `--config <file>`) and
+saves it when Settings are applied, so the factor survives a restart. The
+file is this PC's lab setting and is not tracked by git.
+
+## Range setting, as verified on the meter (2026-12-03)
+
+Ranges 0..3 switch and read back (transverse probe, tesla: 1 count = 1 mT,
+0.1 mT, 0.01 mT, 1 uT). Auto sets bit 2 of the range byte; the meter then
+starts on range 0 and steps to the finest range that fits within ~3 s --
+readings in between are correct but coarser, so after switching to auto
+give a scan's `acquisition.settle_s` 3 s or more. Leaving auto shows in the
+read-back after up to ~0.5 s (a scan waits for that echo by itself).
+
 ## Still to verify on the meter (# VERIFY in the code)
 
 - the displayed value matches `value` / `unit` (raw 10, range 1, T -> 1.0 mT
   was read on 2026-12-03);
-- the auto-range bit (bit 2 of the range byte);
 - how an over-range reading looks (assumed: the count pinned at +-32767);
 - `acquisition.settle_s` (0.5 s) against a field step.

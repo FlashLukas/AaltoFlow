@@ -8,9 +8,14 @@ wire and in every file: millitesla (mT). The GM08 itself can show tesla,
 gauss, A/m or oersted on its display; the module reads which one and converts,
 so a scan never has to care what someone left on the meter.
 
-There is no [meter] group: this module never changes the meter's settings
-(range, units, mode). It reads them, all the time, and reports them. Change
-them on the meter's own keys.
+There is no [meter] group: the meter keeps its own settings. The module reads
+them all the time and reports them; units and mode are changed on the meter's
+keys, the range also from here (set_range). The range is the meter's own
+state, read back with every reading, so it is not stored in this file.
+
+The one number this module adds to the meter's reading is
+calibration.field_factor (below): every field it reports is the meter's
+reading times that factor, for a probe that cannot sit where the sample is.
 
 Useful numbers: 1 G = 0.1 mT, 1 kG = 100 mT, 1 T = 1000 mT.
 """
@@ -43,12 +48,34 @@ class Acquisition:
 
 
 @dataclass
+class Calibration:
+    """From the field at the probe to the field at the sample.
+
+    field_factor -- every field this module reports (live, acquired, the
+                    field-source key measured_field_mT, the plot) is the
+                    meter's reading TIMES this factor. For a probe that has to
+                    sit off the centre of the magnet: measure once with the
+                    probe at the sample position and at its working position
+                    (same current), factor = field at sample / field at probe.
+                    1.0 = report what the meter reads. The meter's own display
+                    and `meter_field_mT` stay the meter's reading. Saved to
+                    the .ini when Settings are applied, so it survives a restart.
+    """
+
+    field_factor: float = 1.0
+
+
+@dataclass
 class Limits:
-    """Bounds for what a user may set (only the acquisition here)."""
+    """Bounds for what a user may set."""
 
     readings_min: int = 1
     readings_max: int = 200
     settle_max_s: float = 60.0
+    # a positive factor only: a probe mounted the other way round is a sign
+    # flip, which a scan should see as such, not hide in a calibration
+    field_factor_min: float = 0.01
+    field_factor_max: float = 100.0
 
 
 @dataclass
@@ -89,6 +116,7 @@ class Config:
     """The whole configuration, one object to pass around."""
 
     acquisition: Acquisition = None
+    calibration: Calibration = None
     limits: Limits = None
     hardware: Hardware = None
     ui: UI = None
@@ -96,6 +124,7 @@ class Config:
     def __post_init__(self):
         # dataclasses can't use a mutable default directly, so fill in here.
         self.acquisition = self.acquisition or Acquisition()
+        self.calibration = self.calibration or Calibration()
         self.limits = self.limits or Limits()
         self.hardware = self.hardware or Hardware()
         self.ui = self.ui or UI()
@@ -104,6 +133,7 @@ class Config:
 
     _GROUPS = {
         "acquisition": Acquisition,
+        "calibration": Calibration,
         "limits": Limits,
         "hardware": Hardware,
         "ui": UI,

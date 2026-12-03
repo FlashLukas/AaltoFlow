@@ -95,6 +95,18 @@ class SimulatedGM08:
         range_byte = rng | (0x04 if self.auto_range else 0)
         return raw, range_byte, self.units & 0x03
 
+    # ---- the one setting ----------------------------------------------------------
+    def set_range(self, rng: int) -> None:
+        """Like the meter: 0..3 = that range, fixed; 4 = auto."""
+        self._check()
+        r = int(rng)
+        if r not in (0, 1, 2, 3, 4):
+            raise ValueError(f"range {rng!r}: 0..3 or 4 (auto)")
+        self.auto_range = r == 4
+        if r != 4:
+            self.range_index = r
+        self.range_sets = getattr(self, "range_sets", 0) + 1
+
     # ---- internals -------------------------------------------------------------
     def _check(self) -> None:
         if not self.present:

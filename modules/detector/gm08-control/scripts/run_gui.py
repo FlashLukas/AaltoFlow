@@ -27,7 +27,7 @@ from gm08.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Hirst GM08 gaussmeter GUI (read-only)")
+    ap = argparse.ArgumentParser(description="Hirst GM08 gaussmeter GUI (reads; sets only the range)")
     ap.add_argument("--connect", metavar="HOST", default=None,
                     help="connect to a service at HOST instead of running the meter here")
     ap.add_argument("--cmd-port", type=int, default=DEFAULT_CMD_PORT)
@@ -52,7 +52,9 @@ def main() -> int:
         print(f"connected to {args.connect}: {info.get('idn', 'gaussmeter')}")
         return run_app(client, client.cfg, remote=True)
 
-    cfg = Config()
+    # the same gm08.ini the service uses (run_service.py), saved on Apply
+    cfg_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "gm08.ini"))
+    cfg = Config.load(cfg_path) if os.path.isfile(cfg_path) else Config()
     if args.theme:
         cfg.ui.theme = args.theme
     if args.real:
@@ -64,6 +66,7 @@ def main() -> int:
     else:
         from gm08.sim_system import build_sim_system
         meter, _ = build_sim_system(cfg, field_mT=args.sim_field)
+    meter.config_path = cfg_path
     return run_app(meter, cfg)
 
 

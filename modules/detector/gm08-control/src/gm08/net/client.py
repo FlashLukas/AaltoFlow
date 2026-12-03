@@ -4,9 +4,10 @@ A GUI or script can hold a Gm08Client exactly where it would hold a Gaussmeter:
 same method names, same status() attributes, same get_config()/apply_config()
 and `_on_event` hook. Only the address changes.
 
-The module is READ-ONLY towards the meter: there is no client call that
-changes the GM08's range, units or mode (change those on the meter's keys).
-What a client may set is how this module averages (set_acquisition).
+Towards the meter the module only READS, except the range (set_range): there
+is no client call that changes the GM08's units or mode (change those on the
+meter's keys). Besides the range, a client sets how this module averages
+(set_acquisition).
 
 It adds `acquire_blocking()` for scripts: trigger, wait for THIS acquisition,
 return its sample.
@@ -37,7 +38,7 @@ def _num(v):
 class RemoteStatus:
     """Same attributes a caller reads off the Gaussmeter's Status."""
 
-    _FLOATS = ("field_mT", "measured_field_mT", "value", "read_ms",
+    _FLOATS = ("field_mT", "meter_field_mT", "measured_field_mT", "value", "read_ms",
                "resolution_mT", "settle_s")
 
     def __init__(self, d: dict):
@@ -57,7 +58,9 @@ class RemoteStatus:
         self.mode = d.get("mode", "dc")
         self.range = d.get("range", -1)
         self.auto_range = d.get("auto_range", False)
+        self.range_setting = d.get("range_setting", "")
         self.acq_readings = d.get("acq_readings", 1)
+        self.field_factor = d.get("field_factor", 1.0)
         self.acq_id = d.get("acq_id", 0)
         self.acquiring = d.get("acquiring", False)
         self.acq_progress = d.get("acq_progress", 0.0)
@@ -136,6 +139,13 @@ class Gm08Client(ControlClient):
         if settle_s is not None:
             msg["settle_s"] = float(settle_s)
         return self._cmd(msg)
+
+    def set_range(self, rng) -> str:
+        """Put the meter on range 0..3 (0 = coarsest) or "auto"."""
+        r = self._cmd({"cmd": "set_range", "range": str(rng)})
+        if not r.get("ok"):
+            raise ValueError(r.get("error", "set_range refused"))
+        return r.get("range", str(rng))
 
     def reread_probe(self):
         """Ask the meter again which probe and mode it has (reads only)."""

@@ -1,9 +1,10 @@
 """The Gaussmeter: the brain between the wire and the GM08 backend.
 
-READ ONLY. The GM08's settings (range, units, mode) are set on the meter's own
-keys; this module reads them and reports them, and never sends a command
-that changes them (Lukas, 2026-12-03: first a read-only module; settings
-later and only if asked). Starting the service changes nothing on the meter.
+READ ONLY, EXCEPT THE RANGE. The GM08's units and mode are set on the
+meter's own keys; this module reads them and reports them, and never sends a
+command that changes them. The range is the one setting it changes, and only
+when asked (`set_range`; Lukas, 2026-12-03: "add range setting"). Starting
+the service changes nothing on the meter.
 
 Two ways to read the field:
 
@@ -27,6 +28,13 @@ are re-read every `hardware.sync_s` seconds and once before every
 acquisition. Only the DC mode gives `measured_field_mT`, the key a field-
 source subscriber files with its data.
 
+The field factor (config calibration.field_factor, Lukas 2026-12-03): every
+field this module reports is the meter's reading times the factor, for a
+probe that sits off the magnet's centre. `meter_field_mT` and the display
+value stay what the meter itself reads, so the two can always be compared.
+A changed factor is logged, saved to the .ini (config_path) and flags an
+acquisition that already counted readings with the old one.
+
 Threads and locks (the suite's rules for a polled detector):
 
   * ONE polling thread owns the readings. `status()` only copies what that
@@ -47,8 +55,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .backends.base import (FLAG_OK, MODE_WORDS, Gm08Backend, decode, mode_name,
-                            probe_letters, probe_name)
+from .backends.base import (FLAG_OK, MODE_WORDS, RANGE_AUTO, Gm08Backend, decode,
+                            mode_name, probe_letters, probe_name)
 from .config import Config
 
 _NAN = float("nan")
@@ -66,7 +74,9 @@ class Status:
     probe_code: int = -1
     probe_desc: str = ""               # 'Hall transverse'
     # the live reading
-    field_mT: float = _NAN             # the reading now, in mT (whatever the mode)
+    field_mT: float = _NAN             # the reading now, in mT (whatever the mode), x field_factor
+    meter_field_mT: float = _NAN       # the same reading WITHOUT the factor (what the meter reads)
+    field_factor: float = 1.0          # calibration.field_factor in use
     measured_field_mT: float = _NAN    # DC field only (NaN otherwise) -- for field-source subscribers
     quantity: str = "DC field"         # what field_mT and the acquired sample ARE
     value: float = _NAN                # the number as the meter shows it ...
@@ -79,6 +89,7 @@ class Status:
     mode: str = "dc"
     range: int = -1                    # 0..3
     auto_range: bool = False
+    range_setting: str = ""            # "0".."3" or "auto": what set_range takes (as read back)
     resolution_mT: float = _NAN        # what one count is worth on this range
     settle_s: float = 0.0
     # acquisition
@@ -107,10 +118,17 @@ def _finite(value, what: str) -> float:
 
 class Gaussmeter:
     def __init__(self, backend: Gm08Backend, cfg: Config | None = None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, config_path: str | None = None):
         self.backend = backend
         self.cfg = cfg or Config()
         self._clock = clock
+        # where apply_config saves, so a changed field factor survives a
+        # restart (None: nothing is saved, e.g. tests and the local simulator)
+        self.config_path = config_path
+        # the factor IN USE: cfg may be edited in place over the wire, so the
+        # brain keeps the last value that passed apply_config's checks
+        self._factor = self._valid_factor(self.cfg.calibration.field_factor, 1.0)
+        self.cfg.calibration.field_factor = self._factor
         self._hw = threading.RLock()        # serialises EVERY backend call
         self._lock = threading.Lock()       # guards readings + acquisition
 
@@ -167,8 +185,8 @@ class Gaussmeter:
         self._emit("info", f"connected: {self._idn or 'GM08'}")
         self._emit("info", f"probe '{probe_letters(self._probe_code)}' "
                            f"({probe_name(self._probe_code)}); meter in "
-                           f"{self._mode.upper()} mode (read only: change range, "
-                           "units and mode on the meter's keys)")
+                           f"{self._mode.upper()} mode (units and mode are set on the "
+                           "meter's keys; the range can be set here)")
         if self._mode != "dc":
             self._emit("warn", f"the meter is in {self._mode.upper()} mode: readings "
                                f"are the {self.quantity()}, and measured_field_mT "
@@ -242,6 +260,34 @@ class Gaussmeter:
             raise ValueError("readings or settle_s")
         self._emit("info", "acquire: " + ", ".join(notes))
 
+    # ---- the one meter setting: the range ------------------------------------------
+
+    RANGE_CHOICES = ("auto", "0", "1", "2", "3")
+
+    def set_range(self, rng) -> str:
+        """Put the meter on range 0..3 (0 = coarsest, 3 = finest) or "auto".
+        The next reading brings the range byte back: that is the
+        confirmation (status `range_setting`). Returns the setting sent."""
+        text = str(rng).strip().lower()
+        if text in ("4", "a"):
+            text = "auto"
+        if text.endswith(".0"):
+            text = text[:-2]                   # 2.0 from a JSON number
+        if text not in self.RANGE_CHOICES:
+            raise ValueError(f"range {rng!r}: one of {', '.join(self.RANGE_CHOICES)}")
+        if not self._connected:
+            raise ValueError("not connected")
+        code = RANGE_AUTO if text == "auto" else int(text)
+        with self._hw:
+            self.backend.set_range(code)
+        with self._lock:
+            if self._acq is not None and self._acq["taken"] > 0:
+                # readings on the old range are already in its mean, and the
+                # meter needs a moment on the new one
+                self._acq["flags"].add("settings changed")
+        self._emit("info", f"range set to {text}")
+        return text
+
     def reread_probe(self) -> None:
         """Ask the meter again which probe is plugged in and which mode it is
         in (after swapping the probe). Queries only."""
@@ -291,6 +337,8 @@ class Gaussmeter:
                 probe=probe_letters(self._probe_code) if self._probe_code >= 0 else "",
                 probe_code=self._probe_code, probe_desc=self.probe_desc(),
                 field_mT=b,
+                meter_field_mT=r.get("meter_field_mT", _NAN),
+                field_factor=self._factor,
                 measured_field_mT=b if (self._mode == "dc" and valid) else _NAN,
                 quantity=self.quantity(),
                 value=r.get("value", _NAN), unit=r.get("unit", ""),
@@ -298,6 +346,8 @@ class Gaussmeter:
                 read_ms=self._read_ms, readings=self._n_read,
                 mode=self._mode, range=int(r.get("range", -1)),
                 auto_range=bool(r.get("auto_range", False)),
+                range_setting=("auto" if r.get("auto_range") else str(int(r["range"])))
+                if int(r.get("range", -1)) >= 0 else "",
                 resolution_mT=r.get("resolution_mT", _NAN),
                 settle_s=self.settle_s(),
                 acq_readings=int(self.cfg.acquisition.readings),
@@ -311,15 +361,52 @@ class Gaussmeter:
     def get_config(self) -> Config:
         return self.cfg
 
+    def _valid_factor(self, value, fallback: float) -> float:
+        """A usable field factor: finite and positive, clamped to the limits;
+        anything else (NaN, 0, -1, text) gives `fallback`."""
+        lim = self.cfg.limits
+        try:
+            f = float(value)
+        except (TypeError, ValueError):
+            return fallback
+        if not math.isfinite(f) or f <= 0:
+            return fallback
+        return float(_clamp(f, lim.field_factor_min, lim.field_factor_max)[0])
+
+    def field_factor(self) -> float:
+        return self._factor
+
     def apply_config(self) -> None:
-        """Re-clamp cfg (possibly edited in place over the wire). Nothing is
-        sent to the meter: none of these settings is the meter's."""
+        """Re-clamp cfg (possibly edited in place over the wire), adopt a new
+        field factor and save the .ini. Nothing is sent to the meter: none of
+        these settings is the meter's."""
         lim, a, hw = self.cfg.limits, self.cfg.acquisition, self.cfg.hardware
+        cal = self.cfg.calibration
+        asked = cal.field_factor
+        new = self._valid_factor(asked, self._factor)
+        cal.field_factor = new
+        if new != self._factor:
+            old, self._factor = self._factor, new
+            with self._lock:
+                if self._acq is not None and self._acq["taken"] > 0:
+                    # readings with the old factor are already in its mean
+                    self._acq["flags"].add("settings changed")
+            self._emit("warn", f"field factor {old:g} -> {new:g}: every field is now "
+                               f"the meter's reading x {new:g}")
+        elif not (isinstance(asked, (int, float)) and float(asked) == new):
+            self._emit("warn", f"field factor {asked!r} refused or clamped: "
+                               f"kept {new:g} (allowed {lim.field_factor_min:g}"
+                               f"..{lim.field_factor_max:g})")
         a.readings = int(_clamp(int(a.readings), lim.readings_min, lim.readings_max)[0])
         a.settle_s = float(_clamp(float(a.settle_s), 0.0, lim.settle_max_s)[0])
         hw.poll_hz = float(_clamp(float(hw.poll_hz), 0.1, 50.0)[0])
         hw.sync_s = float(_clamp(float(hw.sync_s), 0.5, 3600.0)[0])
         self._emit("info", "settings applied")
+        if self.config_path:
+            try:
+                self.cfg.save(self.config_path)
+            except OSError as exc:
+                self._emit("error", f"could not save {self.config_path}: {exc}")
 
     # ---- polling --------------------------------------------------------------------
 
@@ -343,6 +430,9 @@ class Gaussmeter:
                 raw, rng, units = self.backend.read_reading()
                 t_end = self._clock()
             r = decode(raw, rng, units, self._probe_code)
+            # the meter's own reading, then the field at the sample (x factor)
+            r["meter_field_mT"] = r["field_mT"]
+            r["field_mT"] = r["field_mT"] * self._factor
         except Exception as exc:          # never let the polling thread die
             self._report_hw_error(exc)
             return
@@ -407,6 +497,7 @@ class Gaussmeter:
                else (0.0 if n == 1 else _NAN))
         r = self._reading
         self._sample = {"acq_id": a["id"], "field_mT": mean, "std_mT": std, "n": n,
+                        "field_factor": self._factor,
                         "flag": ",".join(sorted(a["flags"])),
                         "mode": self._mode, "quantity": self.quantity(),
                         "unit": r.get("unit", ""), "range": r.get("range", -1),

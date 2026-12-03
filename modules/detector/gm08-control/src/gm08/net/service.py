@@ -231,6 +231,11 @@ class Gm08Service:
                 m.set_acquisition(
                     readings=int(msg["readings"]) if "readings" in msg else None,
                     settle_s=float(msg["settle_s"]) if "settle_s" in msg else None)
+            elif cmd == "set_range":
+                # the ONE meter setting (0..3 or "auto"); the reply means
+                # sent, the next reading's range byte is the confirmation
+                # (describe: settle echoes range_setting)
+                return {"ok": True, "range": m.set_range(msg["range"])}
             elif cmd == "reread_probe":
                 # synchronous: the reply comes after probe and mode were re-read,
                 # so describe's `wait: immediate` is the truth
@@ -279,7 +284,9 @@ class Gm08Service:
         return {
             "idn": st.idn, "probe": st.probe, "probe_code": st.probe_code,
             "probe_desc": st.probe_desc, "mode": st.mode, "unit": "mT",
-            "meter_unit": st.unit, "read_only": True,
+            "meter_unit": st.unit,
+            # nothing on the meter is changed except its range (set_range)
+            "read_only": False, "meter_settings": ["range"],
         }
 
 

@@ -45,7 +45,8 @@ def test_info_and_config(service_and_client):
     _, cli, sim = service_and_client
     info = cli.start()
     assert info["probe"] == "T" and info["unit"] == "mT"
-    assert info["read_only"] is True and info["meter_unit"] == "T"
+    assert info["read_only"] is False and info["meter_settings"] == ["range"]
+    assert info["meter_unit"] == "T"
     assert cli.cfg.acquisition.settle_s == 0.0
 
 
@@ -93,7 +94,7 @@ def test_shutdown_verb_replies_then_stops(service_and_client):
     assert svc._stop.is_set()
 
 
-@pytest.mark.parametrize("verb", ["set_range", "set_mode", "set_units", "set_display_unit",
+@pytest.mark.parametrize("verb", ["set_mode", "set_units", "set_display_unit",
                                   "zero", "null", "reset_peak", "set_relative"])
 def test_the_service_has_no_setter_for_the_meter(service_and_client, verb):
     _, cli, sim = service_and_client
@@ -118,3 +119,27 @@ def test_reread_probe_over_the_wire(service_and_client):
     cli.reread_probe()
     s = _wait(lambda s: s.probe == "lT", cli)
     assert s.probe == "lT" and "low-field" in s.probe_desc
+
+
+def test_field_factor_set_from_a_remote_settings_dialog(service_and_client):
+    """The GUI over the wire: edit client.cfg, apply_config -> set_config.
+    The status that comes back carries the factor and the scaled field."""
+    svc, cli, sim = service_and_client
+    cli.get_config()
+    cli.cfg.calibration.field_factor = 2.5
+    cli.apply_config()
+    s = _wait(lambda s: s.field_factor == 2.5 and s.field_mT == pytest.approx(2.5, rel=0.05), cli)
+    assert s.meter_field_mT == pytest.approx(1.0, rel=0.05)
+    assert cli.get_config().calibration.field_factor == 2.5
+
+
+def test_set_range_over_the_wire(service_and_client):
+    svc, cli, sim = service_and_client
+    assert cli.set_range("auto") == "auto"
+    _wait(lambda s: s.range_setting == "auto", cli)
+    assert sim.auto_range is True
+    assert cli.set_range(3) == "3"
+    s = _wait(lambda s: s.range_setting == "3", cli)
+    assert s.range == 3 and not s.auto_range
+    with pytest.raises(ValueError):
+        cli.set_range("7")

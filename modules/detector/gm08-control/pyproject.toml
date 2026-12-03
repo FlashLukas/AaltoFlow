@@ -2,7 +2,7 @@
 name = "gm08-control"
 version = "0.4.0"
 license = "MIT"
-description = "Hirst Magnetic Instruments GM08 gaussmeter over USB (HID), read-only"
+description = "Hirst Magnetic Instruments GM08 gaussmeter over USB (HID); reads, sets only the range"
 requires-python = ">=3.11"
 # Runtime dependencies. The real meter needs NOTHING extra: it is a USB HID
 # device, reached through Windows' own hid.dll with ctypes (backends/gm08.py).

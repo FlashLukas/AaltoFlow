@@ -47,6 +47,18 @@ def test_window_builds_and_refreshes(app):
         assert win.display_label.text() == "meter shows 0.0010 T"
         assert win.meter_labels["mode"].text() == "DC"
         assert win.meter_labels["range"].text() == "range 1"
+        assert win.range_combo.currentData() == "1"
+        assert "1 count = 0.1 mT" in win.range_combo.itemText(win.range_combo.findData("1"))
+
+        # the range selector: a pick is sent at once and read back
+        win._set_range(win.range_combo.findData("3"))
+        meter.poll_once()
+        win._refresh()
+        assert sim.range_index == 3 and win.meter_labels["range"].text() == "range 3"
+        assert win.range_combo.currentData() == "3"
+        win._set_range(win.range_combo.findData("1"))
+        meter.poll_once()
+        win._refresh()
 
         # changed on the meter's keys -> the panel follows (nothing to set here)
         sim.mode = 2
@@ -149,13 +161,13 @@ def test_y_axis_can_be_scaled_by_hand(app):
         win.close()
 
 
-def test_the_window_has_no_meter_setter():
-    """Read-only: no widget may call anything on the controller but the
-    acquisition settings, acquire and the probe re-read."""
+def test_the_window_has_no_meter_setter_but_the_range():
+    """No widget may call anything on the controller but the acquisition
+    settings, acquire, the probe re-read and set_range."""
     import inspect
     from gm08.apps import gui
     src = inspect.getsource(gui)
-    for name in ("set_mode", "set_range", "set_auto_range", "set_units",
+    for name in ("set_mode", "set_auto_range", "set_units",
                  "set_display_unit", ".zero(", "set_relative"):
         assert name not in src, name
 
@@ -194,3 +206,30 @@ def test_settings_theme_is_a_drop_down(app):
     cfg.ui.theme = "sepia"
     dlg._refresh_widgets_from_cfg()
     assert theme.currentData() == "sepia" and "not a known value" in theme.currentText()
+
+
+def test_the_panel_says_when_the_field_is_scaled(app):
+    from gm08.apps.gui import MainWindow
+    cfg = Config()
+    meter, _ = build_sim_system(cfg, realtime=False, noise_mT=0.0)
+    win = MainWindow(meter, cfg)
+    try:
+        cfg.calibration.field_factor = 1.25
+        meter.apply_config()
+        meter.poll_once()
+        win._refresh()
+        assert win.field_value.text() == "1.2500"
+        txt = win.display_label.text()
+        assert "x 1.25" in txt and "0.0010 T" in txt and "at the probe" in txt
+    finally:
+        win.close()
+
+
+def test_settings_dialog_has_a_calibration_tab(app):
+    from gm08.apps.settings_dialog import SettingsDialog
+    cfg = Config()
+    meter, _ = build_sim_system(cfg, realtime=False)
+    dlg = SettingsDialog(meter, cfg, lambda: None)
+    dlg.w[("calibration", "field_factor")][0].setText("1.1")
+    dlg._apply_and_close()
+    assert meter.field_factor() == 1.1

@@ -7,14 +7,15 @@ so this one file can be copied to any machine with pyzmq.
     uv run scripts/gm08_console.py --connect 192.168.1.42
     uv run scripts/gm08_console.py field              # one command, then exit
 
-The GM08 module is READ-ONLY: range, units and mode are set on the meter's
-own keys; this console only reads them.
+The GM08 module reads the meter and changes only its range: units and mode
+are set on the meter's own keys.
 
 Commands (every field in mT)
     field                  one live reading (and what the meter's display shows)
     acquire                average fresh, settled readings; print the latched sample
     readings <n>           readings per acquisition
     settle <s>             wait this long after the trigger before readings count
+    range <auto|0..3>      set the meter's range (0 coarsest, 3 finest)
     probe                  re-read probe and mode from the meter now
     status                 print one status snapshot
     info                   static info (meter, probe)
@@ -150,7 +151,9 @@ class Console:
               f"  {mode.upper()}  meter shows {s.get('value')} {s.get('unit')}"
               f"  range {s.get('range')}{' (auto)' if s.get('auto_range') else ''}"
               f"  1 count = {fmt_mt(s.get('resolution_mT'))}"
-              f"  acq#{s.get('acq_id')}{' busy' if s.get('acquiring') else ''}"
+              + (f"  (B = meter x {s.get('field_factor'):g})"
+                 if s.get("field_factor", 1.0) != 1.0 else "")
+              + f"  acq#{s.get('acq_id')}{' busy' if s.get('acquiring') else ''}"
               f"{'  ERROR ' + s['hw_error'] if s.get('hw_error') else ''}")
 
     def watch(self, seconds: float):
@@ -213,6 +216,8 @@ class Console:
                 print(self.send({"cmd": "set_acquisition", "readings": int(args[0])}))
             elif cmd == "settle":
                 print(self.send({"cmd": "set_acquisition", "settle_s": float(args[0])}))
+            elif cmd == "range":
+                print(self.send({"cmd": "set_range", "range": args[0]}))
             elif cmd == "probe":
                 r = self.send({"cmd": "reread_probe"})
                 if not r.get("ok"):

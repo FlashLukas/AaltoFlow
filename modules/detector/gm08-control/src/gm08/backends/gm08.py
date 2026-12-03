@@ -22,19 +22,25 @@ group of commands the driver sends '*' (0x2A) twice ("attention").
     0x2E  mode byte                 0x29  probe code
     0x2B  firmware
 
-READ ONLY, BY DESIGN (Lukas, 2026-12-03): no command that changes the meter is
-ever sent -- not range (12), units (19), mode (20), language (21), reset peak
+READ ONLY, EXCEPT THE RANGE (Lukas, 2026-12-03: first read-only; then "add
+range setting"). The ONE command that changes the meter is set range (12),
+sent the way the driver's gm0_setrange does it on USB: attention, a report
+with 12, then a SEPARATE report whose byte is the range + 128 (128..131 =
+range 0..3, 132 = auto, gm0.h's GM_RANGE_AUTO = 4). Nothing else that changes
+the meter is ever sent -- not units (19), mode (20), language (21), reset peak
 (22), null (23), auto-zero (24), simulated keys (14; 'O' switches the meter
 OFF), sample interval (40), filter (45), data registers (8, 9), clock (26-36),
 address / lock (2, 3, 15, 18), register pointer (38), save setup (39) and
 above all EEPROM write (7: the driver warns it can destroy the meter). The
 driver's own connect sequence writes the sample interval and a test pattern;
-this module skips it. `_SENDABLE` below is the whole list of bytes that may
-leave this file, and _xfer refuses anything else.
+this module skips it. `_SENDABLE` below is the whole list of query bytes;
+`_SETTERS` the whole list of (setter, data) pairs. _xfer and _send_setting
+refuse anything else before it reaches USB.
 
 Verified on the MO spectrometer PC, 2026-12-03 (PowerShell, same calls): the
 device opens read/write, '*' answers, reading 10, range 1, units 0, mode 0,
-probe 'T'. Everything else carries # VERIFY.
+probe 'T'; set range 0..3 and auto (2026-12-03, see set_range). Everything
+else carries # VERIFY.
 """
 
 from __future__ import annotations
@@ -59,6 +65,13 @@ CMD_DATA = 0x00          # the "second half" report that returns the high byte
 #: The ONLY command bytes this module sends. Every one of them is a query.
 _SENDABLE = frozenset({CMD_ATTENTION, CMD_READING, CMD_RANGE, CMD_UNITS,
                        CMD_MODE, CMD_PROBE, CMD_FIRMWARE, CMD_DATA})
+
+CMD_SET_RANGE = 12       # GMC_RANGE: the only setter this module sends
+RANGE_AUTO = 4           # gm0.h GM_RANGE_AUTO; read back as bit 2 of the range byte
+
+#: The ONLY settings this module sends: setter command -> the data bytes it
+#: may carry. Set range: 0..3 and auto, each + 128 as gm0_setrange sends them.
+_SETTERS = {CMD_SET_RANGE: frozenset(r + 128 for r in (0, 1, 2, 3, RANGE_AUTO))}
 
 
 class Gm08Error(RuntimeError):
@@ -318,6 +331,31 @@ class HirstGM08:
         units = self._query2(CMD_UNITS)[0] & 0x03
         return raw, rng, units
 
+    # ---- the one setting ---------------------------------------------------------
+    def set_range(self, rng: int) -> None:
+        """Range 0..3 (0 = coarsest) or RANGE_AUTO (4). The answer the meter
+        gives is not checked here: the next reading brings the range byte,
+        which is the real confirmation.
+
+        Verified on the MO PC, 2026-12-03: 0..3 switch and read back; auto
+        sets bit 2 of the range byte, the meter starts on range 0 and steps
+        to the finest range that fits within ~3 s; leaving auto shows in the
+        read-back after up to ~0.5 s."""
+        r = int(rng)
+        if r not in (0, 1, 2, 3, RANGE_AUTO):
+            raise Gm08Error(f"range {rng!r}: 0..3 or {RANGE_AUTO} (auto)")
+        self._attention()
+        self._send_setting(CMD_SET_RANGE, r + 128)
+
+    def _send_setting(self, cmd: int, data: int) -> None:
+        """A setter and its data, as two reports (gm0_gmcmd -> AMpacket ->
+        WritepacketToDevice): only pairs listed in _SETTERS go out."""
+        if data not in _SETTERS.get(cmd, ()):
+            raise Gm08Error(f"setting 0x{cmd:02X} with data 0x{data:02X} is not allowed; "
+                            "this module only sets the range")
+        self._raw(cmd)
+        self._raw(data)
+
     # ---- low level -------------------------------------------------------------
     def _attention(self) -> None:
         self._xfer(CMD_ATTENTION)
@@ -329,10 +367,16 @@ class HirstGM08:
         return self._xfer(cmd), self._xfer(CMD_DATA)
 
     def _xfer(self, cmd: int) -> int:
-        """Send one report, read the answer, return its byte [1]."""
+        """Send one QUERY report, read the answer, return its byte [1]."""
         if cmd not in _SENDABLE:
-            # the read-only promise, enforced where the bytes leave
+            # the read-only promise, enforced where the bytes leave (the range
+            # setter goes through _send_setting, with its own allow-list)
             raise Gm08Error(f"command 0x{cmd:02X} is not a query; this module never sends it")
+        return self._raw(cmd)
+
+    def _raw(self, byte: int) -> int:
+        """One report out, one answer in. Only _xfer and _send_setting call
+        this, each after checking the byte against its allow-list."""
         w = self._w
         if w is None or not self._h:
             raise Gm08Error("the GM08 is not open")
@@ -341,7 +385,7 @@ class HirstGM08:
         # for this one's
         w.hid.HidD_FlushQueue(self._h)
         out = (ct.c_ubyte * REPORT_LEN)()
-        out[1] = cmd
+        out[1] = byte
         self._io(w.k32.WriteFile, out, "write")
         inp = (ct.c_ubyte * REPORT_LEN)()
         self._io(w.k32.ReadFile, inp, "read")

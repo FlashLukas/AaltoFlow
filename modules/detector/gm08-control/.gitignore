@@ -12,3 +12,7 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# this PC's settings (field factor, acquisition): written by the service when
+# Settings are applied; lab data, not code
+gm08.ini

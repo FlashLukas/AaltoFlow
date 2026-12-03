@@ -4,7 +4,8 @@ FakeWin stands in for backends/gm08.py's _Win: it answers each 9-byte OUTPUT
 report the way the GM08 does (byte [1] of one INPUT report; a value's low
 byte to its command, the high byte to the following 0x00) and logs every
 command byte that would have reached the meter. So these tests check the
-protocol AND the read-only promise: nothing but the query bytes ever leaves.
+protocol AND the read-only promise: nothing but the query bytes ever leaves,
+except set range (12 + its data byte), the one setter Lukas asked for.
 """
 
 import ctypes
@@ -18,10 +19,11 @@ from gm08.backends.base import Gm08Backend
 
 PRODUCT = "Pic16C745/765 USB Support Firmware, Ver. 2.00"
 
-#: Every setter in the GM08 command set (gm0.h), the bytes this module must
-#: NEVER send: setdata, EEPROM write (7!), range, simulated key (14; 'O' = off),
-#: lock, units, mode, language, reset peak, null, auto-zero, clock, register
-#: pointer, save setup, interval, filter, address.
+#: Every setter in the GM08 command set (gm0.h). None may go out as a query
+#: (_xfer); of them only set range (12) may go out, through set_range: setdata,
+#: EEPROM write (7!), simulated key (14; 'O' = off), lock, units, mode,
+#: language, reset peak, null, auto-zero, clock, register pointer, save setup,
+#: interval, filter, address must NEVER be sent.
 FORBIDDEN = {2, 3, 7, 8, 9, 12, 14, 15, 18, 19, 20, 21, 22, 23, 24,
              *range(26, 37), 38, 39, 40, 45}
 
@@ -36,11 +38,25 @@ class FakeMeter:
                        real.CMD_PROBE: probe, real.CMD_FIRMWARE: firmware}
         self.sent = []              # every command byte that reached the meter
         self._high = 0
+        self._set = None            # a setter command waiting for its data report
         self.answer = 0
         self.silent = False         # True: never answers a read
 
     def write(self, cmd):
         self.sent.append(cmd)
+        if self._set is not None:
+            # the data report of a setter (gm0_gmcmd): the range + 128
+            setter, self._set = self._set, None
+            if setter == real.CMD_SET_RANGE:
+                r = cmd - 128
+                old = self.values[real.CMD_RANGE]
+                self.values[real.CMD_RANGE] = (4 | (old & 3)) if r == 4 else r
+            self.answer = cmd
+            return
+        if cmd == real.CMD_SET_RANGE:
+            self._set = cmd
+            self.answer = cmd
+            return
         if cmd == real.CMD_DATA:
             self.answer = self._high
         elif cmd == real.CMD_ATTENTION:
@@ -193,6 +209,54 @@ def test_a_setter_is_refused_before_it_is_sent(fake, cmd):
 
 def test_the_sendable_set_is_queries_only():
     assert real._SENDABLE == {0x2A, 0x31, 0x30, 0x2F, 0x2E, 0x29, 0x2B, 0x00}
+
+
+def test_the_only_setter_is_range_with_five_data_bytes():
+    assert real._SETTERS == {12: {128, 129, 130, 131, 132}}
+
+
+@pytest.mark.parametrize("rng, data", [(0, 128), (2, 130), (3, 131), (4, 132)])
+def test_set_range_sends_attention_then_12_then_the_range_plus_128(fake, rng, data):
+    """gm0_setrange on USB: '*' (sent as a command AND as its data report),
+    then GMC_RANGE in one report and range+128 in the next."""
+    m = real.HirstGM08()
+    m.open()
+    try:
+        before = len(fake.meter.sent)
+        m.set_range(rng)
+        assert fake.meter.sent[before:] == [0x2A, 0x2A, 12, data]
+        _raw, rbyte, _u = m.read_reading()
+        assert (rbyte & 3, bool(rbyte & 4)) == ((rng, False) if rng < 4 else (1, True))
+    finally:
+        m.close()
+
+
+@pytest.mark.parametrize("rng", [-1, 5, 7, 128])
+def test_a_range_out_of_bounds_is_refused_before_anything_is_sent(fake, rng):
+    m = real.HirstGM08()
+    m.open()
+    try:
+        before = list(fake.meter.sent)
+        with pytest.raises(real.Gm08Error):
+            m.set_range(rng)
+        assert fake.meter.sent == before
+    finally:
+        m.close()
+
+
+@pytest.mark.parametrize("cmd", sorted(FORBIDDEN - {12}))
+def test_no_other_setter_can_go_out_as_a_setting(fake, cmd):
+    m = real.HirstGM08()
+    m.open()
+    try:
+        before = list(fake.meter.sent)
+        with pytest.raises(real.Gm08Error, match="only sets the range"):
+            m._send_setting(cmd, 128)
+        with pytest.raises(real.Gm08Error, match="only sets the range"):
+            m._send_setting(12, 0x85)              # range 5: not a range
+        assert fake.meter.sent == before
+    finally:
+        m.close()
 
 
 def test_a_different_gadget_with_the_same_ids_is_not_taken_for_a_meter(fake):

@@ -6,7 +6,7 @@ key = "gm08"
 name = "Gaussmeter GM08"
 description = "Hirst Magnetic Instruments GM08 gaussmeter (USB HID), Hall probe, readings in mT"
 category = "detector"
-tags = ["gaussmeter", "magnetic field", "Hall probe", "Hirst", "USB HID", "read-only"]
+tags = ["gaussmeter", "magnetic field", "Hall probe", "Hirst", "USB HID"]
 icon = "icon.svg"
 order = 460
 

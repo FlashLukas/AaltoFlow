@@ -1074,8 +1074,7 @@
         "magnetic field",
         "Hall probe",
         "Hirst",
-        "USB HID",
-        "read-only"
+        "USB HID"
       ],
       "folder": "gm08-control",
       "version": "0.4.0",

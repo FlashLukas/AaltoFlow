@@ -1,4 +1,4 @@
-"""The `describe` manifest: read-only towards the meter, every variable
+"""The `describe` manifest: read-only towards the meter except its range, every variable
 described, the acquire block on the scan detectors, revision follows the
 meter's mode."""
 
@@ -51,19 +51,29 @@ def test_fields_are_in_mT(meter):
         assert d[pid]["unit"] == "mT", pid
 
 
-def test_nothing_of_the_meter_is_writable(meter):
-    """Read-only module: the only controls are this module's own
-    acquisition settings; the only actions acquire and reread_probe."""
+def test_only_the_range_of_the_meter_is_writable(meter):
+    """The controls are this module's own acquisition settings and the
+    meter's range -- nothing else of the meter; the only actions acquire
+    and reread_probe."""
     params = build_manifest(meter)["parameters"]
     controls = {p["id"] for p in params if p["kind"] == "control"}
     actions = {p["id"] for p in params if p["kind"] == "action"}
-    assert controls == {"acq_readings", "settle_s"}
+    assert controls == {"acq_readings", "settle_s", "range_set"}
     assert actions == {"acquire", "reread_probe"}
     for pid in ("mode", "unit", "range", "auto_range", "probe"):
         assert _by_id(build_manifest(meter))[pid]["kind"] == "indicator"
     for p in params:
         verb = (p.get("set") or {}).get("verb")
-        assert verb in (None, "set_acquisition"), p["id"]
+        assert verb in (None, "set_acquisition", "set_range"), p["id"]
+
+
+def test_range_control_is_an_enum_a_scan_can_wait_on(meter):
+    d = _by_id(build_manifest(meter))["range_set"]
+    assert d["options"] == ["auto", "0", "1", "2", "3"]
+    assert d["set"] == {"verb": "set_range", "arg": "range"}
+    assert d["settle"] == {"policy": "echoes", "key": "range_setting"}
+    st = status_to_dict(meter.status())
+    assert st["range_setting"] in d["options"]
 
 
 def test_detectors_say_what_they_report(meter_sim):
@@ -113,3 +123,12 @@ def test_settle_keys_exist_in_status(meter):
 def test_status_carries_the_field_source_key(meter):
     st = status_to_dict(meter.status())
     assert isinstance(st["measured_field_mT"], float)
+
+
+def test_field_factor_is_reported_and_described(meter):
+    d = _by_id(build_manifest(meter))
+    assert d["field_factor"]["kind"] == "indicator"
+    assert d["meter_field"]["unit"] == "mT" and d["meter_field"]["kind"] == "indicator"
+    assert "factor" in d["field"]["help"] and "factor" in d["live_field"]["help"]
+    st = status_to_dict(meter.status())
+    assert st["field_factor"] == 1.0 and isinstance(st["meter_field_mT"], float)

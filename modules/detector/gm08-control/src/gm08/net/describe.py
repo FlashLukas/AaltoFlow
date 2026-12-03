@@ -1,8 +1,9 @@
 """describe.py -- the GM08's self-description: what can be shown and driven.
 
-Contract: INSTRUMENT_MODULE_GUIDE.md section 6b. The meter is READ ONLY here:
-its range, units, mode and probe are indicators (set them on the meter's own
-keys). The only controls are this module's own acquisition settings.
+Contract: INSTRUMENT_MODULE_GUIDE.md section 6b. The meter is READ ONLY here
+except its range: units, mode and probe are indicators (set them on the
+meter's own keys); `range_set` is the one control that changes the meter.
+The other controls are this module's own acquisition settings.
 
 What is dynamic (it changes `revision`, carried by every status frame as
 `describe_rev`, so clients re-fetch): the field detectors' label and help
@@ -105,15 +106,17 @@ def build_manifest(meter) -> dict:
         _p("field", f"Field ({kind})", "indicator", "float", unit="mT",
            group="Measurement", order=10, decimals=5,
            read_path=["sample", "field_mT"], acquire=acquire,
-           help=f"Magnetic flux density at the Hall probe, mT: the mean of fresh "
-                f"readings latched by `acquire` (taken after the settling wait), "
-                f"safe to record in a scan. Reports the {quantity}, as the meter's "
-                f"mode says."),
+           help=f"Magnetic flux density at the sample, mT: the meter's reading x "
+                f"the field factor ({st.field_factor:g}; 1 = the probe's own "
+                f"reading), averaged over fresh readings latched by `acquire` (taken "
+                f"after the settling wait), safe to record in a scan. Reports the "
+                f"{quantity}, as the meter's mode says."),
         _p("field_std", f"Field std. dev. ({kind})", "indicator", "float", unit="mT",
            group="Measurement", order=11, decimals=5,
            read_path=["sample", "std_mT"], acquire=acquire,
            help=f"Standard deviation of the readings in that acquisition, mT "
-                f"({quantity}); 0 for a single reading. A fresh value per acquisition."),
+                f"({quantity}, x the field factor like the field); 0 for a single "
+                f"reading. A fresh value per acquisition."),
         _p("acquire", "Acquire sample", "action", "action", group="Measurement",
            order=1,
            help="Average the next fresh readings (after the settling wait) and "
@@ -147,14 +150,27 @@ def build_manifest(meter) -> dict:
         _p("live_field", f"Field ({kind}, live)", "indicator", "float", unit="mT",
            group="Live", order=20, decimals=5, plottable=True,
            read_path=["field_mT"],
-           help=f"Magnetic flux density at the probe as read now, mT ({quantity}). "
-                f"LIVE status value for panels and plots, not for scan points."),
+           help=f"Magnetic flux density at the sample as read now, mT ({quantity}): "
+                f"the meter's reading x the field factor. LIVE status value for "
+                f"panels and plots, not for scan points."),
+        _p("meter_field", f"Meter reading ({kind}, live)", "indicator", "float",
+           unit="mT", group="Live", order=25, decimals=5,
+           read_path=["meter_field_mT"],
+           help="What the meter itself reads at the probe, mT, WITHOUT the field "
+                "factor (the display value converted to mT). LIVE status value, "
+                "for checking the factor against the meter."),
+        _p("field_factor", "Field factor", "indicator", "float",
+           group="Calibration", order=1, decimals=4, read_path=["field_factor"],
+           help="Dimensionless multiplier from the probe to the sample: every field "
+                "this module reports = the meter's reading x this factor (1 = the "
+                "probe's own reading; for a probe off the magnet's centre). This "
+                "module's setting (Settings > Calibration), never the meter's."),
         _p("measured_field", "DC field (live, valid only)", "indicator", "float",
            unit="mT", group="Live", order=21, decimals=5,
            read_path=["measured_field_mT"],
-           help="The live DC field in mT, empty when the meter is not in DC mode, "
-                "in overload or not answering: what another instrument may file as "
-                "'the field'. LIVE status value."),
+           help="The live DC field at the sample in mT (x the field factor), empty "
+                "when the meter is not in DC mode, in overload or not answering: what "
+                "another instrument may file as 'the field'. LIVE status value."),
         _p("display_value", "Meter shows", "indicator", "float", group="Live",
            order=22, decimals=6, read_path=["value"],
            help="The same reading in the unit the meter's display uses (see "
@@ -185,6 +201,18 @@ def build_manifest(meter) -> dict:
            min=0, max=3, read_path=["range"],
            help="The meter's range number 0..3 (0 = coarsest), read with every "
                 "reading. Set on the meter's keys."),
+        # the ONE setting of the meter this module changes (Lukas, 2026-12-03)
+        _p("range_set", "Meter range setting", "control", "enum", group="Meter",
+           order=29, options=["auto", "0", "1", "2", "3"],
+           read_path=["range_setting"],
+           set={"verb": "set_range", "arg": "range"},
+           settle={"policy": "echoes", "key": "range_setting"},
+           help="Set the meter's range: 0 (coarsest, 1 count = 1 mT with a "
+                "transverse Hall probe in tesla) .. 3 (finest, 1 uT), or auto "
+                "(the meter picks: it starts on range 0 and steps to the finest "
+                "range that fits within ~3 s; readings meanwhile are right but "
+                "coarser). Read back from the range byte of the next readings. "
+                "The only setting of the meter this module changes."),
         _p("auto_range", "Auto range", "indicator", "bool", group="Meter",
            order=31, read_path=["auto_range"],
            help="True when the meter picks its range itself (as read from it)."),
