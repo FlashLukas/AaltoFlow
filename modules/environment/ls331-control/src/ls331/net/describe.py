@@ -152,8 +152,14 @@ def _loop_params(ctrl, n: int, cfg) -> list:
            group=g, order=10, decimals=3, step=0.1, plottable=True,
            min=sp_lo, max=sp_hi, read_path=[f"setpoint_{n}_K"],
            set={"verb": "set_setpoint", "arg": "setpoint_K", "extra": x},
+           # tol: the status echoes the setpoint we were asked for (the
+           # 331's own rounding is not reported as a change, controller
+           # _box_rounding) -- but should a rounded value ever be echoed, a
+           # scan must accept it, not wait out its whole timeout (the 104.4
+           # vs 104.408 K hang, 2026-12-03). 0.02 K: two counts of the 331's
+           # setpoint above 100 K, far below any real temperature step.
            settle={"policy": "adopt_then_flag", "setpoint_key": f"setpoint_{n}_K",
-                   "flag_key": f"stable_{n}"},
+                   "flag_key": f"stable_{n}", "tol": 0.02},
            timeout_s=settle_timeout(cfg),
            # A CONTINUOUS SWEEP for fly scans (guide 6b, "Ramps"): a HARDWARE
            # ramp -- the 331 walks its own setpoint (RAMP <loop>,1,<rate>).

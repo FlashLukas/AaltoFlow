@@ -152,9 +152,11 @@ def test_setpoints_settle_adopt_then_flag_with_a_derived_timeout():
         m = _by_id(build_manifest(brain))
         for n in (1, 2):
             t = m[f"setpoint_{n}"]
+            # tol: the 331 rounds setpoints above 100 K (104.408 -> 104.40);
+            # a scan must accept that echo (tests/test_setpoint_rounding.py)
             assert t["settle"] == {"policy": "adopt_then_flag",
                                    "setpoint_key": f"setpoint_{n}_K",
-                                   "flag_key": f"stable_{n}"}
+                                   "flag_key": f"stable_{n}", "tol": 0.02}
             assert t["set"] == {"verb": "set_setpoint", "arg": "setpoint_K",
                                 "extra": {"loop": n}}
         t = m["setpoint_1"]

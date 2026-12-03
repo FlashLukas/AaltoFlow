@@ -66,8 +66,31 @@ from .stream import StreamRecorder
 _NAN = float("nan")
 
 #: a box setpoint that differs from ours by less than this is OUR setpoint,
-#: rounded by the instrument -- not a change made on the front panel
+#: rounded by the instrument -- not a change made on the front panel. Below
+#: 100 K: SETP is sent with 3 decimals, so 0.0005 K + float noise.
 _SETPOINT_RESOLUTION = 0.0015
+
+
+def _box_rounding(sp: float) -> float:
+    """How far the 331's STORED setpoint may lie from the one we sent, at `sp`.
+
+    The 331 keeps a setpoint in a 5-digit field: 99.388 K fits, 104.408 K does
+    not -- it stored 104.40 (Lukas's night scan, 2026-12-03). Up to 100 K one
+    count is 0.001 K, from 100 K it is 0.01 K. A read-back within ~1.5 counts
+    is therefore still OUR setpoint, rounded by the instrument, and the brain
+    keeps reporting the value it was asked for. Treating it as a front-panel
+    change (what this did before) made status report 104.4 for a scan waiting
+    for 104.408 -- and the scan waited for its whole settle timeout (8 h).
+    A real front-panel change is a step of 0.1 K or more, far above this.
+    # VERIFY the 331's digit rule (5 digits, truncated or rounded) on the unit:
+    # it decides whether 1.5 counts is enough above 100 K.
+    """
+    a = abs(float(sp))
+    if not math.isfinite(a) or a < 100.0:
+        return _SETPOINT_RESOLUTION
+    # one count at 5 significant digits: 0.01 K for 100..999.99 K
+    count = 10.0 ** (math.floor(math.log10(a)) - 4)
+    return max(_SETPOINT_RESOLUTION, 1.5 * count)
 
 
 @dataclass
@@ -1268,7 +1291,7 @@ class Ls331Controller:
                         continue
                     sp = r["sp"][n]
                     if (not lp.rampst and math.isfinite(sp)
-                            and abs(sp - lp.sp) > _SETPOINT_RESOLUTION):
+                            and abs(sp - lp.sp) > _box_rounding(lp.sp)):
                         # changed on the FRONT PANEL: adopt it like any new
                         # setpoint -- flag cleared, generation bumped. (Not
                         # while ramping: SETP? may then report the moving
