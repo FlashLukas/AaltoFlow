@@ -82,7 +82,7 @@ yet ("not now", 2026-12-01).
 
 | # | step | how | parameter / action ids |
 |---|---|---|---|
-| 1 | conditions, once | `fixed` | `superk.rf` 1, `pem100_T.retardation` 0.383, `signaloc_T.reference` "1f", `signaloc_T.time_constant` "64 ms", `signaloc_T.gain` "0 dB", `sr830_T.ref_source` "external", `sr830_T.harmonic` 2, `sr830_T.time_constant` "100 ms", `sr830_T.slope` "12 dB/oct", `kepco_analog.ramp_rate_current` 2 A/s, `kepco_analog.output` 1 |
+| 1 | conditions, once | `fixed` | `superk.rf` 1, `superk.amplitude_1` 10 %, `pem100_T.retardation` 0.383, `signaloc_T.reference` "1f", `signaloc_T.time_constant` "64 ms", `signaloc_T.gain` "0 dB", `sr830_T.ref_source` "external", `sr830_T.harmonic` 2, `sr830_T.time_constant` "100 ms", `sr830_T.slope` "12 dB/oct", `kepco_analog.ramp_rate_current` 2 A/s, `kepco_analog.output` 1 |
 | 2 | laser on, crystal free | `before_scan` call | `superk.emission_on`, `superk.release_crystal` |
 | 3 | wavelength | outer axis, **zip** ("step together") named `wavelength` | `superk.wavelength_1`, `pem100_T.wavelength` |
 | 4 | dark readings | `each_sweep` of `field`, edge start, every 1 | set `superk.rf` 0, delay 1 s, `record` `signaloc_T.dc`, `signaloc_T.x`, `signaloc_T.y`, `sr830_T.x`, `sr830_T.y`, `sr830_T.aux1` as `dark`, set `superk.rf` 1, delay 1 s |
@@ -270,11 +270,13 @@ reading, RF on) are what the sim run proves.
      too high (the receiver output at full light, possibly the SuperK pulse
      train). Fine at 10 %; the limit lies between 10 and 30 %. `signaloc_T`
      does not overload at 30 % (X ~ 4.6 mV).
-   - The recipes set no laser amplitude, so a scan inherits whatever line 1 is
-     at. Options (Lukas to choose): a `fixed` `superk.amplitude_1` (e.g. 10 %),
-     a lower receiver gain, or a low-pass ahead of the SR830 input. Then a
-     sensitivity that fits the signal (fixed, or `sr830_T.auto_gain` at the
-     start of each field loop).
+   - DECIDED (Lukas, 2026-12-03): the recipes fix `superk.amplitude_1` at
+     10 %, no receiver change. At 10 % (550 nm): `sr830_T` R ~ 0.79 mV, no
+     overload; AUX IN 1 ~ -34 mV; `signaloc_T` X ~ 0.58 mV.
+   - STILL OPEN: the SR830 sensitivity. At 1 V full scale it still reads
+     0.8 mV (61 uV was readable at 3 %), but a finer fixed range, or
+     `sr830_T.auto_gain` at the start of each field loop, would use more of
+     the scale.
 4. **Time constants**: Signaloc 64 ms, SR830 100 ms / 12 dB/oct set now.
 5. **Wavelengths**: range and step (default 500-800 nm in 20 nm). Above the gap
    too (830-1400 nm)?

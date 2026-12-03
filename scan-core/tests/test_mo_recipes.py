@@ -161,6 +161,8 @@ def test_dark_current_then_light_back_then_magnet_to_zero(path, mo_registry):
     assert steps[2]["record"]["name"] == "dark"
     # the light is on for the measurement itself
     assert recipe.fixed["superk.rf"] == 1
+    # ... at a fixed level: 30 % overloads the SR830's input (rig, 2026-12-03)
+    assert recipe.fixed["superk.amplitude_1"] == 10
     # safe state at the end: field to 0 first, then the output off
     end = _steps(recipe, "after_scan")
     assert end[0]["set"] == {"kepco_analog.current": 0.0}
