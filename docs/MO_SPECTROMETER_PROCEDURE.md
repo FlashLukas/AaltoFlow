@@ -123,9 +123,8 @@ before every loop.
    it is in the snapshot -- see questions.
 3. **The SR830 on the PEM's 1f reference, harmonic 2.** The PEM-100's
    reference output (1f) goes to the SR830's REF IN and the SR830 detects at
-   2f. Its upper limit is 102 kHz, so 2f of a ~50 kHz PEM fits, barely. If
-   the PEM's 2f reference output is used instead, the recipe needs
-   `sr830_2.harmonic: 1` -- see questions.
+   2f. Its upper limit is 102 kHz, so 2f of a ~50 kHz PEM fits, barely
+   (measured on the rig 2026-12-03: REF IN 50065.8 Hz, 2f ~ 100.13 kHz).
 4. **Retardation 0.383 waves in the conditions.** The MO formula assumes
    J0(2 pi 0.383) = 0. The old program never set it (the PEM panel did); a
    PEM that cannot reach it at a wavelength faults and the scan pauses instead
@@ -252,9 +251,10 @@ reading, RF on) are what the sim run proves.
 1. **Intensity monitor** -- ASSUMED SR830 AUX IN 1 (`sr830_2.aux1`), Lukas
    2026-12-02, to be checked on the rig: is the balanced receiver's monitor
    (sum / one-diode DC) output really there?
-2. **SR830 reference**: PEM 1f reference -> SR830 REF IN with harmonic 2 (set
-   now), or the PEM's 2f output with harmonic 1? What is the PEM's exact
-   frequency (2f must stay below the SR830's 102 kHz)?
+2. **SR830 reference** -- ANSWERED on the rig 2026-12-03: `sr830_2`'s REF IN
+   measures 50065.8 Hz, so it gets PEM T's 1f output; harmonic 2 is right and
+   2f ~ 100.13 kHz is below the SR830's 102 kHz. PEM T runs at ~50.07 kHz
+   (PEM R at ~50.05 kHz, for the record).
 3. **SR830 sensitivity / Signaloc gain**: one setting that does not overload
    on GGG at Bmax and on the film, and still resolves both? (Signaloc gain
    0 dB set now; SR830 sensitivity left as found and recorded in the snapshot
@@ -276,18 +276,20 @@ reading, RF on) are what the sim run proves.
 11. **Dark**: 1 s off / 1 s on right? Once per wavelength (now)?
 12. **Laser emission at the end** of a scan: leave on (now) or switch off?
     And is switching it ON from the before_scan routine wanted?
-13. **Instance names on the MO PC** (checked there 2026-12-02): `superk`,
-    `pem100_T` (PEM T, COM20) and `kepco_analog` match. The MO PC has two of
-    each lock-in; the recipes use the FARADAY pair of the old program:
-    - `sr830_2` = GPIB 8 = the old "Lock-In 4", MO4's default for
-      "Faraday 100k" (`sr830` = GPIB 11 = "Lock-In 3" = Kerr 100k). GPIB
-      addresses are set on the instrument, so this mapping is firm.
-    - `signaloc_2`: the old "Lock-In 2" (Faraday 50k) was on COM7, the Kerr
-      one on COM8, but every COM number has changed on the MO PC (PEM T was
-      COM3, now COM20), so the address does not decide it. `signaloc_2` is the
-      one Lukas's own transmission test scan read (`signaloc_2.dc`,
-      2026-12-02). TO VERIFY at the rig: block the transmitted beam and see
-      which Signaloc's signal drops.
+13. **Instance names on the MO PC** -- CONFIRMED on the rig 2026-12-03. The
+    transmission set is `pem100_T` (PEM T) + `signaloc_2` + `sr830_2` (GPIB 8,
+    the old "Lock-In 4" = MO4's "Faraday 100k"); `superk` and `kepco_analog`
+    match too. How it was checked, with the services stopped:
+    - a queries-only probe through the modules' own drivers (PEM read-back,
+      one Signaloc reading, SR830 `*IDN?` / `OUTP? 3` / `FREQ?`);
+    - the reference frequencies pair the lock-ins with the PEMs: `signaloc`
+      50052.95 Hz + `sr830` 50054.3 Hz (PEM R), `signaloc_2` 50069.95 Hz +
+      `sr830_2` 50065.8 Hz (PEM T);
+    - Lukas then disconnected the transmission devices, and exactly
+      `pem100_T`, `signaloc_2` and `sr830_2` stopped answering.
+    (The old program's COM numbers could not decide the Signaloc: every COM
+    number has changed on the MO PC.) In the dark, `signaloc_2.dc` read
+    -9.5 mV -- the offset the dark record is there for.
 
 ## 8. Checking the recipes
 
