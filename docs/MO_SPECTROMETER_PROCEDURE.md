@@ -282,7 +282,9 @@ reading, RF on) are what the sim run proves.
      `snapshot_sr830_*` too. Note: the recipes still SET the SR830's time
      constant (100 ms) and slope, and the Signaloc's gain / time constant /
      reference (it cannot report them) -- a hand change of those is
-     overwritten when the scan starts; change them in the recipe instead.
+     overwritten when the scan starts. That is intended (Lukas, 2026-12-03:
+     "the scan always wins"): what a scan sets stays in the scan; change it
+     in the recipe, not on the front panel.
 4. **Time constants**: Signaloc 64 ms, SR830 100 ms / 12 dB/oct set now.
 5. **Wavelengths**: range and step (default 500-800 nm in 20 nm). Above the gap
    too (830-1400 nm)?
