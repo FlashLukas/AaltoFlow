@@ -191,6 +191,22 @@ def test_phase_clamped(synth):
     assert synth._phase == synth.cfg.limits.phase_max_deg
 
 
+def test_phase_360_echoes_360_although_the_unit_says_0(synth):
+    """2026-12-03 rounded-echo audit: the unit is assumed to report PHASE?
+    wrapped into [0, 360) (the sim does so, # VERIFY on the unit). 360 is
+    inside describe's 0..360; read back as 0 the echo was 360 deg off and a
+    scan's last phase point waited out its whole timeout. The status now
+    reports the read-back in the setpoint's branch."""
+    from dssg.net.describe import build_manifest
+    p = next(q for q in build_manifest(synth)["parameters"] if q["id"] == "phase")
+    tol = p["settle"]["tol"]
+    for want in (p["max"], 359.996, 0.0, 180.0):
+        synth.set_phase(want)
+        assert 0.0 <= synth.sim.read_phase() < 360.0          # the unit's own view
+        s = wait_for(synth, lambda s, w=want: abs(s.phase_deg - w) <= tol)
+        assert abs(s.phase_deg - want) <= tol
+
+
 def test_bad_reference_refused(synth):
     with pytest.raises(ValueError):
         synth.set_reference("gps")
