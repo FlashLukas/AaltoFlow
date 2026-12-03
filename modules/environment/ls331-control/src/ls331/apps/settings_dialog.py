@@ -141,8 +141,13 @@ class SettingsDialog(QtWidgets.QDialog):
                   _dspin(lim.ramp_rate_max_K_per_min, lo, hi, 1, 1.0, "K/min"))
         self._add(form, "limits", "manual_output_max_pct", "Manual output max",
                   _dspin(lim.manual_output_max_pct, *MOUT_RANGE, 1, 5.0, "%"))
+        self._add(form, "limits", "trip_temperature_K", "Over-temperature trip",
+                  _dspin(lim.trip_temperature_K, 0.0, 1500.0, 1, 5.0, "K"))
         form.addRow(_hint("Every setpoint (both loops, sweeps too) is clamped to min..max; "
-                          "the heater range is capped at the highest range. Over the network "
+                          "the heater range is capped at the highest range. Above the "
+                          "over-temperature trip (on a loop's control input) the heater and "
+                          "loop 2 are switched OFF in every mode, open loop too; keep it a "
+                          "few K above the setpoint max (0 = no trip). Over the network "
                           "these limits can only be changed from the instrument's own PC."))
         return page
 

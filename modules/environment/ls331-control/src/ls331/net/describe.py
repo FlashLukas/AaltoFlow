@@ -22,6 +22,7 @@ input also moves the revision.
 from __future__ import annotations
 
 import json
+import math
 import zlib
 
 from ..backends.base import HEATER_FAULTS, READING_STATES, ZONE_COUNT
@@ -141,6 +142,7 @@ def _input_params(inp: str) -> list:
 def _loop_params(ctrl, n: int, cfg) -> list:
     lim, t = cfg.limits, cfg.temperature
     sp_lo, sp_hi = ctrl.setpoint_limits()
+    trip = ctrl.trip_temperature()                        # NaN = trip off
     r_lo, r_hi = ctrl.ramp_rate_limits()                  # K/min
     st = ctrl.status()
     inp = (getattr(st, f"input_{n}") or "A").lower()
@@ -282,6 +284,16 @@ def _loop_params(ctrl, n: int, cfg) -> list:
                help="The 331's heater status (HTRST?): none, open load or short. On a "
                     "fault the 331 switches the heater off, loop 1 is never 'reached' "
                     "and switching the range on is refused."),
+            _p("over_temperature", "Over-temperature trip", "indicator", "bool", group=g,
+               order=82, read_path=["over_temperature"],
+               help=(f"True while the over-temperature trip is active: a control input "
+                     f"read above {trip:g} K (limits.trip_temperature_K), so the service "
+                     f"switched the heater range and loop 2 OFF, in any control mode. "
+                     f"Switching on is refused until it reads 1 K below the trip. "
+                     f"Live status value of the last poll."
+                     if math.isfinite(trip) else
+                     "The over-temperature trip is OFF (limits.trip_temperature_K = 0): "
+                     "always False. Live status value.")),
         ]
     else:
         params += [

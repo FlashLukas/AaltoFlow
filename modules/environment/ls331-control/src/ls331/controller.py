@@ -69,6 +69,10 @@ _NAN = float("nan")
 #: rounded by the instrument -- not a change made on the front panel. Below
 #: 100 K: SETP is sent with 3 decimals, so 0.0005 K + float noise.
 _SETPOINT_RESOLUTION = 0.0015
+#: the over-temperature trip clears (and an output may be switched on again)
+#: only once the control temperature is this far BELOW limits.trip_temperature_K,
+#: so a reading that wobbles around the trip does not flip it every poll
+_TRIP_HYSTERESIS_K = 1.0
 
 
 def _box_rounding(sp: float) -> float:
@@ -129,6 +133,12 @@ class Status:
     heater_on: bool = False
     heater_1_pct: float = _NAN
     heater_fault: str = "none"
+    # the over-temperature trip (limits.trip_temperature_K; NaN = no trip).
+    # over_temperature is True from the moment a control input reads above
+    # the trip until it reads 1 K below it again; meanwhile both outputs are
+    # kept off and switching one on is refused.
+    trip_temperature_K: float = _NAN
+    over_temperature: bool = False
     # loop 2 (the analog output used as a second heater)
     setpoint_2_K: float = _NAN
     input_2: str = ""
@@ -325,6 +335,8 @@ class Ls331Controller:
         self._zones_rev = 0
         self._range = 0
         self._fault = 0
+        # the over-temperature trip is active (see _check_over_temperature)
+        self._over_temp = False
         self._readings = 0
         self._poll_ms = _NAN
         self._last_settings_read = -1e9
@@ -450,6 +462,50 @@ class Ls331Controller:
         lim = self.cfg.limits
         lo = float(lim.setpoint_min_K)
         return lo, max(lo, float(lim.setpoint_max_K))
+
+    def trip_temperature(self) -> float:
+        """limits.trip_temperature_K, or NaN when the trip is off (0, negative
+        or not a number)."""
+        v = float(self.cfg.limits.trip_temperature_K)
+        return v if math.isfinite(v) and v > 0.0 else _NAN
+
+    def _hottest_control_input(self, with_loop2: bool = False) -> tuple[float, str]:
+        """Caller holds _lock. The highest VALID temperature among the inputs
+        the trip watches, and its input ("A"/"B"); (NaN, "") if none is valid.
+
+        Watched: loop 1's control input always (the heater's own sensor, on
+        the stage), loop 2's only while loop 2's output is on (or
+        `with_loop2`: it is about to be switched on). Not every input: an
+        input that controls nothing may sit somewhere warm on purpose, or
+        have no sensor at all (input B on the MO setup) -- an invalid
+        reading is NaN and never trips or blocks anything."""
+        inputs = set()
+        for n, lp in self._loops.items():
+            if n == 1 or lp.on or with_loop2:
+                inputs.add(lp.setup.input if lp.setup else ("A" if n == 1 else "B"))
+        best, name = _NAN, ""
+        for inp in sorted(inputs):
+            t = self._temp.get(inp, _NAN)
+            if math.isfinite(t) and not (math.isfinite(best) and best >= t):
+                best, name = t, inp
+        return best, name
+
+    def _refuse_if_over_temperature(self, with_loop2: bool = False) -> None:
+        """Raise if an output must not be switched on: the trip is active, or
+        a watched input reads at or above the trip right now (`with_loop2`:
+        loop 2's input counts too, it is the one being switched on)."""
+        trip = self.trip_temperature()
+        if not math.isfinite(trip):
+            return
+        with self._lock:
+            active = self._over_temp
+            t, inp = self._hottest_control_input(with_loop2)
+        if active or (math.isfinite(t) and t >= trip):
+            raise RuntimeError(
+                f"refusing to switch a heater output on: over-temperature trip "
+                f"(input {inp or '?'} at {t:.2f} K, trip {trip:g} K, "
+                f"limits.trip_temperature_K). It clears {_TRIP_HYSTERESIS_K:g} K "
+                f"below the trip.")
 
     def ramp_rate_limits(self) -> tuple[float, float]:
         """(min, max) ramp rate in K/min: our limits inside the box's 0.1..100."""
@@ -605,13 +661,15 @@ class Ls331Controller:
         """Loop 1 heater range: off / low / medium / high (or 0..3). Capped at
         limits.max_heater_range (warned). Refused while the 331 reports a
         heater fault: switching on into an open or shorted heater is the
-        "pretending to regulate" this module must not do."""
+        "pretending to regulate" this module must not do. Also refused while
+        the over-temperature trip is active (limits.trip_temperature_K)."""
         want = _range_index(rng)
         cap = self.max_range_index()
         r, clamped = (cap, True) if want > cap else (want, False)
         with self._hw:
             self._require_connected()
             if r > 0:
+                self._refuse_if_over_temperature()
                 # asked fresh, not from the last poll: the fault may be new
                 # (the poll still announces it, so _fault is not touched here)
                 fault = int(self.backend.read_heater_status())
@@ -632,10 +690,13 @@ class Ls331Controller:
             self._emit("info", f"heater range -> {HEATER_RANGES[r]}")
 
     def set_loop2_output(self, on: bool) -> None:
-        """Loop 2's output (the analog output driven by the loop) on or off."""
+        """Loop 2's output (the analog output driven by the loop) on or off.
+        Switching it ON is refused while the over-temperature trip is active."""
         v = bool(on)
         with self._hw:
             self._require_connected()
+            if v:
+                self._refuse_if_over_temperature(with_loop2=True)
             self.backend.set_loop2_enabled(v)
             with self._lock:
                 lp = self._loops[2]
@@ -1080,6 +1141,8 @@ class Ls331Controller:
                 heater_range=HEATER_RANGES[self._range] if self._connected else "",
                 heater_on=self._range > 0,
                 heater_fault=HEATER_FAULTS.get(self._fault, "short" if self._fault else "none"),
+                trip_temperature_K=self.trip_temperature(),
+                over_temperature=self._over_temp,
                 setpoint_min_K=lo, setpoint_max_K=hi,
                 readings=self._readings, poll_ms=self._poll_ms,
             )
@@ -1128,6 +1191,16 @@ class Ls331Controller:
             if math.isfinite(sp) and not lo - 1e-9 <= sp <= hi + 1e-9:
                 self._emit("warn", f"loop {n} setpoint {sp:g} K is outside the new limits "
                                    f"{lo:g}..{hi:g} K (not changed)")
+        trip = self.trip_temperature()
+        if math.isfinite(trip) and trip <= hi:
+            # allowed (a sample may need a low trip), but then the top setpoints
+            # can never be reached: the trip switches the heater off first
+            self._emit("warn", f"the over-temperature trip {trip:g} K is not above the "
+                               f"setpoint max {hi:g} K: setpoints near the top will trip "
+                               "the heater off")
+        elif not math.isfinite(trip):
+            self._emit("warn", "the over-temperature trip is OFF (limits.trip_temperature_K "
+                               "= 0): nothing stops a runaway in open loop")
 
     # ---- polling -------------------------------------------------------------------------
 
@@ -1314,6 +1387,62 @@ class Ls331Controller:
             self._emit(level, msg)
         if recovered:
             self._emit("info", "Lake Shore 331 readings recovered")
+        # on EVERY poll, fast ones too: a runaway heats by up to ~20 K/min
+        self._check_over_temperature()
+
+    def _check_over_temperature(self) -> None:
+        """The over-temperature trip (limits.trip_temperature_K). Called by
+        the poll thread after the temperatures were stored.
+
+        A control input above the trip while an output is on -> both outputs
+        OFF now, whatever the control mode. This is the only guard in open
+        loop / manual output: there the 331 drives a fixed power and never
+        looks at the temperature. The trip stays active (outputs on refused)
+        until the control temperature is _TRIP_HYSTERESIS_K below the trip.
+        If the 331 switches an output on again by itself (zone mode sets the
+        range from its table) it is switched off again at the next poll."""
+        trip = self.trip_temperature()
+        with self._lock:
+            t, inp = self._hottest_control_input()
+            was = self._over_temp
+            powered = self._range > 0 or self._loops[2].on
+            if not math.isfinite(trip):
+                self._over_temp = False          # trip disabled
+                return
+            over = math.isfinite(t) and t > trip
+            clear = was and math.isfinite(t) and t < trip - _TRIP_HYSTERESIS_K
+            if over:
+                self._over_temp = True
+            elif clear:
+                self._over_temp = False
+        if over and powered:
+            try:
+                with self._hw:
+                    self.backend.set_heater_range(0)
+                    self.backend.set_loop2_enabled(False)
+                    with self._lock:
+                        self._range = 0
+                        for lp in self._loops.values():
+                            lp.on = False
+                            lp.band.reset()
+            except Exception as exc:
+                # not switched off: said loudly, and tried again next poll
+                self._emit("error", f"OVER-TEMPERATURE: input {inp} at {t:.2f} K is above "
+                                    f"the trip {trip:g} K, and switching the heater off "
+                                    f"FAILED ({type(exc).__name__}: {exc}). Switch it off "
+                                    "on the 331's front panel!")
+                return
+            self._emit("error", f"OVER-TEMPERATURE TRIP: input {inp} at {t:.2f} K is above "
+                                f"{trip:g} K (limits.trip_temperature_K). Heater range OFF "
+                                f"and loop 2 OFF. Switching on is refused until it is below "
+                                f"{trip - _TRIP_HYSTERESIS_K:g} K.")
+        elif over and not was:
+            self._emit("warn", f"input {inp} at {t:.2f} K is above the over-temperature "
+                               f"trip {trip:g} K; the outputs are already off and stay "
+                               f"off until it is below {trip - _TRIP_HYSTERESIS_K:g} K")
+        elif clear:
+            self._emit("info", f"over-temperature trip cleared: input {inp} at {t:.2f} K "
+                               f"(trip {trip:g} K); the heater may be switched on again")
 
     # ---- internals -----------------------------------------------------------------------
 

@@ -92,6 +92,17 @@ class Limits:
                      0.1 .. 100 K/min.
     manual_output_max_pct -- ceiling for the manual output (MOUT), percent of
                      the heater range's full power.
+    trip_temperature_K -- OVER-TEMPERATURE TRIP. When a loop's control input
+                     reads above this, the service switches BOTH outputs off
+                     (heater range off, loop 2 off) at the next poll, in every
+                     control mode -- also open loop / manual output, where the
+                     331 itself does not regulate at all and nothing else stops
+                     a runaway (seen 2026-12-03: open loop at 100 % manual
+                     output on "high" heated the stage at ~17 K/min). Switching
+                     an output on is refused until the temperature is 1 K below
+                     the trip again. Keep it a few kelvin ABOVE setpoint_max_K,
+                     or a normal overshoot at the top setpoint trips it.
+                     0 = no trip.
     """
 
     setpoint_min_K: float = 0.0
@@ -100,6 +111,7 @@ class Limits:
     ramp_rate_min_K_per_min: float = RAMP_RATE_RANGE_K_PER_MIN[0]
     ramp_rate_max_K_per_min: float = RAMP_RATE_RANGE_K_PER_MIN[1]
     manual_output_max_pct: float = 100.0
+    trip_temperature_K: float = 330.0
 
 
 @dataclass

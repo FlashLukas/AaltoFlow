@@ -701,6 +701,9 @@ class MainWindow(QtWidgets.QMainWindow):
         alarms = []
         if s.heater_fault not in ("", "none"):
             alarms.append(f"HEATER FAULT ({s.heater_fault}): loop 1 is not regulating")
+        if getattr(s, "over_temperature", False):
+            alarms.append(f"OVER-TEMPERATURE TRIP (> {_fmt(s.trip_temperature_K, 'g')} K): "
+                          "heater outputs switched off")
         for name in INPUTS:
             state = getattr(s, f"reading_{name.lower()}")
             if state not in ("ok", "unknown"):
