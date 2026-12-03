@@ -75,8 +75,10 @@ class KepcoService:
         #   watchdog); every client sends it, a viewer too.
         #   `ramp_stop` ends a current sweep where it is: a stop, so a viewer
         #   may send it. `stream_read` only reads the record of measurements.
+        #   `demag_abort` stops a demagnetise and ramps to 0: it only takes
+        #   the field away, so a viewer may send it too.
         self.control = ControlLease(
-            safety={"output_off", "output_off_now", "ramp_stop"},
+            safety={"output_off", "output_off_now", "ramp_stop", "demag_abort"},
             read={"ping", "stream_read"},
             on_event=lambda level, msg: self._events.put({"level": level, "msg": msg}))
 
@@ -264,6 +266,14 @@ class KepcoService:
                     float(msg["current_A"]), float(msg["rate_A_per_s"]))}
             elif cmd == "ramp_stop":
                 return {"ok": True, "stopped": s.ramp_stop()}
+            elif cmd == "demag":
+                # the reply's demag_id is what status `demag_id` shows while,
+                # and after, this run goes (the describe wait block targets it)
+                return {"ok": True, "demag_id": s.demag(
+                    float(msg["amplitude"]), int(msg.get("steps", 20)),
+                    float(msg.get("dwell_s", 0.5)))}
+            elif cmd == "demag_abort":
+                return {"ok": True, "stopped": s.demag_abort()}
             elif cmd == "stream_start":
                 return {"ok": True, "stream_id": s.stream_start()}
             elif cmd == "stream_read":

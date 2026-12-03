@@ -172,6 +172,21 @@ class KepcoClient(ControlClient):
         """End a sweep where it is (a safety verb: allowed also while viewing)."""
         return self._checked({"cmd": "ramp_stop"}).get("stopped")
 
+    def demag(self, amplitude: float, steps: int = 20, dwell_s: float = 0.5) -> int:
+        """Demagnetise from `amplitude` (A or V, the mode's unit) down to 0."""
+        return self._checked({"cmd": "demag", "amplitude": float(amplitude),
+                              "steps": int(steps), "dwell_s": float(dwell_s)}).get("demag_id")
+
+    def demag_abort(self) -> bool:
+        """Stop a demagnetise and ramp to 0 (a safety verb: allowed also while
+        viewing)."""
+        return self._checked({"cmd": "demag_abort"}).get("stopped")
+
+    def demag_sequence(self, amplitude: float, steps: int) -> list:
+        a, n = abs(float(amplitude)), int(steps)
+        return [a * (1.0 - k / n) * (1.0 if k % 2 == 0 else -1.0)
+                for k in range(n)] + [0.0]
+
     def set_current_limit(self, amps: float):
         self._checked({"cmd": "set_current_limit", "current_A": float(amps)})
 

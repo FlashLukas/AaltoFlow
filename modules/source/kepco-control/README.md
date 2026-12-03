@@ -233,6 +233,32 @@ where it really was.
 
 The GUI's setpoint card has the rate, **Sweep to** (the value above) and **Stop**.
 
+## Demagnetise
+
+Takes the remanent field of an electromagnet's core away: the output walks
+through setpoints of alternating sign and linearly decaying size,
++A, -A(1-1/N), +A(1-2/N), ... down to 0, each reached with the ordinary ramp
+(`ramp.rate_*`) and held `dwell_s`. Every reversal drives the core round a
+smaller hysteresis loop, so it ends near zero remanence. Works in either mode
+and on both interfaces (GPIB and analog); the amplitude is in the mode's unit.
+
+| verb | args | |
+|---|---|---|
+| `demag` | `amplitude`, `steps` (20), `dwell_s` (0.5) | start; reply `{"demag_id": n}` |
+| `demag_abort` | | end it and ramp to 0 (safety verb: a viewer may send it) |
+
+* Status: `demagnetising`, `demag_id`, `demag_step` / `demag_steps`,
+  `demag_result` (`OK` or `cancelled: <why>`). describe declares `demag` as a
+  waitable action, so a scan can run it in a routine (e.g. before_scan).
+* It switches the output ON if it is off, and OFF again at the end; an output
+  that was on stays on, at 0.
+* The amplitude is clamped (with a warning) to the smaller side of the envelope.
+* Any other setpoint, output off (also NOW), a sweep, a mode change, the
+  lost-client watchdog and shutdown cancel it.
+
+The GUI's **Demagnetise** card has the amplitude, the number of steps,
+**Demagnetise** and **Stop**; the console `demag <amp> [steps]` / `demag stop`.
+
 ## Using it from Python
 
 ```python

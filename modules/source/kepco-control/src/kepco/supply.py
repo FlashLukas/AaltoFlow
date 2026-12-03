@@ -29,6 +29,13 @@ What it does, in the order a physicist would worry about it:
     (ramp_id, gotcha #17); any set of the current, output off, a mode change,
     the watchdog and reaching the voltage limit stop it; it never switches
     the output on (with the output off only the stored setpoint walks).
+  * DEMAGNETISES a coil's core (demag, 2026-12-03, Lukas: "option to
+    demagnetize the magnet"): alternating setpoints of decaying size,
+    +A, -A(1-1/N), +A(1-2/N), ... down to 0, each reached with the ordinary
+    ramp and held `dwell_s`. Each reversal drives the core round a smaller
+    hysteresis loop, so it ends near zero remanence instead of on the
+    remanent field of the last setpoint. Numbered (demag_id); any other
+    command that takes the main channel over cancels it.
 
 THREADS (docs gotcha #1). One worker thread owns every hardware call. Setters
 only change brain attributes (under `_lock`); the worker reads them, acts, and
@@ -114,6 +121,14 @@ class Status:
     # (it assumes 0) until it has written the first value itself.
     output_unknown: bool = False
     interface: str = "gpib"          # "gpib" or "analog" (sim: what it simulates)
+    # DEMAGNETISE (demag): demag_id = the newest run started; it is over when
+    # demag_id is yours and `demagnetising` is False. demag_result says how it
+    # ended: "OK", or "cancelled: <why>" ("" = none run yet).
+    demagnetising: bool = False
+    demag_id: int = 0
+    demag_step: int = 0              # setpoints done so far
+    demag_steps: int = 0             # setpoints in this run (incl. the final 0)
+    demag_result: str = ""
 
 
 def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
@@ -182,6 +197,11 @@ class BipolarSupply:
         self._acq_id = 0
         self._acq: dict | None = None
         self._sample: dict = {}
+        # ---- demagnetise (demag; the worker walks it, see _tick_demag) -------
+        self._demag: dict | None = None    # the running sequence, or None
+        self._demag_id = 0
+        self._demag_result = ""
+        self._demag_last = (0, 0)          # (step, steps) of the last run
         # ---- bookkeeping ------------------------------------------------------
         self._connected = False
         self._idn = ""
@@ -366,6 +386,7 @@ class BipolarSupply:
         next start adopts the output as it is."""
         # no sweep step may follow (stopped BEFORE any lock it may wait for)
         self._sweep.stop()
+        self._cancel_demag("shutdown")
         self._stop.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2.0)
@@ -444,6 +465,7 @@ class BipolarSupply:
             raise ValueError(_mode_refusal(self._fixed_mode))
         if mode != self._mode:
             self._stop_sweep("a mode change")
+            self._cancel_demag("a mode change")
         with self._lock:
             if mode == self._mode:
                 return
@@ -460,6 +482,7 @@ class BipolarSupply:
             # switching off takes the knob over: the sweep must not keep
             # programming while the worker ramps the output down
             self._stop_sweep("output off")
+            self._cancel_demag("output off")
         with self._lock:
             self._out_req = on
             if on:
@@ -482,6 +505,7 @@ class BipolarSupply:
         the coil's energy. Use the normal `set_output(False)` unless the ramp
         itself is the problem."""
         self._stop_sweep("output off NOW")
+        self._cancel_demag("output off NOW")
         with self._lock:
             self._kill = True
             self._out_req = False
@@ -498,6 +522,7 @@ class BipolarSupply:
         # below, which a sweep step may be waiting for); the ordinary ramp then
         # walks from where the sweep got to
         self._stop_sweep("a current set")
+        self._cancel_demag("a current set")
         value, clamped = self._clamp_i(amps)
         with self._lock:
             self._i_set = value
@@ -512,6 +537,7 @@ class BipolarSupply:
         if self._mode != "voltage":
             raise ValueError("set_voltage needs voltage mode; in current mode "
                              "the voltage is the limit: use set_voltage_limit")
+        self._cancel_demag("a voltage set")
         value, clamped = self._clamp_v(volts)
         with self._lock:
             self._v_set = value
@@ -597,6 +623,7 @@ class BipolarSupply:
         value, clamped = self._clamp_i(amps)
         # a running sweep is replaced from wherever it got to: stop it first
         self._sweep.stop()
+        self._cancel_demag("a current sweep")
         with self._hw:
             with self._lock:
                 live = self._out_req and self._out_hw and self._mode_hw == "current"
@@ -674,6 +701,149 @@ class BipolarSupply:
             self._emit("info", f"current sweep #{rid} done at {self._i_set:g} A")
         elif reason.startswith("error"):
             self._emit("error", f"current sweep #{rid} ended: {reason}")
+
+    # ---- demagnetise -------------------------------------------------------------
+
+    def demag_sequence(self, amplitude: float, steps: int) -> list[float]:
+        """The setpoints of a demag run: `steps` alternating values whose size
+        falls LINEARLY from `amplitude` (the same law clMag-control uses), then
+        0. Linear rather than geometric: the last reversals are still a fair
+        fraction of the first, so the core is walked down through many small
+        loops instead of jumping to zero from a large one."""
+        a = abs(float(amplitude))
+        n = int(steps)
+        return [a * (1.0 - k / n) * (1.0 if k % 2 == 0 else -1.0)
+                for k in range(n)] + [0.0]
+
+    def demag(self, amplitude: float, steps: int = 20, dwell_s: float = 0.5) -> int:
+        """Demagnetise: walk the main channel through decaying alternating
+        setpoints down to 0 (see demag_sequence); returns the run's number at
+        once. `amplitude` is in the MODE's unit (A in current mode, V in
+        voltage mode) and is clamped to the envelope with a warning. Each
+        setpoint is reached with the ordinary ramp (ramp.rate_*), then held
+        `dwell_s` -- a coil's current lags the programmed value by L/R, and
+        the core must actually get there for the reversal to count.
+
+        Switches the output ON if it is off (a demag drives the coil -- that
+        is the point), and back OFF at the end in that case; an output that
+        was on stays on, at 0. Any set of the main channel, output off, a
+        sweep, a mode change, the watchdog or shutdown cancels it
+        (demag_result "cancelled: ..."); demag_abort cancels it and ramps to 0."""
+        amp = abs(_finite(amplitude, "amplitude"))
+        n = int(steps)
+        if not 2 <= n <= 200:
+            raise ValueError(f"steps must be 2..200, got {steps!r}")
+        dwell = _finite(dwell_s, "dwell_s")
+        if not 0.0 <= dwell <= 10.0:
+            raise ValueError(f"dwell_s must be 0..10 s, got {dwell_s!r}")
+        if not self._connected:
+            raise ValueError("not connected")
+        mode = self._mode
+        lo, hi = self.current_range() if mode == "current" else self.voltage_range()
+        # the sequence swings BOTH ways: the smaller side of the envelope rules
+        amax = min(abs(lo), abs(hi))
+        unit = "A" if mode == "current" else "V"
+        if not amp > 0:
+            raise ValueError("amplitude must be > 0")
+        if amax <= 0:
+            raise ValueError(f"the {mode} envelope {lo:g}..{hi:g} {unit} does not "
+                             f"allow both polarities")
+        clamped = amp > amax
+        amp = min(amp, amax)
+        seq = self.demag_sequence(amp, n)
+        # a running sweep or demag gives way (stopped BEFORE taking the lock)
+        self._stop_sweep("demagnetise")
+        self._cancel_demag("a new demagnetise")
+        with self._lock:
+            self._demag_id += 1
+            rid = self._demag_id
+            self._demag = {"id": rid, "seq": seq, "i": 0, "dwell": dwell,
+                           "t": None, "mode": mode, "was_on": bool(self._out_req)}
+            self._demag_result = "running"
+            self._set_main_locked(mode, seq[0])
+            self._out_req = True
+            self._wd_armed = True          # a client now drives the output
+        if clamped:
+            self._emit("warn", f"demag amplitude clamped to {amp:g} {unit} "
+                               f"(envelope {lo:g}..{hi:g} {unit})")
+        self._emit("info", f"demagnetise #{rid}: from {amp:g} {unit}, {len(seq)} "
+                           f"setpoints, {dwell:g} s each")
+        return rid
+
+    def demag_abort(self) -> bool:
+        """Stop a demag and ramp the main channel to 0 (the output stays as it
+        is). A SAFETY verb: it only takes the field away. True if one ran."""
+        with self._lock:
+            d = self._demag
+        if d is None:
+            return False
+        self._cancel_demag("aborted")
+        with self._lock:
+            self._set_main_locked(d["mode"], 0.0)
+        self._sync_cfg_main()
+        return True
+
+    def _set_main_locked(self, mode: str, value: float) -> None:
+        """The main-channel TARGET (called with _lock held)."""
+        if mode == "current":
+            self._i_set = float(value)
+        else:
+            self._v_set = float(value)
+
+    def _sync_cfg_main(self) -> None:
+        """Mirror the main target into cfg, so get_config shows the truth."""
+        if self._mode == "current":
+            self.cfg.output.current_A = self._i_set
+        else:
+            self.cfg.output.voltage_V = self._v_set
+
+    def _cancel_demag(self, why: str) -> None:
+        """End a running demag because `why` takes the main channel over. The
+        target is left where the caller puts it. Takes _lock itself: call it
+        WITHOUT the lock held."""
+        with self._lock:
+            d = self._demag
+            if d is None:
+                return
+            self._demag = None
+            self._demag_last = (d["i"], len(d["seq"]))
+            self._demag_result = f"cancelled: {why}"
+        self._emit("warn", f"demagnetise #{d['id']} cancelled by {why} "
+                           f"(after {d['i']} of {len(d['seq'])} setpoints)")
+
+    def _tick_demag(self, now: float) -> None:
+        """Worker: advance a running demag. The next setpoint is given only
+        once the ramp has ARRIVED at this one (output live, programmed ==
+        target) and it has been held `dwell` seconds."""
+        done = None
+        with self._lock:
+            d = self._demag
+            if d is None:
+                return
+            goal = d["seq"][d["i"]]
+            if not (self._out_hw and self._prog == goal and self._mode == d["mode"]):
+                d["t"] = None              # still ramping (or switching on)
+                return
+            if d["t"] is None:
+                d["t"] = now               # arrived: start the dwell
+                return
+            if now - d["t"] < d["dwell"] - 1e-9:
+                return
+            d["i"] += 1
+            d["t"] = None
+            if d["i"] < len(d["seq"]):
+                self._set_main_locked(d["mode"], d["seq"][d["i"]])
+                return
+            # finished: the last setpoint was 0
+            self._demag = None
+            self._demag_last = (d["i"], len(d["seq"]))
+            self._demag_result = "OK"
+            if not d["was_on"]:
+                self._out_req = False      # it was off: switch it off again
+            done = d
+        self._sync_cfg_main()
+        self._emit("info", f"demagnetise #{done['id']} done: at 0"
+                   + ("" if done["was_on"] else ", output off again"))
 
     # ---- acquisition -----------------------------------------------------------
 
@@ -839,6 +1009,7 @@ class BipolarSupply:
         self._t_step = now
 
         self._check_watchdog(now)
+        self._tick_demag(now)
         with self._lock:
             mode, out_req, kill = self._mode, self._out_req, self._kill
             self._kill = False
@@ -996,6 +1167,7 @@ class BipolarSupply:
             # the sweep first (no lock held here): it must not keep programming
             # while the worker ramps the output down
             self._sweep.stop()
+            self._cancel_demag("the lost-client watchdog")
             with self._lock:
                 self._out_req = False
             self._emit("warn", f"no client for {wd:g} s: ramping to zero, output off")
@@ -1050,6 +1222,10 @@ class BipolarSupply:
             sample=dict(self._sample),
             connected=self._connected, idn=self._idn, hw_error=self._hw_error,
             output_unknown=bool(self._out_unknown), interface=self.interface,
+            demagnetising=self._demag is not None, demag_id=self._demag_id,
+            demag_step=(self._demag["i"] if self._demag else self._demag_last[0]),
+            demag_steps=(len(self._demag["seq"]) if self._demag else self._demag_last[1]),
+            demag_result=self._demag_result,
         )
 
     def _clamp_i(self, v):

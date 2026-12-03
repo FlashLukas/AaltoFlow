@@ -35,6 +35,8 @@ Commands
     rate i <A/s>           ramp rate in current mode
     rate v <V/s>           ramp rate in voltage mode
     acquire                average fresh readings, print the sample
+    demag <amp> [steps]    demagnetise from <amp> (A or V, the mode's unit) to 0
+    demag stop             end a demagnetise and ramp to 0 (also a safety verb)
     status                 print one status snapshot
     info                   print static info (limits, *IDN?)
     watch [seconds]        stream the live status broadcast (default 5 s)
@@ -244,6 +246,14 @@ class Console:
             elif cmd == "rate":
                 key = {"i": "rate_A_per_s", "v": "rate_V_per_s"}[args[0].lower()]
                 print(self.send({"cmd": "set_ramp", key: float(args[1])}))
+            elif cmd == "demag":
+                if args and args[0].lower() == "stop":
+                    print(self.send({"cmd": "demag_abort"}))
+                else:
+                    msg = {"cmd": "demag", "amplitude": float(args[0])}
+                    if len(args) > 1:
+                        msg["steps"] = int(args[1])
+                    print(self.send(msg))
             elif cmd == "acquire":
                 self.acquire()
             elif cmd == "status":

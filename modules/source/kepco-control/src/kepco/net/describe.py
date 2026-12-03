@@ -102,6 +102,11 @@ def _ramped(key: str) -> dict:
             "flag_key": "ramping", "invert": True}
 
 
+#: Demagnetise argument ceilings (supply.demag refuses beyond them).
+DEMAG_STEPS_MAX = 200
+DEMAG_DWELL_MAX_S = 10.0
+
+
 #: The sweep pace a client is offered first: 0.1 A/s -- gentle on a coil, a
 #: 1 A row in 10 s.
 SWEEP_RATE_DEFAULT_A_PER_S = 0.1
@@ -146,6 +151,18 @@ def build_manifest(supply) -> dict:
     ilo, ihi = supply.current_range()
     vlo, vhi = supply.voltage_range()
     lim = cfg.limits
+
+    # DEMAGNETISE: the amplitude is in the mode's unit and swings both ways,
+    # so the smaller side of the envelope is its ceiling. The wait timeout is
+    # a ceiling too (it only matters when something hangs): the ramp time of
+    # the longest run the arguments allow, at the present ramp rate.
+    dunit = "A" if mode == "current" else "V"
+    dlo, dhi = (ilo, ihi) if mode == "current" else (vlo, vhi)
+    damax = max(0.0, min(abs(dlo), abs(dhi)))
+    drate = float(cfg.ramp.rate_A_per_s if mode == "current" else cfg.ramp.rate_V_per_s)
+    dseq = [0.0] + supply.demag_sequence(damax, DEMAG_STEPS_MAX)
+    dtravel = sum(abs(b - a) for a, b in zip(dseq, dseq[1:]))
+    demag_timeout = 60.0 + dtravel / max(1e-6, drate) + len(dseq) * DEMAG_DWELL_MAX_S
 
     acquire = {
         "group": "sample",
@@ -345,6 +362,44 @@ def build_manifest(supply) -> dict:
            order=3,
            help="End a current sweep (ramp_current) where it is. Allowed for "
                 "anyone, also a viewer: it only stops something moving."),
+        _p("demag_abort", "Stop demagnetise", "action", "action", group="Safety",
+           order=4,
+           help="End a demagnetise and ramp to 0 (the output stays as it is). "
+                "Allowed for anyone, also a viewer: it only takes the field away."),
+
+        # ---- demagnetise ----------------------------------------------------------
+        _p("demag", "Demagnetise", "action", "action", group="Demagnetise",
+           order=0, danger=True,
+           args=[{"name": "amplitude", "label": "Start amplitude", "type": "float",
+                  "unit": dunit, "default": round(min(damax, 2.0), 4),
+                  "min": 0.0, "max": damax},
+                 {"name": "steps", "label": "Steps", "type": "int",
+                  "default": 20, "min": 2, "max": DEMAG_STEPS_MAX},
+                 {"name": "dwell_s", "label": "Hold per step", "type": "float",
+                  "unit": "s", "default": 0.5, "min": 0.0, "max": DEMAG_DWELL_MAX_S}],
+           wait={"target_key": "demag_id",
+                 "ready": {"policy": "adopt_then_flag", "setpoint_key": "demag_id",
+                           "flag_key": "demagnetising", "invert": True},
+                 "check": {"key": "demag_result", "equals": "OK"},
+                 "timeout_s": round(demag_timeout, 1)},
+           help=f"Demagnetise the magnet: setpoints of alternating sign and "
+                f"linearly decaying size (+A, -A(1-1/N), ... ) down to 0 {dunit}, "
+                f"each reached with the ordinary ramp and held for the hold "
+                f"time. Switches the output on if it is off, and off again at "
+                f"the end. Any other setpoint, output off or a sweep cancels it."),
+        _p("demagnetising", "Demagnetising", "indicator", "bool",
+           group="Demagnetise", order=1, read_path=["demagnetising"],
+           help="True while a demagnetise runs (a scan routine waits for it)."),
+        _p("demag_step", "Demagnetise step", "indicator", "int",
+           group="Demagnetise", order=2, min=0, read_path=["demag_step"],
+           help="Setpoints of the current (or last) demagnetise done so far."),
+        _p("demag_id", "Demagnetise #", "indicator", "int", group="Demagnetise",
+           order=3, min=0, read_path=["demag_id"],
+           help="Number of the latest demagnetise; a scan waits for its own number."),
+        _p("demag_result", "Demagnetise result", "indicator", "string",
+           group="Demagnetise", order=4, read_path=["demag_result"],
+           help="How the latest demagnetise ended: 'OK', 'running', or "
+                "'cancelled: <why>'."),
         _p("output_state", "Output switch", "indicator", "bool", group="Safety",
            order=2, read_path=["output"],
            help=("Analog programming: True while the service drives the "

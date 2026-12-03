@@ -411,6 +411,41 @@ class MainWindow(QtWidgets.QMainWindow):
         self._row(rlay, self.rate_spin, self._apply_rate)
         col.addWidget(rcard)
 
+        # DEMAGNETISE (2026-12-03): alternating setpoints of decaying size down
+        # to 0, walked by the service at the ramp rate above (supply.demag).
+        # Start amplitude in the mode's unit; Steps = how many reversals.
+        dcard, dlay, self.demag_title = _card("Demagnetise")
+        drow = QtWidgets.QHBoxLayout()
+        self.demag_amp = self._spin(dec=3, step=0.1)
+        self.demag_amp.setToolTip("Start amplitude: the first (largest) setpoint")
+        self.demag_steps = QtWidgets.QSpinBox()
+        self.demag_steps.setRange(2, 200); self.demag_steps.setValue(20)
+        self.demag_steps.setSuffix(" steps")
+        self.demag_steps.setToolTip("How many alternating setpoints before the final 0")
+        self.demag_btn = QtWidgets.QPushButton("Demagnetise")
+        self.demag_btn.setToolTip("+A, -A(1-1/N), +A(1-2/N), ... down to 0, each "
+                                  "reached at the ramp rate and held 0.5 s. Switches "
+                                  "the output on if it is off, and off again at the end.")
+        self.demag_btn.clicked.connect(
+            lambda: self._safe(self.ctrl.demag, self.demag_amp.value(),
+                               self.demag_steps.value()))
+        demag_stop = QtWidgets.QPushButton("Stop")
+        demag_stop.setToolTip("End the demagnetise and ramp to 0")
+        demag_stop.clicked.connect(lambda: self._safe(self.ctrl.demag_abort))
+        mark_always(demag_stop)      # demag_abort is a safety verb: a viewer may stop
+        self.demag_steps.setMinimumWidth(110)
+        drow.addWidget(self.demag_amp, 1); drow.addWidget(self.demag_steps, 1)
+        dlay.addLayout(drow)
+        brow = QtWidgets.QHBoxLayout()
+        brow.addWidget(self.demag_btn, 1); brow.addWidget(demag_stop)
+        dlay.addLayout(brow)
+        # progress / outcome; hidden until there is something to say
+        self.demag_label = QtWidgets.QLabel("")
+        self.demag_label.setObjectName("hint")
+        self.demag_label.setVisible(False)
+        dlay.addWidget(self.demag_label)
+        col.addWidget(dcard)
+
         # acquisition: the same averaged, settled read a scan uses
         acard, alay, _ = _card("Acquisition")
         arow = QtWidgets.QHBoxLayout()
@@ -529,6 +564,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rate_spin.setValue(s.ramp_rate_A_per_s if cur else s.ramp_rate_V_per_s)
 
         self.prog_unit.setText(unit)
+        # demag amplitude: swings both ways, so the smaller side of the range
+        amax = max(0.0, min(abs(lo), abs(hi)))
+        self.demag_amp.setRange(0.0, amax); self.demag_amp.setSuffix(f"  {unit}")
+        if self.demag_amp.value() <= 0.0:
+            self.demag_amp.setValue(min(amax, 2.0))
         # the sweep is a CURRENT sweep: offered in current mode only
         self.sweep_rate.setEnabled(cur); self.sweep_btn.setEnabled(cur)
         _restyle(self.btn_cur, "primary" if cur else "")
@@ -613,6 +653,8 @@ class MainWindow(QtWidgets.QMainWindow):
             badge = ("OUTPUT OFF", COLORS["muted"])
         elif s.at_limit:
             badge = ("AT LIMIT", COLORS["danger"])
+        elif getattr(s, "demagnetising", False):
+            badge = (f"DEMAG {s.demag_step + 1}/{s.demag_steps}", COLORS["accent"])
         elif getattr(s, "sweeping", False):
             badge = ("SWEEPING", COLORS["accent"])
         elif s.ramping:
@@ -657,6 +699,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.acq_label.setText(
                 f"#{smp['acq_id']}:  {smp.get('voltage_V', 0):+.4f} V   "
                 f"{smp.get('current_A', 0):+.5f} A   (n={smp.get('n')})")
+
+        if getattr(s, "demagnetising", False):
+            dtext = f"#{s.demag_id}: setpoint {s.demag_step + 1} of {s.demag_steps}"
+        elif getattr(s, "demag_result", ""):
+            dtext = f"#{s.demag_id}: {s.demag_result}"
+        else:
+            dtext = ""
+        if dtext != self.demag_label.text():
+            self.demag_label.setText(dtext)
+            self.demag_label.setVisible(bool(dtext))
 
         self.quad.set_state(s, self.ctrl.voltage_limit_max(), self.ctrl.current_limit_max())
 
