@@ -58,6 +58,13 @@ position, the time constant itself) it needs several time constants to settle:
 The wait checks the acquisition **id** before the "done" flag, because right
 after the trigger the status can still describe the previous sample.
 
+**Settings turned at the front panel** after the service started are picked up:
+every setting is re-read every `[hardware] settings_poll_s` (default 5 s) while
+the lock-in is idle (no acquisition or auto function in that time), and always
+on `get_config` — which is what a scan stores in its file — so the GUI, the
+settle time and the scan snapshot show what the SR830 really holds. A change is
+logged ("front panel changed: sensitivity 1 V -> 10 mV"). Reads only.
+
 ## Discrete settings, and settings that change by themselves
 
 Sensitivity (2 nV … 1 V, 27 ranges) and time constant (10 µs … 30 ks, 20

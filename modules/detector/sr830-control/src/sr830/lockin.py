@@ -188,6 +188,13 @@ class DspLockIn:
         self._stop = threading.Event()
         self._on_event = lambda level, msg: None
 
+        # Settings re-read (refresh_settings): when the settings were last read
+        # in full, when the lock-in was last busy (acquisition / auto), and the
+        # last "outside [limits]" notes (warned again only when they change).
+        self._settings_t = -math.inf
+        self._busy_t = -math.inf
+        self._limit_notes: list[str] = []
+
     # ---- lifecycle -----------------------------------------------------------
 
     def start(self, poll: bool = True) -> None:
@@ -212,6 +219,7 @@ class DspLockIn:
             try:
                 self._idn = self.backend.idn()
                 self._adopt(self.backend.read_state())
+                self._settings_t = self._clock()
                 self.backend.read_lia_status()  # forget overloads from before we came
             except Exception:
                 # A reply we cannot interpret: refuse to run rather than guess
@@ -789,6 +797,7 @@ class DspLockIn:
         if lias & LIA_INPUT:
             self._emit_rate_limited("warn", "INPUT OVERLOAD: raise the reserve or "
                                             "the sensitivity range")
+        self._maybe_refresh_settings(now)
 
     def _follow_auto(self) -> bool:
         """Advance a running auto function. True = the instrument is still busy
@@ -1032,9 +1041,81 @@ class DspLockIn:
             notes.append(f"time constant {dem.time_constant}")
         if ref.harmonic > lim.harmonic_max:
             notes.append(f"harmonic {ref.harmonic}")
-        if notes:
+        # Warn once per new finding: refresh_settings() calls this every few
+        # seconds, and the same note every 5 s would bury the event log.
+        if notes and notes != self._limit_notes:
             self._emit("warn", "adopted as found, outside [limits]: " + ", ".join(notes)
                        + " (a setter clamps it only when you change it)")
+        self._limit_notes = notes
+
+    # ---- settings re-read (front panel changes) -----------------------------------------
+
+    def refresh_settings(self) -> list[str]:
+        """Read EVERY setting from the SR830 again and adopt it, as start()
+        does. Returns what changed ("sensitivity 1 V -> 10 mV", ...) and logs it.
+
+        Why: somebody may set the lock-in up at the front panel AFTER the
+        service started (sensitivity for a new sample, a longer time constant).
+        The adopted copy would then be stale -- in the GUI, in the settle time
+        a scan waits, and in the scan file's snapshot, which comes from
+        get_config + status. So the service re-reads every few seconds while
+        idle (poll_once) and before every get_config (net/service.py).
+
+        Reads only, never writes. Skipped (returns []) when not connected,
+        while an auto function runs (the SR830 must not be queried then) and
+        while an acquisition runs (settings do not change mid-measurement, and
+        ~20 queries would delay its readings)."""
+        if not self._connected:
+            return []
+        with self._hw:
+            with self._lock:
+                if self._auto is not None or self._acq is not None:
+                    return []
+            before = self._settings_view()
+            self._adopt(self.backend.read_state())
+            after = self._settings_view()
+            self._settings_t = self._clock()
+        changes = [f"{k} {before[k]} -> {after[k]}" for k in after if before.get(k) != after[k]]
+        if changes:
+            self._emit("info", "front panel changed: " + ", ".join(changes))
+        return changes
+
+    def _maybe_refresh_settings(self, now: float) -> None:
+        """The periodic part of refresh_settings (polling thread): every
+        [hardware] settings_poll_s, but only after that long WITHOUT an
+        acquisition or an auto function -- so during a scan (acquisitions every
+        few seconds) it stays out of the way; the scan's snapshot reads fresh
+        through get_config anyway."""
+        period = float(self.cfg.hardware.settings_poll_s)
+        with self._lock:
+            if self._acq is not None or self._auto is not None:
+                self._busy_t = now
+        if period <= 0 or now - self._busy_t < period or now - self._settings_t < period:
+            return
+        try:
+            self.refresh_settings()
+        except Exception as exc:          # never let the polling thread die
+            self._report_hw_error(exc)
+
+    def _settings_view(self) -> dict:
+        """The settings as a person reads them, to say what changed. The
+        frequency only in internal mode: with an external reference FREQ? is the
+        MEASURED frequency, which drifts and is not a setting."""
+        ref, inp, dem = self.cfg.reference, self.cfg.input, self.cfg.demod
+        v = {"reference": ref.source}
+        if ref.source == "internal":
+            v["frequency"] = f"{ref.frequency_Hz:g} Hz"
+        v.update({
+            "harmonic": str(ref.harmonic), "phase": f"{ref.phase_deg:+.2f} deg",
+            "trigger": ref.trigger, "sine out": f"{ref.sine_out_V:.3f} V",
+            "input": inp.source, "ground": inp.ground, "coupling": inp.coupling,
+            "line filter": inp.line_filter,
+            "sensitivity": tables.sens_label(self._rb["sens"], inp.source),
+            "reserve": dem.reserve, "time constant": dem.time_constant,
+            "slope": dem.slope, "sync filter": "on" if dem.sync_filter else "off"})
+        for k in range(4):
+            v[f"aux out {k + 1}"] = f"{self.cfg.aux_out.get(k):+.3f} V"
+        return v
 
     def _summary(self) -> str:
         """One line for the event log: what the SR830 was found doing."""

@@ -283,6 +283,14 @@ class Sr830Service:
             elif cmd == "info":
                 return {"ok": True, "info": self._info()}
             elif cmd == "get_config":
+                # Read the SR830 fresh first: a scan stores get_config in its
+                # file as the instrument's settings, and a knob turned at the
+                # front panel since the last read must be in it. A failed read
+                # still returns the last known settings (and says so in the log).
+                try:
+                    li.refresh_settings()
+                except Exception as exc:
+                    li._report_hw_error(exc)
                 return {"ok": True, "config": config_to_dict(li.cfg)}
             elif cmd == "set_config":
                 # limits / hardware / file settings only from this PC

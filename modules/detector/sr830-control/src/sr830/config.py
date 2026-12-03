@@ -161,6 +161,13 @@ class Hardware:
     # Without it every GPIB command locks the knobs out.
     front_panel_override: bool = True
     poll_hz: float = 20.0               # readings per second (each costs 3 GPIB queries)
+    # Re-read EVERY setting (sensitivity, time constant, reference, input, AUX
+    # OUT, ...) this often while the lock-in is idle, so a knob turned at the
+    # front panel shows up in the GUI and in the next scan's snapshot (Lukas,
+    # 2026-12-03). ~20 GPIB queries; skipped while an acquisition or an auto
+    # function ran in the last settings_poll_s. 0 = off (get_config still
+    # reads fresh).
+    settings_poll_s: float = 5.0
 
 
 @dataclass
