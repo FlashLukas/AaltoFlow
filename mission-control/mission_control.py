@@ -1092,7 +1092,7 @@ class ProfileEditor(QtWidgets.QDialog):
     def __init__(self, profiles: list[dict], modules: list[ModuleSpec], parent=None):
         super().__init__(parent)
         self.setWindowTitle("Edit profiles")
-        self.resize(600, 420)
+        self.resize(760, 560)
         self.profiles = [dict(name=p["name"], members=list(p["members"])) for p in profiles]
         self.modules = modules
 
@@ -1112,7 +1112,13 @@ class ProfileEditor(QtWidgets.QDialog):
 
         right = QtWidgets.QVBoxLayout()
         right.addWidget(QtWidgets.QLabel("Members"))
+        # The member checkboxes sit in a scroll area: with 50+ modules and
+        # instances the list is taller than the screen, and without one the
+        # dialog grew past the bottom edge and the Save button was out of reach.
         self.checks: dict[str, QtWidgets.QCheckBox] = {}
+        members_box = QtWidgets.QWidget()
+        members_lay = QtWidgets.QVBoxLayout(members_box)
+        members_lay.setContentsMargins(0, 0, 6, 0)    # room for the scroll bar
         for m in modules:
             where = f"remote {m.host}" if m.remote else (m.dir.name if m.dir else "")
             if m.instance:
@@ -1120,15 +1126,20 @@ class ProfileEditor(QtWidgets.QDialog):
             cb = QtWidgets.QCheckBox(f"{m.name}  ·  {where}")
             cb.toggled.connect(lambda on, k=m.id: self._toggle_member(k, on))
             self.checks[m.id] = cb
-            right.addWidget(cb)
+            members_lay.addWidget(cb)
+        members_lay.addStretch(1)
+        self.members_scroll = QtWidgets.QScrollArea()
+        self.members_scroll.setWidgetResizable(True)
+        self.members_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.members_scroll.setWidget(members_box)
+        right.addWidget(self.members_scroll, 1)
         # Members that are not installed on this PC have no checkbox; list them
         # greyed so a profile from another PC shows what it would also start.
         self.missing_label = QtWidgets.QLabel("")
         self.missing_label.setWordWrap(True)
         self.missing_label.setEnabled(False)          # the palette's greyed text
         right.addWidget(self.missing_label)
-        right.addStretch(1)
-        body.addLayout(right, 1)
+        body.addLayout(right, 2)
 
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
