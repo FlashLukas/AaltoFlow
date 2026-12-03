@@ -277,6 +277,12 @@ reading, RF on) are what the sim run proves.
      sensitivity (nor run auto gain) -- "the signals will change with actual
      samples", so he sets the lock-ins by hand for each sample. The snapshot
      in the data file records what was used; X/Y are in volts at any range.
+     Since 25205c3 the sr830 module re-reads the front panel (every 5 s when
+     idle, and before every get_config), so a hand change is in the file's
+     `snapshot_sr830_*` too. Note: the recipes still SET the SR830's time
+     constant (100 ms) and slope, and the Signaloc's gain / time constant /
+     reference (it cannot report them) -- a hand change of those is
+     overwritten when the scan starts; change them in the recipe instead.
 4. **Time constants**: Signaloc 64 ms, SR830 100 ms / 12 dB/oct set now.
 5. **Wavelengths**: range and step (default 500-800 nm in 20 nm). Above the gap
    too (830-1400 nm)?
