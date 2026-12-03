@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import zlib
 
-from ..backends.base import HEATER_FAULTS, READING_STATES
+from ..backends.base import HEATER_FAULTS, READING_STATES, ZONE_COUNT
 from ..config import (CONTROL_MODES, D_RANGE, HEATER_RANGES, I_RANGE, INPUTS, LOOPS,
                       MOUT_RANGE, P_RANGE)
 
@@ -189,9 +189,12 @@ def _loop_params(ctrl, n: int, cfg) -> list:
            options=list(CONTROL_MODES), read_path=[f"mode_{n}"],
            set={"verb": "set_mode", "arg": "mode", "extra": x},
            settle={"policy": "echoes", "key": f"mode_{n}"},
-           help=f"Loop {n}'s control mode (CMODE): manual PID, zone (PID from the "
-                "331's zone table), open loop (manual output only: never 'reached'), "
-                "or one of the AutoTune modes."),
+           help=f"Loop {n}'s control mode (CMODE): manual PID, zone (P, I, D, manual "
+                f"output{' and heater range' if n == 1 else ''} taken from the 331's zone "
+                "table by the zone the setpoint falls in; verbs get_zones / set_zones), "
+                "open loop (manual output only: never 'reached'), or one of the AutoTune "
+                "modes. Switching to zone is refused if the setpoint's zone would put the "
+                "heater above limits.max_heater_range."),
         _p(f"p_{n}", f"P {n}", "control", "float", group=g, order=40, decimals=1,
            step=1.0, min=P_RANGE[0], max=P_RANGE[1], read_path=[f"p_{n}"],
            set={"verb": "set_p", "arg": "value", "extra": x},
@@ -244,6 +247,16 @@ def _loop_params(ctrl, n: int, cfg) -> list:
         _p(f"ramping_{n}", f"Ramping {n}", "indicator", "bool", group=g, order=73,
            read_path=[f"ramping_{n}"],
            help=f"True while the 331 is still ramping loop {n}'s setpoint (RAMPST?)."),
+        # bounded int: stored as the narrowest integer (developer notes 4b)
+        _p(f"zone_{n}", f"Zone {n}", "indicator", "int", group=g, order=74,
+           min=0, max=ZONE_COUNT, read_path=[f"zone_{n}"],
+           help=f"Which zone (1..{ZONE_COUNT}) of loop {n}'s zone table the present "
+                "setpoint falls in -- a number, no unit; 0 = none (empty table, or the "
+                "setpoint above the last zone). Computed from the table as last read "
+                "(at connect, on 'Read from 331' / read_zones, after a write), not a "
+                "fresh query. The table only acts in control mode 'zone': then the "
+                f"331 takes P, I, D, manual output{' and heater range' if n == 1 else ''} "
+                "from this zone."),
     ]
     if n == 1:
         params += [

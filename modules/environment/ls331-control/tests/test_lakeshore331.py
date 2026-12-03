@@ -44,6 +44,11 @@ class FakeLs331:
             "RANGE?": "2", "HTR?": "+031.6", "HTRST?": "0",
             "ANALOG?": "0,3,A,1,+100.0,+000.0,+000.0", "AOUT?": "+012.5",
         }
+        # the zone tables: loop 1 zone 1 up to 20 K on low, the rest unused
+        for loop in (1, 2):
+            for z in range(1, 11):
+                self.s[f"ZONE? {loop},{z}"] = "+000.000,+0050.0,+0020.0,+000,+000.00,0"
+        self.s["ZONE? 1,1"] = "+020.000,+0030.0,+0010.0,+000,+000.00,1"
 
     def query(self, cmd):
         self.queries.append(cmd)
@@ -175,6 +180,14 @@ def test_brain_start_and_polls_send_no_write():
         assert s.heater_range == "medium" and s.mode_2 == "open_loop"
         assert s.ramp_on_2 and s.output_2_on and s.input_2 == "B"
         assert not s.simulated
+        # both zone tables were READ at start (20 ZONE? queries) ...
+        assert sum(q.startswith("ZONE? ") for q in inst.queries) == 20
+        assert ctrl.get_zones(1)["zones"][0]["top_K"] == 20.0
+        assert s.zone_1 == 1                       # setpoint 4.2 K is in zone 1
+        # ... and are NOT re-read by the polls (10 queries per loop is too slow)
+        n = len(inst.queries)
+        ctrl.poll_once()
+        assert not any(q.startswith("ZONE?") for q in inst.queries[n:])
     finally:
         ctrl.shutdown()
     assert inst.writes == []

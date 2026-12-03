@@ -82,6 +82,86 @@ def test_window_builds_seeds_and_drives_the_simulator(app):
         ctrl.shutdown()
 
 
+def test_zones_dialog_reads_edits_writes_and_highlights(app):
+    from PySide6 import QtWidgets
+    from ls331.apps.zones_dialog import ZonesDialog
+    cfg = Config()
+    cfg.limits.max_heater_range = "medium"
+    ctrl, sim = build_sim_system(cfg, start_K=10.0, setpoint_1_K=50.0, heater_range=1)
+    ctrl.start(poll=False)
+    try:
+        logged = []
+        dlg = ZonesDialog(ctrl, cfg, loop=1, log=lambda lvl, m: logged.append((lvl, m)))
+        t1, t2 = dlg.tables[1], dlg.tables[2]
+        assert t1.table.rowCount() == 10 and t1.table.columnCount() == 6
+        # every column header explains itself
+        assert all(t1.table.horizontalHeaderItem(c).toolTip() for c in range(6))
+        assert "NOT in use" in t1.mode_label.text() and t1.zone_btn.isEnabled()
+        # loop 2 has no heater ranges
+        assert not t2.rows[0][5].isEnabled()
+        # a range above the limit cannot be chosen in the drop-down
+        assert not t1.rows[0][5].model().item(3).isEnabled()
+
+        # edit two zones and write them
+        top, p, i, d, mo, rng = t1.rows[0]
+        top.setValue(20.0); p.setValue(30.0); rng.setCurrentIndex(1)
+        t1.rows[1][0].setValue(80.0); t1.rows[1][5].setCurrentIndex(2)
+        t1._edited()
+        assert t1.dirty
+        t1.write_to_331()
+        assert t1.error.text() == "" and not t1.dirty
+        assert sim.loops[1].zones[0].top_K == 20.0 and sim.loops[1].zones[0].p == 30.0
+        assert sim.loops[1].zones[1].range == 2
+        dlg.refresh()
+        # the setpoint (50 K) is in zone 2: that row is highlighted
+        assert t1.active == 2
+        assert t1.table.verticalHeaderItem(1).text().startswith(">")
+        assert "zone 2" in t1.info.text()
+
+        # a refused write: shown in the dialog and the log, nothing written
+        t1.rows[2][0].setValue(10.0)                     # below zone 2's top
+        t1._edited()
+        t1.write_to_331()
+        assert "must rise" in t1.error.text()
+        assert any(lvl == "error" for lvl, _ in logged)
+        assert sim.loops[1].zones[2].top_K == 0.0
+
+        # "Read from 331" throws the edit away and shows the box's table
+        sim.loops[1].zones[0].p = 44.0
+        t1.read_from_331()
+        assert t1.rows[0][1].value() == 44.0 and t1.rows[2][0].value() == 0.0
+
+        # switch to zone mode from the dialog
+        t1.zone_btn.click()
+        assert sim.loops[1].mode == 2
+        dlg.refresh()
+        assert "ZONE mode" in t1.mode_label.text() and not t1.zone_btn.isEnabled()
+        dlg.repaint()
+        dlg.done(QtWidgets.QDialog.Accepted)
+    finally:
+        ctrl.shutdown()
+
+
+def test_the_zones_button_opens_the_dialog(app, monkeypatch):
+    from ls331.apps import gui
+    from ls331.apps.gui import MainWindow
+    cfg = Config()
+    ctrl, sim = build_sim_system(cfg, start_K=10.0, setpoint_1_K=10.0)
+    ctrl.start(poll=False)
+    try:
+        win = MainWindow(ctrl, cfg)
+        opened = []
+        monkeypatch.setattr(gui.ZonesDialog, "exec", lambda self: opened.append(self) or 0)
+        btn = [b for b in win.loops[2].findChildren(gui.QtWidgets.QPushButton)
+               if b.text() == "Zones..."][0]
+        btn.click()
+        assert opened and opened[0].tabs.currentIndex() == 1     # loop 2's tab
+        win._refresh()
+        win.close()
+    finally:
+        ctrl.shutdown()
+
+
 def test_settings_dialog_builds_and_applies(app):
     from ls331.apps.settings_dialog import SettingsDialog
     cfg = Config()

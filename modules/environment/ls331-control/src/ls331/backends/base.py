@@ -71,6 +71,71 @@ class ControlSetup:
     htr_display: int = 1
 
 
+#: The 331 keeps a ZONE TABLE of this many zones per loop (ZONE / ZONE?).
+ZONE_COUNT = 10
+
+
+@dataclass
+class Zone:
+    """One row of a loop's zone table: ZONE? <loop>,<zone> ->
+    <top>,<P>,<I>,<D>,<mout>,<range>.
+
+    What a zone IS (manual, 2.9 and 4.10): in control mode "zone" (CMODE 2)
+    the 331 picks P, I, D, the manual output and -- loop 1 only -- the heater
+    range from the zone the SETPOINT falls in, every time the setpoint
+    changes. Zone 1 covers 0 K .. its top; zone k covers the top of zone k-1
+    .. its own top. Tops must therefore rise from zone 1 upwards, and a top of
+    0 ends the table: the 331 "will not search for additional zones once it
+    encounters a setpoint of zero", so an unused zone has top 0.
+
+    top_K    -- upper edge of the zone, kelvin (zone boundaries are always K)
+    p, i, d  -- the PID gains used inside the zone (same ranges as PID)
+    mout_pct -- the manual output used inside the zone, percent
+    range    -- loop 1: the heater range used inside the zone, 0 off .. 3 high.
+                Loop 2 (the analog output) has no ranges; the 331 ignores the
+                field there (the front panel does not even ask for it).
+    """
+
+    top_K: float = 0.0
+    p: float = 50.0
+    i: float = 20.0
+    d: float = 0.0
+    mout_pct: float = 0.0
+    range: int = 0
+
+
+def used_zones(tops) -> int:
+    """How many zones the 331 actually uses: it reads the table from zone 1
+    upwards and stops at the first top of 0 (or below)."""
+    n = 0
+    for t in tops:
+        if not t > 0:
+            break
+        n += 1
+    return n
+
+
+def zone_for(tops, setpoint_K: float) -> int:
+    """The zone (1..10) a setpoint falls in, or 0 if none: above the last used
+    zone, or an empty table. Zone k covers (top of zone k-1, top of zone k],
+    zone 1 starts at 0 K. # VERIFY on the 331 which zone a setpoint EXACTLY on
+    a boundary belongs to (the manual calls the top "the maximum temperature
+    for that zone", so <= is taken here) and what the 331 does with a setpoint
+    above the last zone (presumably keeps the settings it has)."""
+    try:
+        sp = float(setpoint_K)
+    except (TypeError, ValueError):
+        return 0
+    if not sp == sp:                 # NaN: no setpoint known
+        return 0
+    lo = 0.0
+    for k, top in enumerate(list(tops)[:used_zones(tops)], start=1):
+        if lo < sp <= top or (k == 1 and sp <= top):
+            return k
+        lo = top
+    return 0
+
+
 @runtime_checkable
 class Ls331Backend(Protocol):
     """One Lake Shore 331: two inputs, two control loops."""
@@ -117,6 +182,14 @@ class Ls331Backend(Protocol):
     def read_manual_output(self, loop: int) -> float:
         """MOUT? <loop>: manual output in percent."""
     def set_manual_output(self, loop: int, percent: float) -> None: ...
+
+    # ---- the zone table (used by the loop in control mode "zone") ----------
+    def read_zone(self, loop: int, zone: int) -> Zone:
+        """ZONE? <loop>,<zone> (zone 1..10)."""
+    def set_zone(self, loop: int, zone: int, top_K: float, p: float, i: float,
+                 d: float, mout_pct: float, rng: int) -> None:
+        """ZONE <loop>,<zone>,<top>,<P>,<I>,<D>,<mout>,<range>. Stores one row
+        of the table; does not itself change what the loop is doing now."""
 
     # ---- loop 1 heater -----------------------------------------------------
     def read_heater_range(self) -> int:

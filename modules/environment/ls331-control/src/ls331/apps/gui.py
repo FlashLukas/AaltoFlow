@@ -34,6 +34,7 @@ from ..config import (CONTROL_MODES, D_RANGE, HEATER_RANGES, I_RANGE, INPUTS, MO
 from ..sim_system import build_sim_system
 from .theme import COLORS, build_stylesheet, apply_palette, set_theme
 from .settings_dialog import SettingsDialog
+from .zones_dialog import ZonesDialog
 from .control_bar import ControlBar, mark_always
 
 #: seconds of history in the strip chart
@@ -353,9 +354,23 @@ class LoopPanel(QtWidgets.QWidget):
                            2, 1.0, "%")
         form.addRow("Manual output", self.mout)
         klay.addLayout(form)
+        brow = QtWidgets.QHBoxLayout()
         apply_btn = QtWidgets.QPushButton("Apply loop settings")
         apply_btn.clicked.connect(self._apply)
-        klay.addWidget(apply_btn)
+        # The 331's zone table: PID (and, loop 1, the heater range) chosen by
+        # the 331 itself from the setpoint, when the mode above is "Zone".
+        zones_btn = QtWidgets.QPushButton("Zones...")
+        zones_btn.setToolTip(f"See and edit loop {n}'s zone table in the 331: the PID, "
+                             "manual output" + (" and heater range" if n == 1 else "")
+                             + " the 331 uses by itself in each temperature zone while "
+                               "the mode is Zone")
+        zones_btn.clicked.connect(lambda: win._open_zones(n))
+        mark_always(zones_btn)         # a viewer may LOOK; the service refuses a write
+        brow.addWidget(apply_btn, 1); brow.addWidget(zones_btn)
+        klay.addLayout(brow)
+        self.zone_sub = QtWidgets.QLabel("")
+        self.zone_sub.setStyleSheet(f"color:{COLORS['muted']}; font-size:11px;")
+        klay.addWidget(self.zone_sub)
         col.addWidget(kcard)
         col.addStretch(1)
         self.seeded = False
@@ -413,6 +428,13 @@ class LoopPanel(QtWidgets.QWidget):
         n = self.n
         if not self.seeded and s.connected and math.isfinite(getattr(s, f"setpoint_{n}_K")):
             self.seed(s)
+        zone = getattr(s, f"zone_{n}", 0)
+        in_zone_mode = getattr(s, f"mode_{n}") == "zone"
+        self.zone_sub.setText(
+            (f"zone mode: setpoint in zone {zone} of the table" if zone else
+             "zone mode: the setpoint is in no zone of the table") if in_zone_mode else
+            (f"zone table: the setpoint falls in zone {zone} (used only in Zone mode)"
+             if zone else ""))
         # follow a change made elsewhere (front panel, a scan) unless the user
         # is editing that box right now
         ramp_on = bool(getattr(s, f"ramp_on_{n}"))
@@ -621,6 +643,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def _open_settings(self):
         self.ctrl.get_config()          # no-op locally; fetch over the socket if remote
         dlg = SettingsDialog(self.ctrl, self.cfg, self._on_settings_applied, self)
+        dlg.exec()
+
+    def _open_zones(self, n: int = 1):
+        """The zone tables of both loops (apps/zones_dialog.py), opened on
+        loop n's tab. Modal like Settings; the main window keeps updating."""
+        dlg = ZonesDialog(self.ctrl, self.cfg, loop=n, log=self._on_event, parent=self)
+        self._zones_dialog = dlg          # tests and renders reach it here
         dlg.exec()
 
     def _on_settings_applied(self):

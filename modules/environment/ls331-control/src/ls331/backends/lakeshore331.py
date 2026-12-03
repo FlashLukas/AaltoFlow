@@ -38,7 +38,7 @@ from __future__ import annotations
 import time
 
 from .. import hwlock
-from .base import ControlSetup
+from .base import ZONE_COUNT, ControlSetup, Zone
 
 
 class Ls331Error(RuntimeError):
@@ -68,6 +68,13 @@ def _loop(loop: int) -> int:
     n = int(loop)
     if n not in (1, 2):
         raise ValueError(f"loop must be 1 or 2, got {loop!r}")
+    return n
+
+
+def _zone(zone: int) -> int:
+    n = int(zone)
+    if not 1 <= n <= ZONE_COUNT:
+        raise ValueError(f"zone must be 1..{ZONE_COUNT}, got {zone!r}")
     return n
 
 
@@ -248,6 +255,33 @@ class LakeShore331:
 
     def set_manual_output(self, loop: int, percent: float) -> None:
         self.write(f"MOUT {_loop(loop)},{float(percent):.2f}")
+
+    # ---- the zone table -------------------------------------------------------------
+    # Manual, chapter 6 (ZONE / ZONE?):
+    #   ZONE <loop>,<zone>,<top value>,<P>,<I>,<D>,<mout>,<range>
+    #     format n,nn,+-nnnnnn x5,n; zone 1..10; P, I 0.1..1000; D 0..200 %;
+    #     mout 0..100 %; range 0..3 "if <loop> = 1" (loop 2 has no ranges)
+    #   ZONE? <loop>,<zone>  ->  <top>,<P>,<I>,<D>,<mout>,<range>
+    # Example from the manual: "ZONE 1,1,25.0,10,20,0,0,2".
+    def read_zone(self, loop: int, zone: int) -> Zone:
+        z = _zone(zone)
+        # VERIFY the reply on the real unit: six fields, '+025.000,+0010.0,
+        # +0020.0,+000,+000.00,2'-like; what loop 2 answers in the range field
+        f = _fields(self.query(f"ZONE? {_loop(loop)},{z}"), 6, "ZONE?")
+        return Zone(top_K=parse_float(f[0]), p=parse_float(f[1]), i=parse_float(f[2]),
+                    d=parse_float(f[3]), mout_pct=parse_float(f[4]),
+                    range=int(parse_float(f[5])))
+
+    def set_zone(self, loop: int, zone: int, top_K: float, p: float, i: float,
+                 d: float, mout_pct: float, rng: int) -> None:
+        z, r = _zone(zone), int(rng)
+        if not 0 <= r <= 3:
+            raise ValueError(f"zone range {r} out of range 0..3")
+        # VERIFY: the number formats (the manual's own example sends
+        # "25.0,10,20,0,0,2"; the same resolutions as SETP / PID / MOUT are used
+        # here) and that the 331 takes the range field for loop 2 (it ignores it)
+        self.write(f"ZONE {_loop(loop)},{z},{float(top_K):.3f},{float(p):.1f},"
+                   f"{float(i):.1f},{float(d):.0f},{float(mout_pct):.2f},{r}")
 
     # ---- loop 1 heater -------------------------------------------------------------
     def read_heater_range(self) -> int:

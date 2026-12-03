@@ -103,6 +103,39 @@ def test_refusals_come_back_as_errors(service_and_client):
     assert cli._cmd({"cmd": "no_such_verb"})["ok"] is False
 
 
+def test_zone_table_over_the_wire(service_and_client):
+    """get_zones / read_zones / set_zone / set_zones: the reply carries the
+    table as the 331 holds it (read back); a refusal is {"ok": false} on the
+    wire and an exception in the client; the status shows the zone number."""
+    svc, cli, sim = service_and_client
+    t = cli.get_zones(1)
+    assert len(t["zones"]) == 10 and t["used"] == 0 and t["loop"] == 1
+    rows = [{"top_K": 20.0, "p": 30.0, "i": 10.0, "d": 0.0, "mout_pct": 0.0, "range": "low"},
+            {"top_K": 80.0, "p": 50.0, "i": 20.0, "d": 0.0, "mout_pct": 0.0,
+             "range": "medium"}]
+    r = cli.set_zones(1, rows)
+    assert r["written"] == [1, 2] and r["used"] == 2 and r["active_zone"] == 1
+    assert sim.loops[1].zones[1].range == 2
+    r = cli.set_zone(1, 3, 325.0, 80.0, 40.0, 5.0, 2.5, "high")
+    assert r["zones"][2]["range"] == "high" and sim.loops[1].zones[2].top_K == 325.0
+    sim.loops[1].zones[2].p = 99.0                       # "front panel"
+    assert cli.read_zones(1)["zones"][2]["p"] == 99.0
+    assert cli.get_zones(1)["zones"][2]["p"] == 99.0
+    # refusals: raw reply and client exception
+    raw = cli._cmd({"cmd": "set_zone", "loop": 1, "zone": 11, "top_K": 1.0, "p": 1.0,
+                    "i": 1.0, "d": 0.0, "mout_pct": 0.0, "range": "low"})
+    assert raw["ok"] is False and "zone" in raw["error"]
+    raw = cli._cmd({"cmd": "set_zones", "loop": 1, "zones": [rows[1], rows[0]]})
+    assert raw["ok"] is False and "must rise" in raw["error"]
+    with pytest.raises(RuntimeError, match="must rise"):
+        cli.set_zones(1, [rows[1], rows[0]])
+    json.dumps(cli._cmd({"cmd": "get_zones", "loop": 2}), allow_nan=False)
+    # zone mode: the 331 picks the range from the setpoint's zone
+    assert cli.set_mode(1, "zone")["ok"]
+    assert cli.set_setpoint(1, 50.0)["ok"] and sim.range == 2
+    assert _wait(lambda: cli.status().zone_1 == 2 and cli.status().heater_range == "medium")
+
+
 def test_hardware_sweep_over_the_wire(service_and_client):
     """The fly-scan contract: ramp_id from the start reply, done = status shows
     that id and ramping False; the stream recorded the temperature."""

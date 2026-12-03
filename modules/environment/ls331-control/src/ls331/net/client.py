@@ -176,6 +176,35 @@ class Ls331Client(ControlClient):
         return self._checked({"cmd": "set_control_input", "loop": int(loop),
                               "input": str(inp)})
 
+    # ---- the zone table: same names and return shape as the brain's, so the
+    # Zones dialog works on either. A refusal RAISES here (unlike the setters
+    # above, which return the reply): the dialog must know the write failed.
+
+    def get_zones(self, loop: int = 1) -> dict:
+        """The service's copy of `loop`'s zone table (no hardware access)."""
+        return self._zone_cmd({"cmd": "get_zones", "loop": int(loop)})
+
+    def read_zones(self, loop: int = 1) -> dict:
+        """Ask the 331 for `loop`'s zone table again and return it."""
+        return self._zone_cmd({"cmd": "read_zones", "loop": int(loop)})
+
+    def set_zone(self, loop: int, zone: int, top_K: float, p: float, i: float, d: float,
+                 mout_pct: float = 0.0, range=None) -> dict:
+        return self._zone_cmd({"cmd": "set_zone", "loop": int(loop), "zone": int(zone),
+                               "top_K": float(top_K), "p": float(p), "i": float(i),
+                               "d": float(d), "mout_pct": float(mout_pct), "range": range})
+
+    def set_zones(self, loop: int, zones) -> dict:
+        return self._zone_cmd({"cmd": "set_zones", "loop": int(loop), "zones": list(zones)})
+
+    def _zone_cmd(self, d: dict) -> dict:
+        r = self._cmd(d)
+        if not r.get("ok"):
+            raise RuntimeError(r.get("error", f"{d['cmd']} failed"))
+        r = dict(r)
+        r.pop("ok", None)
+        return r
+
     def stream_start(self):
         return self._checked({"cmd": "stream_start"}).get("stream_id")
 

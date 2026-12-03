@@ -33,6 +33,13 @@ Commands (<loop> is 1 or 2)
     mode <loop> <mode>         manual_pid | zone | open_loop | autotune_pid | ...
     pid <loop> <P> <I> <D>     the loop's PID gains
     mout <loop> <percent>      manual output
+    zones [<loop>]             read the loop's ZONE TABLE from the 331 and print it
+                               (default loop 1; used only in mode 'zone')
+    zone <loop> <zone> <top K> <P> <I> <D> <mout %> [<range>]
+                               write ONE zone (1..10), then read it back; range
+                               off|low|medium|high (loop 1 only). A top of 0 =
+                               unused, ends the table. Example:
+                               zone 1 2 80 50 20 0 0 medium
     status                     print one status snapshot
     wait <loop> [s]            poll until the loop's setpoint is reached (default 3600 s)
     info                       print static info (limits, instrument)
@@ -159,6 +166,26 @@ class Console:
               + ("   " + ", ".join(alarms) if alarms else "")
               + (f"   HW ERROR: {s['hw_error']}" if s.get("hw_error") else ""))
 
+    def show_zones(self, r: dict):
+        """A get/read/set_zones reply as a table. The zone the setpoint falls
+        in is marked '>'; zones after the first top of 0 are ignored by the 331."""
+        loop, used, active = r.get("loop"), r.get("used", 0), r.get("active_zone", 0)
+        sp = r.get("setpoint_K")
+        print(f"  loop {loop} zone table (mode {r.get('mode')}; the table acts only in mode "
+              f"'zone'), setpoint {self._n(sp, '.3f')} K -> "
+              + (f"zone {active}" if active else "no zone"))
+        print("     zone   top (K)       P       I     D   mout %  range")
+        for z in r.get("zones", []):
+            k = z["zone"]
+            mark = ">" if k == active else " "
+            note = "" if k <= used else "   (unused)"
+            print(f"  {mark}  {k:4d} {z['top_K']:9.3f} {z['p']:7.1f} {z['i']:7.1f} "
+                  f"{z['d']:5.0f} {z['mout_pct']:8.2f}  {z['range']}{note}")
+        if not r.get("zones"):
+            print("  (not read yet)")
+        if r.get("mismatch"):
+            print(f"  WARNING: the 331 holds different values for zone(s) {r['mismatch']}")
+
     # ---- watch the live PUB stream --------------------------------------
 
     def watch(self, seconds: float):
@@ -257,6 +284,17 @@ class Console:
             elif cmd == "pid":
                 print(self.send({"cmd": "set_pid", "loop": int(args[0]), "p": float(args[1]),
                                  "i": float(args[2]), "d": float(args[3])}))
+            elif cmd == "zones":
+                r = self.send({"cmd": "read_zones", "loop": int(args[0]) if args else 1})
+                self.show_zones(r) if r.get("ok") else print(r)
+            elif cmd == "zone":
+                d = {"cmd": "set_zone", "loop": int(args[0]), "zone": int(args[1]),
+                     "top_K": float(args[2]), "p": float(args[3]), "i": float(args[4]),
+                     "d": float(args[5]), "mout_pct": float(args[6])}
+                if len(args) > 7:
+                    d["range"] = args[7]
+                r = self.send(d)
+                self.show_zones(r) if r.get("ok") else print(r)
             elif cmd == "status":
                 r = self.send({"cmd": "status"})
                 self.show_status(r.get("status", {})) if r.get("ok") else print(r)

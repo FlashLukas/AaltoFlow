@@ -121,6 +121,24 @@ def test_the_safety_verb_is_a_describe_action(svc, clients):
     assert "set_heater_range" not in svc.control.status()["always"]
 
 
+def test_a_viewer_may_look_at_the_zone_table_but_not_write_it(svc, clients):
+    """get_zones / read_zones are read verbs (get_ / read_ prefix): a viewer
+    may look. set_zone / set_zones change the 331: control needed."""
+    from ls331.control import ControlRefused
+    a = clients(name="ls331 GUI A")
+    b = clients(name="ls331 GUI B")
+    assert a.take_control() is True
+    row = {"top_K": 20.0, "p": 50.0, "i": 20.0, "d": 0.0, "mout_pct": 0.0, "range": "low"}
+    assert a.set_zones(1, [row])["written"] == [1]
+    assert b.get_zones(1)["zones"][0]["top_K"] == 20.0
+    assert b.read_zones(1)["used"] == 1
+    with pytest.raises(ControlRefused):
+        b.set_zone(1, 1, 30.0, 50.0, 20.0, 0.0, 0.0, "low")
+    with pytest.raises(ControlRefused):
+        b.set_zones(1, [row])
+    assert svc.sim.loops[1].zones[0].top_K == 20.0
+
+
 def test_machines_bypass_and_a_script_must_take_control(svc, clients):
     from ls331.control import ControlRefused
     a = clients(name="ls331 GUI A")

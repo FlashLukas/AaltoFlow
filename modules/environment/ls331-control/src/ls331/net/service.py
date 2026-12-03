@@ -275,6 +275,21 @@ class Ls331Service:
                 c.set_manual_output(_loop(msg), float(msg["percent"]))
             elif cmd == "set_control_input":
                 c.set_control_input(_loop(msg), str(msg["input"]))
+            # ---- the zone table (control mode "zone"; README "Zones") ----
+            # get_zones = the brain's copy (no hardware); read_zones = ask the
+            # 331 again (10 queries). Both read-only by their get_/read_ names,
+            # so a VIEWER may look (control.py READ_PREFIXES); writing is a
+            # change like any setter and needs control.
+            elif cmd == "get_zones":
+                return {"ok": True, **c.get_zones(_loop(msg))}
+            elif cmd == "read_zones":
+                return {"ok": True, **c.read_zones(_loop(msg))}
+            elif cmd == "set_zone":
+                return {"ok": True, **c.set_zone(
+                    _loop(msg), msg["zone"], msg["top_K"], msg["p"], msg["i"], msg["d"],
+                    msg.get("mout_pct", 0.0), msg.get("range"))}
+            elif cmd == "set_zones":
+                return {"ok": True, **c.set_zones(_loop(msg), msg["zones"])}
             elif cmd == "status":
                 return {"ok": True, "status": self.status_payload()}
             elif cmd == "describe":

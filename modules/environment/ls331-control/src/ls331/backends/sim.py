@@ -26,8 +26,15 @@ form (gains as on the front panel):
 
 with e = setpoint - reading in K, I in repeats per minute; clipped to
 0..100 % with anti-windup. Open-loop mode (CMODE 3) outputs MOUT alone. The
-zone and AutoTune modes run the same PID here -- the simulator has to be
-plausible, not a copy of Lake Shore's firmware.
+AutoTune modes run the same PID here -- the simulator has to be plausible, not
+a copy of Lake Shore's firmware.
+
+THE ZONE TABLE. Each loop keeps its own 10-zone table (ZONE / ZONE?), all
+zones top 0 at start, like a 331 from the factory. In zone mode (CMODE 2) the
+simulator does what the manual describes: whenever the setpoint is set (or
+zone mode is switched on), the zone the setpoint falls in supplies P, I, D,
+the manual output and -- loop 1 -- the heater range. Between setpoint changes
+nothing is re-applied, so a gain changed by hand stays until the next one.
 
 THE SETPOINT RAMP. With RAMP on, the setpoint the loop uses walks from where
 it is to the commanded value at the ramp rate; RAMPST? is 1 meanwhile. SETP?
@@ -52,7 +59,7 @@ import bisect
 import random
 import time
 
-from .base import ControlSetup
+from .base import ZONE_COUNT, ControlSetup, Zone, zone_for
 
 #: integration step, seconds (the fastest time constant is ~2 s)
 _DT = 0.05
@@ -92,6 +99,8 @@ class _SimLoop:
         self.mout = 0.0
         self.integral = 0.0
         self.output = 0.0                   # percent
+        # the zone table: top 0 everywhere = unused, as from the factory
+        self.zones = [Zone() for _ in range(ZONE_COUNT)]
 
 
 class SimulatedLs331:
@@ -252,6 +261,7 @@ class SimulatedLs331:
 
     def set_setpoint(self, loop: int, value: float) -> None:
         self._loop(loop).target = round(float(value), 3)
+        self._apply_zone(loop)
 
     def read_control_setup(self, loop: int) -> ControlSetup:
         s = self._loop(loop).setup
@@ -284,6 +294,7 @@ class SimulatedLs331:
         if not 1 <= int(mode) <= 6:
             raise ValueError(f"CMODE {mode} out of range 1..6")
         self._loop(loop).mode = int(mode)
+        self._apply_zone(loop)
 
     def read_pid(self, loop: int) -> tuple[float, float, float]:
         lp = self._loop(loop)
@@ -298,6 +309,42 @@ class SimulatedLs331:
 
     def set_manual_output(self, loop: int, percent: float) -> None:
         self._loop(loop).mout = round(float(percent), 2)
+
+    # ---- the zone table ---------------------------------------------------------------
+
+    def _zone_no(self, zone: int) -> int:
+        z = int(zone)
+        if not 1 <= z <= ZONE_COUNT:
+            raise ValueError(f"zone must be 1..{ZONE_COUNT}, got {zone!r}")
+        return z
+
+    def read_zone(self, loop: int, zone: int) -> Zone:
+        zn = self._loop(loop).zones[self._zone_no(zone) - 1]
+        return Zone(zn.top_K, zn.p, zn.i, zn.d, zn.mout_pct, zn.range)
+
+    def set_zone(self, loop: int, zone: int, top_K: float, p: float, i: float,
+                 d: float, mout_pct: float, rng: int) -> None:
+        lp, z = self._loop(loop), self._zone_no(zone)
+        if not 0 <= int(rng) <= 3:
+            raise ValueError(f"zone range {rng} out of range 0..3")
+        # stored with the resolution the real backend sends
+        lp.zones[z - 1] = Zone(round(float(top_K), 3), round(float(p), 1),
+                               round(float(i), 1), round(float(d), 0),
+                               round(float(mout_pct), 2), int(rng))
+
+    def _apply_zone(self, loop: int) -> None:
+        """In zone mode: take the gains, manual output and (loop 1) heater
+        range from the zone the setpoint falls in. Nothing outside the table."""
+        lp = self.loops[loop]
+        if lp.mode != 2:
+            return
+        k = zone_for([z.top_K for z in lp.zones], lp.target)
+        if not k:
+            return
+        zn = lp.zones[k - 1]
+        lp.p, lp.i, lp.d, lp.mout = zn.p, zn.i, zn.d, zn.mout_pct
+        if loop == 1 and not self.load_fault:
+            self.range = int(zn.range)
 
     # ---- loop 1 heater --------------------------------------------------------------
 

@@ -103,6 +103,55 @@ sample cannot take room temperature, a lower ceiling
   previous one; a full poll is ~13 queries, so `poll_s` 0.5 s is about the
   fastest that makes sense on RS-232.
 
+## Zones: automatic heater range and PID by temperature
+
+The 331 has its own **zone table**, up to 10 zones per loop. Each zone has an
+upper temperature (**top**, K), **P, I, D**, a **manual output** (%) and --
+loop 1 only -- a **heater range**. Zone 1 runs from 0 K to its top, zone 2
+from there to its own top, and so on; the tops must rise, and a top of **0**
+marks an unused zone (the 331 stops reading the table there). When a loop's
+control **mode is `zone`**, the 331 picks the gains, manual output and heater
+range from the zone the **setpoint** falls in, every time the setpoint
+changes. That is how the heater range switches by itself on a He-flow
+cryostat, e.g. with the 50 ohm heater:
+
+| zone | top (K) | range | (P, I, D as tuned for that span) |
+|---|---|---|---|
+| 1 | 20 | low (0.5 W) | |
+| 2 | 80 | medium (5 W) | |
+| 3 | 325 | high (50 W) | |
+| 4..10 | 0 | (unused) | |
+
+The table lives **in the 331** and keeps working with this software stopped.
+The GUI edits the 331's own table: **Zones...** (on each loop tab, under the
+loop settings) shows both tables as the 331 holds them, the row of the zone the
+setpoint is in highlighted; **Read from 331** asks the box again, **Write to
+331** sends the edited table. Then switch the loop's mode to **Zone** (the
+dialog has a button; the loop tab's Mode box switches back). The console does
+the same: `zones 1` prints loop 1's table, `zone 1 2 80 50 20 0 0 medium`
+writes zone 2.
+
+- **Read at connect and on demand, not in the poll** (10 queries per loop):
+  at start (queries only, like everything else at start), on *Read from 331*
+  / `read_zones`, when a loop is switched to zone mode, and after every
+  write. A table edited on the front panel is seen at the next of these.
+  Status carries `zone_1` / `zone_2` (the zone the setpoint is in, 0 = none)
+  and `zones_rev` (changes whenever a table does).
+- **Refused, not clamped.** Every row is checked before any is written: zone
+  1..10, top 0..`setpoint_max_K`, P / I / D in the 331's ranges, manual
+  output up to `manual_output_max_pct`, heater range up to
+  `max_heater_range`, rising tops. A table acts later and unattended, so
+  writing something other than what was asked would be a nasty surprise.
+  Only zones that differ are sent; then the table is read back, and a zone the
+  331 did not keep is a warning.
+- **The heater limit holds in zone mode too.** A setpoint, a sweep, or
+  switching to zone mode is refused if it would land loop 1 in a zone whose
+  range is above `max_heater_range` (a table set on the front panel can hold
+  one; reading such a table warns). While the 331 reports a heater fault, a
+  zone with the heater on cannot be written to a loop in zone mode.
+- Loop 2 (the analog output) has no heater ranges; its range field is left as
+  the 331 holds it.
+
 ## Verbs (besides the universal ones)
 
 `set_setpoint {loop, setpoint_K}`, `ramp_setpoint {loop, setpoint_K,
@@ -113,7 +162,12 @@ rate_K_per_min?}`, `set_ramp_rate {loop, rate_K_per_min}`, `set_heater_range
 open_loop, autotune_pid, autotune_pi, autotune_p), `set_pid {loop, p, i, d}`,
 `set_p` / `set_i` / `set_d {loop, value}`, `set_manual_output {loop, percent}`,
 `set_control_input {loop, input}`, `stream_start` / `stream_read` /
-`stream_stop`. `loop` defaults to 1.
+`stream_stop`; the zone table: `get_zones {loop}` (the copy last read),
+`read_zones {loop}` (ask the 331 again), `set_zone {loop, zone, top_K, p, i,
+d, mout_pct, range}`, `set_zones {loop, zones: [{zone?, top_K, p, i, d,
+mout_pct, range}, ...]}` -- each replies with the table `{loop, mode,
+setpoint_K, zones: [...], used, active_zone, read_at, zones_rev}` (the writes
+also `written`, `mismatch`). `loop` defaults to 1.
 
 ## Files
 
@@ -124,6 +178,6 @@ src/ls331/backends/sim.py        simulated cryostat + the 331's loops (offline)
 src/ls331/backends/lakeshore331.py  the real 331 through pyvisa (the only vendor-touching file)
 src/ls331/controller.py          the brain: adopt, clamp, poll, "reached", faults, sweeps
 src/ls331/net/                   service, client, describe, protocol
-src/ls331/apps/                  GUI (one tab per loop), settings dialog, theme
+src/ls331/apps/                  GUI (one tab per loop), settings and zones dialogs, theme
 scripts/                         run_service, run_gui, ls331_console, smoke_test
 ```

@@ -19,7 +19,11 @@ pretending to regulate when the instrument cannot. Its jobs:
     fault in every status frame, `stable_1` False, and switching the heater
     back on refused while the fault lasts;
   * SWEEP a setpoint at a set pace for a fly scan with the 331's OWN ramp
-    (RAMP <loop>,1,<rate> then SETP): see ramp_setpoint().
+    (RAMP <loop>,1,<rate> then SETP): see ramp_setpoint();
+  * keep a copy of each loop's ZONE TABLE (the 331's automatic PID / heater
+    range switching in control mode "zone"), read at connect and on demand
+    -- never in the poll, it is 10 queries per loop -- and write it with the
+    same limits as the single setters: see get_zones() .. set_zones().
 
 What it deliberately does NOT do at start: change anything. It ADOPTS both
 setpoints, the control inputs, modes, PID gains, ramps, manual outputs and the
@@ -52,7 +56,8 @@ import time
 from dataclasses import dataclass, field
 
 from .backends.base import (HEATER_FAULTS, RDG_INVALID, RDG_UNITS_OVER, RDG_UNITS_ZERO,
-                            ControlSetup, Ls331Backend, reading_state)
+                            ZONE_COUNT, ControlSetup, Ls331Backend, Zone, reading_state,
+                            used_zones, zone_for)
 from .config import (CONTROL_MODES, D_RANGE, HEATER_RANGES, I_RANGE, INPUTS, LOOPS,
                      MOUT_RANGE, P_RANGE, RAMP_RATE_RANGE_K_PER_MIN, SETPOINT_UNITS,
                      Config)
@@ -119,6 +124,14 @@ class Status:
     ramp_id_2: int = 0
     output_2_on: bool = False
     output_2_pct: float = _NAN
+    # the zone tables: which zone each loop's SETPOINT falls in (1..10; 0 =
+    # none: an empty table, the setpoint above the last zone, or the table not
+    # read yet). The table itself is NOT in the status frame (60 numbers per
+    # loop); a client fetches it with get_zones and re-fetches when
+    # zones_rev changes (it counts every change of either table).
+    zone_1: int = 0
+    zone_2: int = 0
+    zones_rev: int = 0
     # the live envelope
     setpoint_min_K: float = _NAN
     setpoint_max_K: float = _NAN
@@ -227,6 +240,35 @@ def _mode_index(mode) -> int:
     return n
 
 
+def _zone_no(zone) -> int:
+    try:
+        f = float(zone)
+    except (TypeError, ValueError):
+        raise ValueError(f"zone must be 1..{ZONE_COUNT}, got {zone!r}") from None
+    z = int(f) if math.isfinite(f) else 0
+    if not 1 <= z <= ZONE_COUNT or z != f:
+        raise ValueError(f"zone must be 1..{ZONE_COUNT}, got {zone!r}")
+    return z
+
+
+def _range_name(r: int) -> str:
+    return HEATER_RANGES[r] if 0 <= int(r) < len(HEATER_RANGES) else str(r)
+
+
+#: two zone rows are "the same" within the resolution the 331 stores them in
+#: (top 0.001 K, P / I 0.1, D 1 %, manual output 0.01 %)
+_ZONE_TOL = (0.0015, 0.051, 0.051, 0.51, 0.006)
+
+
+def _same_zone(a: Zone, b: Zone, loop: int) -> bool:
+    va = (a.top_K, a.p, a.i, a.d, a.mout_pct)
+    vb = (b.top_K, b.p, b.i, b.d, b.mout_pct)
+    if any(abs(x - y) > tol for x, y, tol in zip(va, vb, _ZONE_TOL)):
+        return False
+    # loop 2 has no heater ranges: the 331 ignores the field there
+    return loop != 1 or int(a.range) == int(b.range)
+
+
 def _mode_name(n: int) -> str:
     return CONTROL_MODES[n - 1] if 1 <= int(n) <= len(CONTROL_MODES) else ""
 
@@ -253,6 +295,11 @@ class Ls331Controller:
         # (one message per bad stretch, see poll_once)
         self._rdg_bad = {i: False for i in INPUTS}
         self._loops = {n: _LoopState() for n in LOOPS}
+        # each loop's zone table as last READ from the 331 (None = not read);
+        # _zones_rev counts every change, so a GUI knows when to fetch again
+        self._zones: dict[int, list | None] = {n: None for n in LOOPS}
+        self._zones_at: dict[int, float | None] = {n: None for n in LOOPS}
+        self._zones_rev = 0
         self._range = 0
         self._fault = 0
         self._readings = 0
@@ -298,12 +345,25 @@ class Ls331Controller:
                 self._loops[2].on = l2
                 self._fault = fault
                 self._connected = True
+            # The zone tables (queries only). NOT fatal: the service must come
+            # up and adopt a regulating 331 even if its zone table cannot be
+            # read (a firmware that answers ZONE? differently, a slow link).
+            zone_msgs = []
+            for n in LOOPS:
+                try:
+                    zone_msgs += self._read_zone_table(n)
+                except Exception as exc:
+                    zone_msgs.append(f"loop {n}: could not read the zone table "
+                                     f"({type(exc).__name__}: {exc}); 'Read from 331' "
+                                     "in the Zones dialog tries again")
         st = self.status()
         self._emit("info", f"connected: {self._idn}; adopted loop 1 = input "
                            f"{st.input_1} at {sps[1]:g} {st.units_1 or '?'}, "
                            f"{st.mode_1 or '?'}, heater {st.heater_range or '?'}; loop 2 = "
                            f"input {st.input_2} at {sps[2]:g} {st.units_2 or '?'}, output "
                            f"{'ON' if st.output_2_on else 'off'} (nothing commanded)")
+        for msg in zone_msgs:
+            self._emit("warn", msg)
         if fault:
             self._emit("error", f"HEATER FAULT at start: {HEATER_FAULTS.get(fault, fault)} "
                                 "on loop 1 (HTRST); loop 1 is NOT regulating")
@@ -391,6 +451,7 @@ class Ls331Controller:
         value, clamped = _clamp(_finite(setpoint_K, "setpoint_K"), *self.setpoint_limits())
         with self._hw:
             self._require_kelvin(n)
+            self._require_zone_within_cap(n, value, value)
             self.backend.set_setpoint(n, value)
             with self._lock:                # setpoint + flag reset: ONE section
                 lp = self._loops[n]
@@ -457,6 +518,11 @@ class Ls331Controller:
         r_min = round(r_min, 1)
         with self._hw:
             self._require_kelvin(n)
+            with self._lock:
+                here = self._loops[n].sp
+            # a sweep passes through every zone between here and the target
+            lo = min(value, here) if math.isfinite(here) else value
+            self._require_zone_within_cap(n, lo, max(value, lo))
             self.backend.set_ramp(n, True, r_min)
             self.backend.set_setpoint(n, value)
             with self._lock:                # setpoint, flag, sweep: ONE section
@@ -571,14 +637,37 @@ class Ls331Controller:
     # ---- commands: loop settings ------------------------------------------------------
 
     def set_mode(self, loop: int, mode) -> None:
+        """Loop `n`'s control mode (CMODE). Switching to "zone" first re-reads
+        the loop's zone table (it may have been edited on the front panel) and
+        is refused if the zone of the present setpoint would put the heater
+        above limits.max_heater_range -- in zone mode the 331 sets the range
+        itself, from the table."""
         n, m = _loop_no(loop), _mode_index(mode)
+        msgs = []
         with self._hw:
             self._require_connected()
+            if m == 2:
+                msgs = self._read_zone_table(n)
+                with self._lock:
+                    sp = self._loops[n].sp
+                if math.isfinite(sp):
+                    self._require_zone_within_cap(n, sp, sp, mode=2)
             self.backend.set_mode(n, m)
             with self._lock:
                 self._loops[n].mode = m
                 self._loops[n].band.reset()
+                zones = self._zones[n] or []
+                k = zone_for([z.top_K for z in zones], self._loops[n].sp)
+        for msg in msgs:
+            self._emit("warn", msg)
         self._emit("info", f"loop {n} mode -> {_mode_name(m)}")
+        if m == 2:
+            if not used_zones([z.top_K for z in zones]):
+                self._emit("warn", f"loop {n} is in zone mode but its zone table is EMPTY "
+                                   "(every top 0): the 331 keeps the gains it has")
+            elif not k:
+                self._emit("warn", f"loop {n} is in zone mode but its setpoint is above the "
+                                   "last zone of the table")
 
     def set_pid(self, loop: int, p: float, i: float, d: float) -> None:
         n = _loop_no(loop)
@@ -656,6 +745,288 @@ class Ls331Controller:
         self._emit("info", f"loop {n} controls on input {s} (setpoint in K)"
                    + ("" if cur.units == 1 else f"; units were {_units_name(cur.units)}"))
 
+    # ---- the zone table ----------------------------------------------------------------
+    #
+    # WHAT IT IS. In control mode "zone" (CMODE 2) the 331 itself picks P, I,
+    # D, the manual output and -- loop 1 -- the heater range from a table of
+    # up to 10 zones, by the zone the SETPOINT falls in, each time the setpoint
+    # changes. That is how a cryostat gets "low range below 20 K, medium up to
+    # 80 K, high above" without anyone touching the heater range: the table
+    # lives in the 331 and works with the software stopped.
+    #
+    # WHAT THE BRAIN DOES. It keeps a copy of each table, read at connect, on
+    # demand (read_zones) and when a loop is switched to zone mode -- never in
+    # the poll (10 queries per loop). Writes go through the same envelope as
+    # the single setters, but are REFUSED rather than clamped: a table is a
+    # plan that acts later, unattended, so writing something other than what
+    # was asked would be a surprise found out at 3 a.m. After writing, the
+    # table is read back, so what is shown is what the 331 holds.
+
+    def get_zones(self, loop: int = 1) -> dict:
+        """The zone table of `loop` as last read from the 331 (no hardware)."""
+        n = _loop_no(loop)
+        with self._lock:
+            return self._zone_reply(n)
+
+    def read_zones(self, loop: int = 1) -> dict:
+        """Read `loop`'s zone table from the 331 now (10 queries) and return it."""
+        n = _loop_no(loop)
+        with self._hw:
+            self._require_connected()
+            msgs = self._read_zone_table(n)
+        for msg in msgs:
+            self._emit("warn", msg)
+        return self.get_zones(n)
+
+    def set_zone(self, loop: int, zone: int, top_K: float, p: float, i: float, d: float,
+                 mout_pct: float = 0.0, range=None) -> dict:
+        """Write ONE zone of `loop`'s table, then read it back. `range` is the
+        heater range used inside the zone (loop 1: off/low/medium/high or 0..3;
+        ignored for loop 2). Refused (nothing written) when a value is outside
+        the limits, or when the new top would break the rising order with its
+        neighbours. Returns the table as get_zones does."""
+        n = _loop_no(loop)
+        row = {"zone": zone, "top_K": top_K, "p": p, "i": i, "d": d,
+               "mout_pct": mout_pct, "range": range}
+        return self._write_zones(n, [row], whole_table=False)
+
+    def set_zones(self, loop: int, zones) -> dict:
+        """Write several zones of `loop` at once (the GUI's "Write to 331"):
+        `zones` is a list of dicts {zone?, top_K, p, i, d, mout_pct, range};
+        a row without "zone" is zone (its position + 1). EVERY row is checked
+        before ANY is written, the used part of the resulting table must rise,
+        and only rows that differ from the 331's are sent. Then the whole table
+        is read back."""
+        n = _loop_no(loop)
+        if not isinstance(zones, (list, tuple)) or not zones:
+            raise ValueError("zones must be a non-empty list of zone rows")
+        if len(zones) > ZONE_COUNT:
+            raise ValueError(f"at most {ZONE_COUNT} zones, got {len(zones)}")
+        rows = []
+        for j, z in enumerate(zones):
+            if not isinstance(z, dict):
+                raise ValueError(f"zone row {j + 1} must be an object, got {z!r}")
+            rows.append(dict(z, zone=z.get("zone", j + 1)))
+        return self._write_zones(n, rows, whole_table=True)
+
+    def _write_zones(self, n: int, rows: list, whole_table: bool) -> dict:
+        written, mismatch, msgs = [], [], []
+        with self._hw:
+            self._require_connected()
+            with self._lock:
+                table = list(self._zones[n]) if self._zones[n] is not None else None
+            if table is None:
+                # never read (it failed at connect): read it now -- the order
+                # check and the "send only what differs" rule need it
+                msgs += self._read_zone_table(n)
+                with self._lock:
+                    table = list(self._zones[n])
+            new = list(table)
+            wanted = {}
+            for row in rows:
+                k = _zone_no(row.get("zone"))
+                if k in wanted:
+                    raise ValueError(f"zone {k} given twice")
+                wanted[k] = self._checked_zone(n, k, row, table[k - 1])
+                new[k - 1] = wanted[k]
+            tops = [z.top_K for z in new]
+            self._check_rising(tops, None if whole_table else next(iter(wanted)))
+            if n == 1:
+                self._refuse_zone_on_fault(n, list(wanted.values()))
+            # --- every check passed: only now is anything written -------------
+            for k in sorted(wanted):
+                if not _same_zone(wanted[k], table[k - 1], n):
+                    z = wanted[k]
+                    self.backend.set_zone(n, k, z.top_K, z.p, z.i, z.d, z.mout_pct, z.range)
+                    written.append(k)
+            # read back: the table shown must be the one the 331 holds
+            if whole_table:
+                msgs += self._read_zone_table(n)
+            for k in written if not whole_table else ():
+                self._store_zone(n, k, self.backend.read_zone(n, k))
+            with self._lock:
+                held = list(self._zones[n])
+            for k, z in wanted.items():
+                if not _same_zone(z, held[k - 1], n):
+                    mismatch.append(k)
+        used = used_zones(tops)
+        if written:
+            self._emit("info", f"loop {n} zone table: wrote zone"
+                               f"{'s' if len(written) > 1 else ''} "
+                               f"{', '.join(str(k) for k in written)} (read back)")
+        else:
+            self._emit("info", f"loop {n} zone table: nothing to write, the 331 already "
+                               "holds these zones")
+        for k in mismatch:
+            self._emit("warn", f"loop {n} zone {k}: the 331 holds {held[k - 1]}, not what "
+                               f"was written ({wanted[k]}) -- check it on the front panel")
+        later = [k for k in range(used + 2, ZONE_COUNT + 1) if tops[k - 1] > 0]
+        if later:
+            msgs.append(f"loop {n} zone table: zone {used + 1} is unused (top 0), so the "
+                        f"331 ignores zone{'s' if len(later) > 1 else ''} "
+                        f"{', '.join(str(k) for k in later)} after it")
+        for msg in dict.fromkeys(msgs):      # once each, in order
+            self._emit("warn", msg)
+        reply = self.get_zones(n)
+        reply["written"] = written
+        reply["mismatch"] = mismatch
+        return reply
+
+    def _checked_zone(self, n: int, k: int, row: dict, current: Zone) -> Zone:
+        """One requested zone row, checked against the limits; REFUSED (an
+        exception, nothing written) rather than clamped."""
+        def num(key, what):
+            if row.get(key) is None:
+                raise ValueError(f"zone {k}: {what} ({key}) is missing")
+            return _finite(row[key], f"zone {k} {what}")
+
+        top = num("top_K", "top")
+        lim = self.cfg.limits
+        _, sp_hi = self.setpoint_limits()
+        if top < 0:
+            raise ValueError(f"zone {k}: top {top:g} K is negative (0 = unused zone)")
+        if top > sp_hi + 1e-9:
+            raise RuntimeError(f"zone {k}: top {top:g} K is above the setpoint limit "
+                               f"{sp_hi:g} K (limits.setpoint_max_K)")
+        gains = []
+        for key, what, (lo, hi) in (("p", "P", P_RANGE), ("i", "I", I_RANGE),
+                                    ("d", "D", D_RANGE)):
+            v = num(key, what)
+            if not lo - 1e-9 <= v <= hi + 1e-9:
+                raise ValueError(f"zone {k}: {what} {v:g} is outside the 331's "
+                                 f"{lo:g}..{hi:g}")
+            gains.append(v)
+        mo = num("mout_pct", "manual output")
+        mo_hi = min(MOUT_RANGE[1], max(MOUT_RANGE[0], float(lim.manual_output_max_pct)))
+        if not MOUT_RANGE[0] <= mo <= mo_hi + 1e-9:
+            raise RuntimeError(f"zone {k}: manual output {mo:g} % is outside 0..{mo_hi:g} % "
+                               "(limits.manual_output_max_pct)")
+        if n == 1:
+            if row.get("range") is None:
+                raise ValueError(f"zone {k}: the heater range (range) is missing")
+            rng = _range_index(row["range"])
+            cap = self.max_range_index()
+            if rng > cap:
+                # REFUSED, not capped (set_heater_range caps with a warning):
+                # the table acts later and unattended, so a silently lowered
+                # range would only be found out when the stage does not warm
+                raise RuntimeError(f"zone {k}: heater range {HEATER_RANGES[rng]} is above "
+                                   f"limits.max_heater_range ({HEATER_RANGES[cap]})")
+        else:
+            # loop 2 (the analog output) has no ranges; the 331 ignores the
+            # field, so the value it holds is sent back unchanged # VERIFY
+            rng = int(current.range) if 0 <= int(current.range) <= 3 else 0
+        return Zone(top_K=round(top, 3), p=round(gains[0], 1), i=round(gains[1], 1),
+                    d=float(round(gains[2])), mout_pct=round(mo, 2), range=rng)
+
+    @staticmethod
+    def _check_rising(tops, only: int | None) -> None:
+        """The used zones (up to the first top of 0) must have RISING tops: the
+        331 takes zone k as (top of zone k-1, top of zone k]. `only` = check
+        just the pairs that touch that zone, so a single-zone write is not
+        blocked by an untidy row elsewhere in a table made on the front panel."""
+        used = used_zones(tops)
+        for k in range(2, used + 1):
+            if only is not None and only not in (k - 1, k):
+                continue
+            if not tops[k - 1] > tops[k - 2]:
+                raise ValueError(f"zone {k}'s top {tops[k - 1]:g} K is not above zone "
+                                 f"{k - 1}'s top {tops[k - 2]:g} K: the tops must rise from "
+                                 "zone 1 upwards (a top of 0 = unused, ends the table)")
+
+    def _refuse_zone_on_fault(self, n: int, zones) -> None:
+        """Caller holds _hw. In zone mode a zone with a heater range other than
+        off may switch the heater on (# VERIFY whether the 331 applies an edited
+        zone at once or only at the next setpoint change): refused while the
+        331 reports a heater fault, exactly like set_heater_range."""
+        with self._lock:
+            in_zone_mode = self._loops[n].mode == 2
+        if not in_zone_mode or not any(z.range > 0 for z in zones):
+            return
+        fault = int(self.backend.read_heater_status())
+        if fault:
+            raise RuntimeError(f"refusing to write a zone with the heater on while loop 1 is "
+                               f"in zone mode: the 331 reports a heater fault "
+                               f"({HEATER_FAULTS.get(fault, fault)}). Check the heater first.")
+
+    def _require_zone_within_cap(self, n: int, lo: float, hi: float,
+                                 mode: int | None = None) -> None:
+        """Caller holds _hw. In zone mode the 331 sets the heater range from
+        the table, so limits.max_heater_range must hold there too: refuse a
+        setpoint (or a sweep across lo..hi) that lands in a loop 1 zone whose
+        range is above the cap. Uses the table as last read."""
+        if n != 1:
+            return
+        with self._lock:
+            m = self._loops[n].mode if mode is None else mode
+            zones = list(self._zones[n] or [])
+        if m != 2 or not zones:
+            return
+        cap = self.max_range_index()
+        bottom = -1.0                       # zone 1 starts at (and includes) 0 K
+        for k in range(1, used_zones([z.top_K for z in zones]) + 1):
+            z = zones[k - 1]
+            # zone k covers (bottom, top]: does lo..hi touch it?
+            if z.range > cap and lo <= z.top_K and hi > bottom:
+                raise RuntimeError(
+                    f"refused: loop 1 is in zone mode and zone {k} (up to {z.top_K:g} K) "
+                    f"would switch the heater to {_range_name(z.range)}, above "
+                    f"limits.max_heater_range ({HEATER_RANGES[cap]}). Change the zone "
+                    "table (Zones...) or the limit.")
+            bottom = z.top_K
+
+    def _read_zone_table(self, n: int) -> list:
+        """Caller holds _hw. Read all 10 zones of loop `n` and store them;
+        returns warnings about what was found (the caller emits them)."""
+        rows = [self.backend.read_zone(n, k) for k in range(1, ZONE_COUNT + 1)]
+        with self._lock:
+            if rows != self._zones[n]:
+                self._zones_rev += 1
+            self._zones[n] = rows
+            self._zones_at[n] = time.time()
+        msgs = []
+        tops = [z.top_K for z in rows]
+        try:
+            self._check_rising(tops, None)
+        except ValueError as exc:
+            msgs.append(f"loop {n} zone table as read from the 331: {exc}")
+        if n == 1:
+            cap = self.max_range_index()
+            over = [k for k in range(1, used_zones(tops) + 1) if rows[k - 1].range > cap]
+            if over:
+                msgs.append(f"loop 1 zone table: zone{'s' if len(over) > 1 else ''} "
+                            f"{', '.join(str(k) for k in over)} use a heater range above "
+                            f"limits.max_heater_range ({HEATER_RANGES[cap]}); setpoints in "
+                            "them are refused while loop 1 is in zone mode")
+        return msgs
+
+    def _store_zone(self, n: int, k: int, z: Zone) -> None:
+        with self._lock:
+            rows = list(self._zones[n])
+            if rows[k - 1] != z:
+                self._zones_rev += 1
+            rows[k - 1] = z
+            self._zones[n] = rows
+
+    def _zone_reply(self, n: int) -> dict:
+        """Caller holds _lock. The wire shape of one loop's table."""
+        lp = self._loops[n]
+        rows = self._zones[n]
+        tops = [z.top_K for z in rows] if rows else []
+        return {
+            "loop": n,
+            "mode": _mode_name(lp.mode),
+            "setpoint_K": lp.sp if math.isfinite(lp.sp) else None,   # JSON has no NaN
+            "zones": [] if rows is None else [
+                {"zone": k, "top_K": z.top_K, "p": z.p, "i": z.i, "d": z.d,
+                 "mout_pct": z.mout_pct, "range": _range_name(z.range)}
+                for k, z in enumerate(rows, start=1)],
+            "used": used_zones(tops),
+            "active_zone": zone_for(tops, lp.sp) if rows else 0,
+            "read_at": self._zones_at[n],
+            "zones_rev": self._zones_rev,
+        }
+
     # ---- the stream (fly scans) ------------------------------------------------------
 
     def stream_start(self) -> int:
@@ -711,6 +1082,11 @@ class Ls331Controller:
             st.heater_1_pct = self._loops[1].output_pct
             st.output_2_on = self._loops[2].on
             st.output_2_pct = self._loops[2].output_pct
+            for n in LOOPS:
+                rows = self._zones[n]
+                setattr(st, f"zone_{n}", zone_for([z.top_K for z in rows], self._loops[n].sp)
+                        if rows else 0)
+            st.zones_rev = self._zones_rev
         return st
 
     # ---- settings (Settings dialog / wire use these) ----------------------------------
@@ -873,7 +1249,10 @@ class Ls331Controller:
                     events.append(("info", "heater fault cleared"))
                 self._fault = fault
                 if self._range > 0 and r["range"] == 0 and not fault:
-                    events.append(("warn", "the heater range went to OFF (front panel?)"))
+                    # in zone mode the 331 itself sets the range from the table
+                    why = ("zone table, or front panel?" if self._loops[1].mode == 2
+                           else "front panel?")
+                    events.append(("warn", f"the heater range went to OFF ({why})"))
                 self._range = r["range"]
                 self._loops[1].on = r["range"] > 0
                 self._loops[1].output_pct = r["htr"]

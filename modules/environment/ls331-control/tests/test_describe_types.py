@@ -37,14 +37,29 @@ def test_enums_cover_every_value_status_can_show():
         ctrl.shutdown()
 
 
-def test_flags_are_bools_and_no_indicator_is_an_int():
-    ctrl, _ = _brain()
+def test_flags_are_bools_and_int_indicators_are_bounded():
+    """The only int indicators are the zone numbers, and they declare their
+    range: scan-core stores a bounded int narrowly and STOPS a scan on a value
+    outside it (developer notes 4b), so the bounds must cover every value the
+    status can show -- 0 (no zone) .. 10."""
+    ctrl, sim = _brain()
     try:
         p = {d["id"]: d for d in build_manifest(ctrl)["parameters"]}
         for flag in ("stable_1", "stable_2", "ramping_1", "ramping_2", "connected",
                      "ramp_on_1", "output_2"):
             assert p[flag]["type"] == "bool", flag
-        assert not [d["id"] for d in p.values()
-                    if d["kind"] == "indicator" and d["type"] == "int"]
+        ints = sorted(d["id"] for d in p.values()
+                      if d["kind"] == "indicator" and d["type"] == "int")
+        assert ints == ["zone_1", "zone_2"]
+        for k in ints:
+            assert (p[k]["min"], p[k]["max"]) == (0, 10)
+        # a full table with the setpoint in the top zone: 10, inside the bounds
+        ctrl.set_zones(1, [{"top_K": 10.0 * (j + 1), "p": 50, "i": 20, "d": 0,
+                            "mout_pct": 0, "range": "low"} for j in range(10)])
+        ctrl.set_setpoint(1, 95.0)
+        assert ctrl.status().zone_1 == 10
+        ctrl.set_setpoint(1, 200.0)                  # above the table
+        assert ctrl.status().zone_1 == 0
+        assert isinstance(ctrl.status().zone_2, int)
     finally:
         ctrl.shutdown()
