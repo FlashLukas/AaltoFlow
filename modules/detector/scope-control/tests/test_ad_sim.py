@@ -165,3 +165,54 @@ def test_describe_has_generator_and_supplies(ad):
     assert sorted(missing) == sorted(f"supply_{k}_meas_{u}" for k in ("vplus", "vminus")
                                      for u in ("V", "A")), missing
     assert "monitor_usb_monitor_temperature_c" in ids
+
+
+def _guard_would_fire(desc: dict, asked: float) -> bool:
+    """scan-core's clamp guard (scan_core/manifest.py _clamp_guard), reduced
+    to its decision: when the echo sits on another value it re-reads describe
+    and stops the scan only if the request is OUTSIDE [min, max]."""
+    return asked < desc.get("min", float("-inf")) or asked > desc.get("max", float("inf"))
+
+
+def test_generator_amplitude_max_follows_the_offset(ad):
+    """Scan hang found in the 2026-12-03 rounded-echo audit: at +1 V offset
+    the AD2 (5 V peak) holds at most 8 Vpp, but describe advertised 10; a
+    scan asking 10 waited its whole timeout for an echo that never came. Now
+    describe's maximum IS the peak-rule limit, so scan-core's clamp guard
+    stops such a scan at once. The offset is the knob the brain KEEPS (the
+    amplitude is cut instead), so its range stays +-5 V."""
+    scope, sim, cfg, events = ad
+    gen = scope.gen
+    wait(scope, lambda s: s.get("gen_connected"))
+
+    def by():
+        return {p["id"]: p for p in build_manifest(scope)["parameters"]}
+
+    def gwait(pred):
+        t_end = time.monotonic() + 8.0
+        while time.monotonic() < t_end:
+            if pred(gen.status()):
+                return
+            time.sleep(0.02)
+        raise AssertionError(f"not reached; last {gen.status()}")
+
+    gen.set_offset("w1", 1.0)
+    gwait(lambda s: s["w1_offset_V"] == 1.0)
+    rev0 = build_manifest(scope)["revision"]
+    amp = by()["w1_amplitude"]
+    assert amp["max"] == 2 * (5.0 - 1.0)                 # not the envelope's 10
+    gen.set_amplitude("w1", 10.0)                        # above it: clamped ...
+    gwait(lambda s: s["w1_amplitude_Vpp"] == 8.0)
+    assert _guard_would_fire(by()["w1_amplitude"], 10.0)
+    gen.set_amplitude("w1", 7.5)                         # ... inside: kept exactly
+    gwait(lambda s: s["w1_amplitude_Vpp"] == 7.5 and s["w1_settled"])
+    gen.set_amplitude("w1", amp["max"])                  # the limit itself too
+    gwait(lambda s: s["w1_amplitude_Vpp"] == amp["max"] and s["w1_settled"])
+    # the offset: kept as asked (the amplitude yields), so not narrowed
+    off = by()["w1_offset"]
+    assert (off["min"], off["max"]) == (-5.0, 5.0)
+    gen.set_offset("w1", 3.0)
+    gwait(lambda s: s["w1_offset_V"] == 3.0 and s["w1_amplitude_Vpp"] == 4.0)
+    # the amplitude limit moved with it, and the revision tells clients so
+    assert by()["w1_amplitude"]["max"] == 4.0
+    assert build_manifest(scope)["revision"] != rev0

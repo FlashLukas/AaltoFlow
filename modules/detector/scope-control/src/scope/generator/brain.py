@@ -678,6 +678,43 @@ class Generator:
             return -room, room
         return -180.0, 360.0                     # phase: as a set
 
+    def level_limits(self, ch: str) -> dict:
+        """The amplitude and offset range a SET of channel `ch` keeps EXACTLY
+        as asked, given the other knob's present value. describe advertises
+        these as min/max: {"amplitude_Vpp": (lo, hi), "offset_V": (lo, hi)}.
+
+        Why not simply the envelope: `_fit` applies the PEAK RULE
+        (|offset| + amplitude/2 <= peak_max_V) on top of it and stores the
+        clamped value. A request INSIDE the envelope could thus be held as a
+        different value -- 10 Vpp asked at +1 V offset on the AD2 (5 V peak)
+        becomes 8 Vpp. Scan hang found in the 2026-12-03 rounded-echo audit:
+        scan-core waits for the echo of 10, which never comes, for the
+        control's whole timeout; its clamp guard can only fail fast when
+        describe says that 10 is out of range. So describe tells the LIVE
+        limit. It moves when the other knob moves; the derived revision
+        (describe_rev in every status frame) tells clients to re-read.
+
+          amplitude: up to 2 * (peak - |offset|) -- the same bound a sweep
+                     has (`ramp_limits`), the offset counted as it is now.
+          offset:    the offset is KEPT and the amplitude cut instead (it
+                     comes back when the offset does), so the offset only
+                     stops where even the SMALLEST amplitude no longer fits:
+                     peak - amp_min/2 (the AD2's amp_min is 0: +-peak).
+                     A DC level has no amplitude: +-peak.
+        The brain still clamps as before (a GUI user typing too much gets
+        the most that fits); only what is advertised is narrower."""
+        with self._lock:
+            wf = self._want[ch]["waveform"]
+        env = self.envelope(ch)
+        if wf == "dc":
+            amp = (float(env["amp_min_Vpp"]), float(env["amp_max_Vpp"]))   # unused for DC
+            half_min = 0.0
+        else:
+            amp = self.ramp_limits(ch, "amplitude")
+            half_min = float(env["amp_min_Vpp"]) / 2.0
+        room = max(0.0, float(env["peak_max_V"]) - half_min)
+        return {"amplitude_Vpp": amp, "offset_V": (-room, room)}
+
     def ramp_rate_limits(self, knob: str) -> tuple[float, float, float]:
         """(min, max, default) of a sweep's pace, in the knob's unit per second
         (config group `hardware`, ramp_rate_*)."""

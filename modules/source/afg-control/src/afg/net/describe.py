@@ -19,7 +19,10 @@ than most:
   * the RANGES are the brain's live envelope: the lab's limits (Settings)
     narrowed by the instrument's range for the CURRENT waveform and LOAD. A
     ramp stops at 1 MHz where a sine goes to 60 MHz; at "high-Z" the volts
-    double. Change either and min/max change.
+    double. Change either and min/max change. The AMPLITUDE's maximum also
+    follows the present offset (the peak rule, Generator.level_limits): a
+    limit a set would silently clamp inside holds a scan for its whole
+    timeout, so describe advertises only what a set keeps exactly.
   * the SHAPE follows the waveform: a DC level has no frequency or phase
     (they become read-only indicators), duty is a control only for a pulse,
     symmetry only for a ramp, amplitude not for DC. While "CH2 follows CH1"
@@ -141,6 +144,13 @@ def _channel_params(gen, ch: str, base_order: int) -> list:
     want = gen.desired(ch)
     wf = want.get("waveform", "sine")
     env = gen.envelope(ch)
+    # amplitude and offset: the range a set keeps EXACTLY, i.e. the envelope
+    # narrowed by the peak rule against the other knob's present value. With
+    # the plain envelope, 8 Vpp at +2 V offset (5 V peak) looked allowed, was
+    # stored as 6 Vpp, and a scan waited its whole timeout for an echo of 8
+    # (2026-12-03 rounded-echo audit); now scan-core's clamp guard sees 8 is
+    # out of range and stops the scan at once, saying why.
+    lev = gen.level_limits(ch)
     follows = ch == "ch2" and gen.follows()                  # frequency
     phase_follows = ch == "ch2" and gen.phase_follows()
     # the instrument's phase step (AFG1062: whole degrees). Declared, so a
@@ -192,14 +202,16 @@ def _channel_params(gen, ch: str, base_order: int) -> list:
     if wf != "dc":
         out.append(_p(f"{ch}_amplitude", f"{C} amplitude", "control", "float", unit="Vpp",
                       group=grp, order=base_order + 4, decimals=4, step=0.01, plottable=True,
-                      min=env["amp_min_Vpp"], max=env["amp_max_Vpp"],
+                      min=lev["amplitude_Vpp"][0], max=lev["amplitude_Vpp"][1],
                       read_path=[f"{ch}_amplitude_Vpp"],
                       set={"verb": "set_amplitude", "arg": "amplitude_Vpp", "extra": extra},
                       settle=settle(f"{ch}_amplitude_Vpp"), timeout_s=10.0,
                       ramp=ramp_block(gen, ch, "amplitude"),
-                      help="Peak-to-peak INTO THE LOAD SETTING (double on an open "
-                           "input when the load is 50 ohm). |offset| + amplitude/2 "
-                           "may not pass the peak limit; the amplitude stops there."))
+                      help="Peak-to-peak output voltage in Vpp, INTO THE LOAD SETTING "
+                           "(double on an open input when the load is 50 ohm). "
+                           "|offset| + amplitude/2 may not pass the peak limit, so the "
+                           "maximum DEPENDS ON THE PRESENT OFFSET: 2 x (peak limit - "
+                           "|offset|). A larger value is cut back to that."))
     else:
         out.append(_p(f"{ch}_amplitude", f"{C} amplitude", "indicator", "float",
                       unit="Vpp", group=grp, order=base_order + 4, decimals=4,
@@ -207,14 +219,16 @@ def _channel_params(gen, ch: str, base_order: int) -> list:
     out.append(_p(f"{ch}_offset", f"{C} offset" if wf != "dc" else f"{C} DC level",
                   "control", "float", unit="V", group=grp, order=base_order + 5,
                   decimals=4, step=0.01, plottable=True,
-                  min=-env["peak_max_V"], max=env["peak_max_V"],
+                  min=lev["offset_V"][0], max=lev["offset_V"][1],
                   read_path=[f"{ch}_offset_V"],
                   set={"verb": "set_offset", "arg": "offset_V", "extra": extra},
                   settle=settle(f"{ch}_offset_V"), timeout_s=10.0,
                   ramp=ramp_block(gen, ch, "offset"),
-                  help="Into the load setting. Limited so that |offset| + "
-                       "amplitude/2 stays within the peak limit (the offset stops "
-                       "there when it is the one being set)."))
+                  help="DC offset in V, into the load setting. |offset| + "
+                       "amplitude/2 may not pass the peak limit: the offset is "
+                       "KEPT and the AMPLITUDE is cut back to fit (it returns when "
+                       "the offset comes back), so the offset itself only stops "
+                       "where even the smallest amplitude no longer fits."))
     if has_freq and not phase_follows:
         out.append(_p(f"{ch}_phase", f"{C} phase", "control", "float", unit="deg",
                       group=grp, order=base_order + 6, decimals=2, step=1.0,
