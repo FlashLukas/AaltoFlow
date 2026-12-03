@@ -23,6 +23,9 @@
 # Substrate, then film: run the same file on the GGG substrate and then on the
 # film, changing only the run info (sample).
 #
+# LIGHT LEVEL: the SR830's input overloads at line 1 = 30 % (fine at 10 %);
+# this file does not set the laser amplitude, so set it before the run.
+#
 # ADJUST: the wavelength (both lines must agree), the number of loops,
 # Bmax / Bsat / points, time constants, gain, ramp rate.
 # =============================================================================
@@ -38,13 +41,13 @@ fixed:
   pem100_T.wavelength: 633.0
   superk.rf: 1
   pem100_T.retardation: 0.383
-  signaloc_2.reference: 1f
-  signaloc_2.time_constant: 64 ms         # ADJUST
-  signaloc_2.gain: 0 dB                   # ADJUST
-  sr830_2.ref_source: external
-  sr830_2.harmonic: 2
-  sr830_2.time_constant: 100 ms           # ADJUST
-  sr830_2.slope: 12 dB/oct
+  signaloc_T.reference: 1f
+  signaloc_T.time_constant: 64 ms         # ADJUST
+  signaloc_T.gain: 0 dB                   # ADJUST
+  sr830_T.ref_source: external
+  sr830_T.harmonic: 2
+  sr830_T.time_constant: 100 ms           # ADJUST
+  sr830_T.slope: 12 dB/oct
   kepco_analog.ramp_rate_current: 2.0          # A/s, ADJUST
   kepco_analog.output: 1
 
@@ -64,18 +67,18 @@ axes:
       - {start: 1.0,  stop: 2.0,  num: 11}
 
 detectors:
-  - signaloc_2.x
-  - signaloc_2.y
-  - signaloc_2.r
-  - signaloc_2.theta
-  - signaloc_2.dc
-  - signaloc_2.overload
-  - sr830_2.x
-  - sr830_2.y
-  - sr830_2.r
-  - sr830_2.theta
-  - sr830_2.aux1
-  - sr830_2.overload
+  - signaloc_T.x
+  - signaloc_T.y
+  - signaloc_T.r
+  - signaloc_T.theta
+  - signaloc_T.dc
+  - signaloc_T.overload
+  - sr830_T.x
+  - sr830_T.y
+  - sr830_T.r
+  - sr830_T.theta
+  - sr830_T.aux1
+  - sr830_T.overload
 
 hooks:
   - when: before_scan
@@ -96,7 +99,7 @@ hooks:
         - set: {superk.rf: 0}
         - delay: {seconds: 1.0}
         - record:
-            detectors: [signaloc_2.dc, signaloc_2.x, signaloc_2.y, sr830_2.x, sr830_2.y, sr830_2.aux1]
+            detectors: [signaloc_T.dc, signaloc_T.x, signaloc_T.y, sr830_T.x, sr830_T.y, sr830_T.aux1]
             name: dark
         - set: {superk.rf: 1}
         - delay: {seconds: 1.0}

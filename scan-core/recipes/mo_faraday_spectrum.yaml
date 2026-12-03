@@ -5,8 +5,8 @@
 # Beam path (Lukas, 2026-12-02): SuperK (Fianium) -> SELECT -> mirrors ->
 # lens -> sample in the gap of the small GMW magnet -> lens -> PEM ->
 # Wollaston -> balanced photoreceiver -> two lock-ins on the PEM reference:
-#   signaloc_2  Hinds Signaloc, 1f (~50 kHz): the ELLIPTICITY  (~ 2 J1(A) eta)
-#   sr830_2     Stanford SR830, 2f (~100 kHz): the ROTATION    (~ 2 J2(A) theta)
+#   signaloc_T  Hinds Signaloc, 1f (~50 kHz): the ELLIPTICITY  (~ 2 J1(A) eta)
+#   sr830_T     Stanford SR830, 2f (~100 kHz): the ROTATION    (~ 2 J2(A) theta)
 # with A = 2 pi 0.383 waves, where J0(A) = 0 (the DC carries no PEM term).
 # This is how the old program used them too (Hinds = 50k, SR830 = 100k).
 # Full description, timing and open questions:
@@ -15,8 +15,9 @@
 # Instruments (ids as on the MO PC -- CHECK them in Mission Control):
 #   superk     NKT SuperK + SELECT, AOTF line 1 = the wavelength
 #   pem100_T   the PEM after the sample (PEM T, the old "Faraday" PEM)
-#   signaloc_2 Hinds Signaloc (1f)   sr830_2  SR830 (2f, GPIB 8) -- the old
-#              program's Faraday pair (Lock-In 2 + Lock-In 4)
+#   signaloc_T Hinds Signaloc (1f)   sr830_T  SR830 (2f, GPIB 8) -- the
+#              transmission arm (_T; the Kerr arm is _R), confirmed on the
+#              rig 2026-12-03; the old program's Lock-In 2 + Lock-In 4
 #   kepco_analog  the magnet supply (instance kepco#analog: NI AO into the
 #              analog programming input; no Hall probe: the
 #              "field" is the programmed current, A = the old volts at 1 A/V)
@@ -57,9 +58,13 @@
 #      Laser emission LEFT ON; RF stays on.
 #
 # THE INTENSITY: a balanced (difference) receiver has almost no DC, so the
-# normalisation needs the SUM / monitor output. ASSUMED on SR830 AUX IN 1
-# (sr830_2.aux1) -- check the wiring; if it is elsewhere, change sr830_2.aux1 in
-# the detectors and in the dark record.
+# normalisation needs the SUM / monitor output: SR830 AUX IN 1 (sr830_T.aux1),
+# confirmed on the rig 2026-12-03. It reads NEGATIVE (-0.23 V at full light):
+# normalise by |aux1 - aux1_dark|.
+#
+# LIGHT LEVEL: the SR830's INPUT overloads at line 1 = 30 % (fine at 10 %), and
+# no SR830 setting fixes an input overload. This file does not set the laser
+# amplitude, so set it before the run (or lower the receiver gain).
 #
 # SUBSTRATE, THEN FILM: run this SAME file twice -- on the bare GGG substrate
 # (reference), then on the GGG/LuBiIG film -- changing only the run info
@@ -84,13 +89,13 @@ comment: >-
 fixed:
   superk.rf: 1                          # AOTF RF on (light out)
   pem100_T.retardation: 0.383           # waves; J0(2 pi 0.383) = 0
-  signaloc_2.reference: 1f                # 1f = ellipticity
-  signaloc_2.time_constant: 64 ms         # ADJUST; settle 6.6 tau = 0.42 s
-  signaloc_2.gain: 0 dB                   # ADJUST; X, Y, R scale with it
-  sr830_2.ref_source: external            # PEM 1f reference -> REF IN
-  sr830_2.harmonic: 2                     # 2f = rotation
-  sr830_2.time_constant: 100 ms           # ADJUST
-  sr830_2.slope: 12 dB/oct                # 99 % settle = 7 tau = 0.7 s
+  signaloc_T.reference: 1f                # 1f = ellipticity
+  signaloc_T.time_constant: 64 ms         # ADJUST; settle 6.6 tau = 0.42 s
+  signaloc_T.gain: 0 dB                   # ADJUST; X, Y, R scale with it
+  sr830_T.ref_source: external            # PEM 1f reference -> REF IN
+  sr830_T.harmonic: 2                     # 2f = rotation
+  sr830_T.time_constant: 100 ms           # ADJUST
+  sr830_T.slope: 12 dB/oct                # 99 % settle = 7 tau = 0.7 s
   kepco_analog.ramp_rate_current: 2.0          # A/s, ADJUST to what the coil takes
   kepco_analog.output: 1                       # drive the programming input
 
@@ -116,18 +121,18 @@ axes:
       - {start: 1.0,  stop: 2.0,  num: 11}
 
 detectors:
-  - signaloc_2.x                          # 1f: ellipticity
-  - signaloc_2.y
-  - signaloc_2.r
-  - signaloc_2.theta
-  - signaloc_2.dc                         # DC of the Signaloc's input
-  - signaloc_2.overload
-  - sr830_2.x                             # 2f: rotation
-  - sr830_2.y
-  - sr830_2.r
-  - sr830_2.theta
-  - sr830_2.aux1                          # receiver monitor (intensity), if wired
-  - sr830_2.overload
+  - signaloc_T.x                          # 1f: ellipticity
+  - signaloc_T.y
+  - signaloc_T.r
+  - signaloc_T.theta
+  - signaloc_T.dc                         # DC of the Signaloc's input
+  - signaloc_T.overload
+  - sr830_T.x                             # 2f: rotation
+  - sr830_T.y
+  - sr830_T.r
+  - sr830_T.theta
+  - sr830_T.aux1                          # receiver monitor (intensity), if wired
+  - sr830_T.overload
 
 hooks:
   - when: before_scan
@@ -148,7 +153,7 @@ hooks:
         - set: {superk.rf: 0}               # light off
         - delay: {seconds: 1.0}
         - record:
-            detectors: [signaloc_2.dc, signaloc_2.x, signaloc_2.y, sr830_2.x, sr830_2.y, sr830_2.aux1]
+            detectors: [signaloc_T.dc, signaloc_T.x, signaloc_T.y, sr830_T.x, sr830_T.y, sr830_T.aux1]
             name: dark
         - set: {superk.rf: 1}               # light on again
         - delay: {seconds: 1.0}

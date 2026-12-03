@@ -18,9 +18,9 @@ modules' describe that tests/test_mo_recipes.py validates against
 offline. Run it after a module's describe changes, then re-run the tests.
 
 Instance names follow the MO PC's (pem100_T = the PEM after the sample,
-signaloc_2 = the Hinds on 1f, sr830_2 = the Stanford on 2f -- the
-Faraday pair of the old program); in transmission only
-(Lukas, 2026-12-02) PEM R and the second Signaloc are not used.
+signaloc_T = the Hinds on 1f, sr830_T = the Stanford on 2f -- the
+transmission arm, named _T by Lukas on 2026-12-03); in transmission only
+(Lukas, 2026-12-02) the reflection arm (_R) is not used.
 Printed text is ASCII only (gotcha #14).
 """
 
@@ -49,8 +49,8 @@ from scan_core.lab import build_lab_registry            # noqa: E402
 SERVICES = {
     "superk": ("superk", "modules/source/superk-control", 27000, []),
     "pem100_T": ("pem100", "modules/source/pem100-control", 27004, []),
-    "signaloc_2": ("signaloc", "modules/detector/signaloc-control", 27006, []),
-    "sr830_2": ("sr830", "modules/detector/sr830-control", 27012, []),
+    "signaloc_T": ("signaloc", "modules/detector/signaloc-control", 27006, []),
+    "sr830_T": ("sr830", "modules/detector/sr830-control", 27012, []),
     # the MO PC drives the magnet supply from an NI analog output:
     # instance kepco#analog on the MO PC (slug kepco_analog)
     "kepco_analog": ("kepco", "modules/source/kepco-control", 27010, ["--driver", "analog"]),
