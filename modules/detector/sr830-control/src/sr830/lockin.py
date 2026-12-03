@@ -138,6 +138,43 @@ def _finite(value, what: str) -> float:
     return v
 
 
+# ---- "is this read-back still OUR setpoint?" (the rounded-echo rule) --------------
+#
+# Why (the Lake Shore 331 night scan, 2026-12-03): the idle re-read below
+# (refresh_settings, every settings_poll_s) copies what the SR830 REPORTS into
+# the setpoints. But the SR830 rounds what it is sent: FREQ keeps 5 digits
+# (12345.67 Hz -> 12346 Hz). The setpoint a scan waits for (freq_set_Hz,
+# settle `echoes`) then became 12346 -- never equal to the 12345.67 asked for,
+# and the scan stood still for its whole settle timeout with nothing wrong in
+# sight. So a read-back within the instrument's own rounding of our setpoint
+# is OUR setpoint, rounded by the box: the brain keeps reporting the value it
+# was asked for. A real front-panel change (a step of the knob) is bigger and
+# is still adopted.
+
+def _freq_count(hz: float) -> float:
+    """One count of the SR830's frequency setting at `hz`: 5 significant
+    digits, never finer than 0.1 mHz (12345.67 Hz -> 1 Hz, 1.234567 Hz ->
+    0.1 mHz). # VERIFY on the unit: the manual says "rounded to 5 digits or
+    0.0001 Hz, whichever is greater"."""
+    a = abs(float(hz))
+    if not math.isfinite(a) or a <= 0:
+        return 1e-4
+    return max(1e-4, 10.0 ** (math.floor(math.log10(a)) - 4))
+
+
+def _phase_apart(a: float, b: float) -> float:
+    """|a - b| in degrees on the CIRCLE: -180 and +180 are the same phase
+    (PHAS? folds -180 to +180), so they are 0 apart, not 360."""
+    d = (float(a) - float(b)) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _ours(read: float, mine: float, count: float) -> bool:
+    """True when the instrument's `read` is our setpoint `mine`, only rounded:
+    within 1.5 counts (rounding OR truncation, plus float noise)."""
+    return math.isfinite(read) and abs(read - mine) <= 1.5 * count
+
+
 def _empty_live() -> dict:
     nan = float("nan")
     return {"x": nan, "y": nan, "r": nan, "theta_deg": nan, "freq_Hz": nan,
@@ -291,9 +328,10 @@ class DspLockIn:
         self._check_idle()
         s = tables.choice(source, tables.REF_SOURCES, "reference source")
         ref = self.cfg.reference
-        ref.source = s
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            ref.source = s
+            if self._connected:
                 self.backend.set_ref_source(s == "internal")
                 if s == "internal":
                     # back from external, the oscillator sits wherever the PLL
@@ -313,9 +351,10 @@ class DspLockIn:
                              "not set (switch to internal first)")
         lo, hi = self._freq_range()
         value, clamped = _clamp(_finite(hz, "frequency"), lo, hi)
-        ref.frequency_Hz = value
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            ref.frequency_Hz = value
+            if self._connected:
                 self.backend.set_frequency(value)
                 self._read_back()
         if clamped:
@@ -330,9 +369,10 @@ class DspLockIn:
         k = int(round(_finite(n, "harmonic")))
         hi = self._harmonic_max()
         value, clamped = _clamp(k, 1, hi)
-        ref.harmonic = int(value)
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            ref.harmonic = int(value)
+            if self._connected:
                 self.backend.set_harmonic(ref.harmonic)
                 self._read_back()
         self._emit("warn" if clamped else "info",
@@ -343,9 +383,10 @@ class DspLockIn:
     def set_phase(self, deg: float) -> None:
         self._check_idle()
         value, clamped = _clamp(round(_finite(deg, "phase"), 2), -180.0, 180.0)
-        self.cfg.reference.phase_deg = value
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.reference.phase_deg = value
+            if self._connected:
                 self.backend.set_phase(value)
                 self._read_back()
         self._emit("warn" if clamped else "info",
@@ -354,9 +395,10 @@ class DspLockIn:
     def set_trigger(self, trigger: str) -> None:
         self._check_idle()
         t = tables.choice(trigger, tables.TRIGGERS, "trigger")
-        self.cfg.reference.trigger = t
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.reference.trigger = t
+            if self._connected:
                 self.backend.set_trigger(tables.TRIGGERS.index(t))
         self._emit("info", f"external trigger = {t}")
 
@@ -368,9 +410,10 @@ class DspLockIn:
         value, clamped = _clamp(_finite(volts, "sine amplitude"), lim.sine_min_V, lim.sine_max_V)
         value = round(round(value / 0.002) * 0.002, 3)
         value = min(max(value, lim.sine_min_V), lim.sine_max_V)
-        self.cfg.reference.sine_out_V = value
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.reference.sine_out_V = value
+            if self._connected:
                 self.backend.set_sine_out(value)
                 self._read_back()
         if clamped:
@@ -395,9 +438,10 @@ class DspLockIn:
 
     def _set_input(self, name: str, value: str) -> None:
         self._check_idle()
-        setattr(self.cfg.input, name, value)
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            setattr(self.cfg.input, name, value)
+            if self._connected:
                 self._push_input()
                 self._read_back()
         extra = ""
@@ -418,9 +462,10 @@ class DspLockIn:
             if tables.is_current(self.cfg.input.source):
                 v /= tables.CURRENT_PER_VOLT          # amps -> the volts-equivalent index
         i = tables.sens_index(v)
-        self.cfg.demod.sensitivity = tables.SENS_LABELS_V[i]
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.demod.sensitivity = tables.SENS_LABELS_V[i]
+            if self._connected:
                 self.backend.set_sensitivity(i)
                 self._read_back()
         self._emit("info", f"sensitivity = {tables.sens_label(i, self.cfg.input.source)}")
@@ -428,9 +473,10 @@ class DspLockIn:
     def set_reserve(self, reserve: str) -> None:
         self._check_idle()
         r = tables.choice(reserve, tables.RESERVES, "reserve")
-        self.cfg.demod.reserve = r
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.demod.reserve = r
+            if self._connected:
                 self.backend.set_reserve(tables.RESERVES.index(r))
                 self._read_back()       # the reserve can move the time constant
         self._emit("info", f"reserve = {r}")
@@ -453,9 +499,10 @@ class DspLockIn:
             i = tables.TC_LONG_FIRST_INDEX - 1
             note = (f" (the SR830 allows at most {tables.TC_LABELS[i]} above "
                     f"{tables.TC_LONG_MAX_FREQ_HZ:g} Hz detection frequency)")
-        self.cfg.demod.time_constant = tables.TC_LABELS[i]
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.demod.time_constant = tables.TC_LABELS[i]
+            if self._connected:
                 self.backend.set_time_constant(i)
                 self._read_back()
         if note:
@@ -469,9 +516,10 @@ class DspLockIn:
         if isinstance(slope, (int, float)) and not isinstance(slope, bool):
             s = f"{int(slope)} dB/oct"                 # 24 -> "24 dB/oct"
         s = tables.choice(s, tables.SLOPES, "slope")
-        self.cfg.demod.slope = s
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.demod.slope = s
+            if self._connected:
                 self.backend.set_slope(tables.SLOPES.index(s))
                 self._read_back()
         self._emit("info", f"slope = {s} (filter order {tables.slope_order(s)})")
@@ -479,9 +527,10 @@ class DspLockIn:
     def set_sync_filter(self, on) -> None:
         self._check_idle()
         on = _parse_bool(on)
-        self.cfg.demod.sync_filter = on
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.demod.sync_filter = on
+            if self._connected:
                 self.backend.set_sync(on)
         note = ""
         if on and self._detect_hz() >= tables.TC_LONG_MAX_FREQ_HZ:
@@ -499,9 +548,10 @@ class DspLockIn:
         value, clamped = _clamp(_finite(volts, "aux out voltage"),
                                 lim.aux_out_min_V, lim.aux_out_max_V)
         value = round(value, 3)                         # the SR830 sets the nearest mV
-        self.cfg.aux_out.set(k - 1, value)
-        if self._connected:
-            with self._hw:
+        # setpoint AND instrument under _hw: no lost update (refresh_settings)
+        with self._hw:
+            self.cfg.aux_out.set(k - 1, value)
+            if self._connected:
                 self.backend.set_aux_out(k, value)
         if clamped:
             self._emit("warn", f"aux out {k} clamped to {value:+.3f} V "
@@ -995,11 +1045,17 @@ class DspLockIn:
                                tables.COUPLINGS.index(inp.coupling),
                                tables.LINE_FILTERS.index(inp.line_filter))
 
-    def _adopt(self, st: dict) -> None:
+    def _adopt(self, st: dict, keep_ours: bool = False) -> None:
         """Copy the instrument's settings into cfg and the read-back (with _hw
         held). Nothing is clamped or written: a value outside [limits] is
         ADOPTED as it is, with a warning -- the limits guard what WE send, they
-        are not a reason to change what someone else set."""
+        are not a reason to change what someone else set.
+
+        keep_ours=True (the idle re-read, refresh_settings): a frequency,
+        phase, SINE OUT or AUX OUT the SR830 reports within its own rounding
+        of the setpoint we hold is OUR setpoint -- keep the value we were
+        asked for (see _ours above: the rounded-echo scan hang). At start
+        (keep_ours=False) everything is adopted as found."""
         ref, inp, dem = self.cfg.reference, self.cfg.input, self.cfg.demod
         ref.source = "internal" if st["internal"] else "external"
         f = float(st["freq_Hz"])
@@ -1007,12 +1063,20 @@ class DspLockIn:
         # unlocked). Keep it as the setpoint anyway when it is sensible, so a
         # later switch to internal continues at the frequency the experiment ran.
         if math.isfinite(f) and f > 0:
-            ref.frequency_Hz = f
+            if not (keep_ours and _ours(f, ref.frequency_Hz, _freq_count(ref.frequency_Hz))):
+                ref.frequency_Hz = f
         ref.harmonic = int(st["harmonic"])
-        ref.phase_deg = round(float(st["phase_deg"]), 2)
+        ph = round(float(st["phase_deg"]), 2)
+        # 0.01 deg steps; on the circle, so the -180 we were asked for and
+        # the +180 PHAS? reports for it are the same setting
+        if not (keep_ours and _phase_apart(ph, ref.phase_deg) <= 0.015):
+            ref.phase_deg = ph
         ref.trigger = _pick(tables.TRIGGERS, st["trigger"], "RSLP?")
-        # rounded like the setters round them, so the *_set echo keys match
-        ref.sine_out_V = round(float(st["sine_out_V"]), 3)
+        # rounded like the setters round them, so the *_set echo keys match;
+        # SINE OUT moves in 2 mV steps, so 1.5 mV apart is still ours
+        sine = round(float(st["sine_out_V"]), 3)
+        if not (keep_ours and _ours(sine, ref.sine_out_V, 0.001)):
+            ref.sine_out_V = sine
         inp.source = _pick(tables.INPUT_SOURCES, st["source"], "ISRC?")
         inp.ground = _pick(tables.GROUNDS, st["ground"], "IGND?")
         inp.coupling = _pick(tables.COUPLINGS, st["coupling"], "ICPL?")
@@ -1023,10 +1087,13 @@ class DspLockIn:
         dem.slope = _pick(tables.SLOPES, st["slope"], "OFSL?")
         dem.sync_filter = bool(st["sync"])
         for k, v in enumerate(list(st["aux_out_V"])[:4]):
-            self.cfg.aux_out.set(k, round(float(v), 3))
+            aux = round(float(v), 3)
+            # 1 mV steps: within 1.5 mV it is the value we set
+            if not (keep_ours and _ours(aux, self.cfg.aux_out.get(k), 0.001)):
+                self.cfg.aux_out.set(k, aux)
         self._rb = {"sens": int(st["sens"]), "reserve": int(st["reserve"]),
                     "tc": int(st["tc"]), "slope": int(st["slope"]),
-                    "phase_deg": ref.phase_deg, "harmonic": ref.harmonic,
+                    "phase_deg": ph, "harmonic": ref.harmonic,
                     "sine_out_V": float(st["sine_out_V"])}
         # Say so when the front panel is outside OUR envelope -- but leave it.
         lim = self.cfg.limits
@@ -1061,6 +1128,15 @@ class DspLockIn:
         get_config + status. So the service re-reads every few seconds while
         idle (poll_once) and before every get_config (net/service.py).
 
+        Two rules keep it from fighting a scan (the rounded-echo audit,
+        2026-12-03): (1) the SR830's ROUNDING of our setpoint is not a change
+        (_adopt keep_ours, see _ours); (2) every setter writes its setpoint
+        under _hw together with the instrument. Before, a setter wrote the
+        setpoint first and only then waited for _hw: a re-read holding _hw
+        at that moment read the OLD value from the box and put it back over
+        the new setpoint -- the box got the new value, the status kept
+        showing the old one, and a scan waiting for its echo never moved on.
+
         Reads only, never writes. Skipped (returns []) when not connected,
         while an auto function runs (the SR830 must not be queried then) and
         while an acquisition runs (settings do not change mid-measurement, and
@@ -1072,7 +1148,9 @@ class DspLockIn:
                 if self._auto is not None or self._acq is not None:
                     return []
             before = self._settings_view()
-            self._adopt(self.backend.read_state())
+            # keep_ours: the SR830's rounding of OUR setpoint is no front-panel
+            # change (the rounded-echo scan hang, see _ours)
+            self._adopt(self.backend.read_state(), keep_ours=True)
             after = self._settings_view()
             self._settings_t = self._clock()
         changes = [f"{k} {before[k]} -> {after[k]}" for k in after if before.get(k) != after[k]]
