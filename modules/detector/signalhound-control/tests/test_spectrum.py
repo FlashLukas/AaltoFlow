@@ -69,6 +69,31 @@ def test_start_or_stop_alone_keeps_the_other_end(sa):
         sa.set_start(2.5e9)                                # above the stop: refused
 
 
+def test_one_end_closer_than_the_minimum_span_is_refused_and_described(sa):
+    """2026-12-03 rounded-echo audit: start = stop - 50 Hz used to be widened
+    about its midpoint to stop - 75 Hz (and the stop moved too) while describe
+    allowed the whole band -- a scan settling on start_Hz waited out its whole
+    timeout. Now the refusal is immediate and describe's limits follow the
+    other end, so scan-core's clamp guard would fire as well."""
+    from signalhound.net.describe import build_manifest
+    ms = sa.cfg.limits.min_span_Hz
+    sa.set_start_stop(0.5e9, 1.0e9)
+    with pytest.raises(ValueError, match="minimum span"):
+        sa.set_start(1.0e9 - ms / 2)
+    with pytest.raises(ValueError, match="minimum span"):
+        sa.set_stop(0.5e9 + ms / 2)
+    st = sa.status()                                       # nothing moved
+    assert st.start_Hz == pytest.approx(0.5e9) and st.stop_Hz == pytest.approx(1.0e9)
+    ids = {p["id"]: p for p in build_manifest(sa)["parameters"]}
+    assert ids["start"]["max"] * 1e9 == pytest.approx(1.0e9 - ms)
+    assert ids["stop"]["min"] * 1e9 == pytest.approx(0.5e9 + ms)
+    assert ids["start"]["min"] * 1e9 == pytest.approx(sa.freq_range()[0])
+    assert ids["stop"]["max"] * 1e9 == pytest.approx(sa.freq_range()[1])
+    sa.set_start(1.0e9 - ms)                               # exactly the limit: echoed
+    assert sa.status().start_Hz == pytest.approx(1.0e9 - ms, abs=1.0)
+    assert sa.status().stop_Hz == pytest.approx(1.0e9, abs=1.0)
+
+
 def test_describe_offers_start_and_stop():
     from signalhound.net.describe import build_manifest
     from signalhound.sim_system import build_sim_system

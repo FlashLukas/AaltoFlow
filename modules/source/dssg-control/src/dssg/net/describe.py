@@ -139,9 +139,13 @@ def build_manifest(synth) -> dict:
     if fine:
         # FINE POWER: the vernier fills the attenuator's steps, and power_dBm
         # is attenuator + vernier. The vernier moves in counts of up to ~0.073
-        # dB (the steepest measured slope, 6 GHz), so the delivered level sits
+        # dB (the steepest nominal slope, 6 GHz), so the delivered level sits
         # within half a count of the request: 0.05 dB is that plus rounding.
-        power_tol = 0.05
+        # With a power calibration its own steepest slope counts (it may be
+        # steeper): the tolerance is derived from it, the same number the
+        # setter refuses by (2026-12-03 rounded-echo audit; a level it cannot
+        # deliver is refused, not stored to echo something else for ever).
+        power_tol = synth.fine_power_tol()
     params = [
         _p("rf_on", "RF output", "control", "bool", group="Output", order=10,
            read_path=["rf_on"],
@@ -193,6 +197,9 @@ def build_manifest(synth) -> dict:
                     + "). " if synth.power_calibration() is not None else
                     "Without a power calibration file the attenuator steps are "
                     "taken as exact (they are not above ~4 GHz: up to ~0.5 dB). ")
+                 + "A level the attenuator and vernier cannot deliver at this "
+                 "frequency (at the ends of the range, where calibrated steps "
+                 "sit too far off) is refused, and the scan stops saying why. "
                  + "attenuator_dBm in the status is the step attenuator alone."
                  if fine else
                  "Calibrated output level. The step attenuator moves in "
@@ -231,7 +238,9 @@ def build_manifest(synth) -> dict:
                        "tol": float(hw.phase_echo_tol_deg)},
                ramp=sweep_block(synth, "phase", wire_arg="phase_deg",
                                 rate_arg="rate_deg_per_s", rate_unit="deg/s"),
-               help="Output phase offset, as read back from the unit. Only "
+               help="Output phase offset (deg), as read back from the unit. "
+                    "Reported in the 360-degree branch nearest the setpoint, so "
+                    "asking for 360 echoes 360 even if the unit says 0. Only "
                     "present on units whose firmware has phase control."))
     params += [
         _p("reference", "10 MHz reference", "control", "enum", group="Reference",

@@ -107,11 +107,65 @@ def test_limits_are_the_live_envelope(brain):
     by = _by_id(build_manifest(gen))
     assert by["ch1_frequency"]["max"] == 60e6                  # sine, AFG1062
     assert by["ch1_amplitude"]["max"] == 10.0
-    assert by["ch1_offset"]["max"] == 5.0          # the AFG at 50 ohm (lab limit = full range)
+    # the AFG at 50 ohm (lab limit = full range): 5 V peak, less half the
+    # smallest amplitude (1 mVpp), which must still fit (see level_limits)
+    assert by["ch1_offset"]["max"] == 5.0 - 0.0005
     cfg.limits_1.peak_max_V = 2.0
     cfg.limits_1.freq_max_Hz = 1000.0
     by = _by_id(build_manifest(gen))
-    assert by["ch1_offset"]["max"] == 2.0 and by["ch1_frequency"]["max"] == 1000.0
+    assert by["ch1_offset"]["max"] == 2.0 - 0.0005 and by["ch1_frequency"]["max"] == 1000.0
+
+
+def _guard_would_fire(desc: dict, asked: float) -> bool:
+    """scan-core's clamp guard (scan_core/manifest.py _clamp_guard), reduced
+    to its decision: when the echo sits on another value it re-reads describe
+    and stops the scan only if the request is OUTSIDE [min, max]."""
+    return asked < desc.get("min", float("-inf")) or asked > desc.get("max", float("inf"))
+
+
+def test_amplitude_max_follows_the_offset_so_a_scan_fails_fast(brain):
+    """Scan hang found in the 2026-12-03 rounded-echo audit: at +2 V offset
+    (5 V peak) 8 Vpp lay inside the advertised 10 Vpp, the brain stored 6 Vpp
+    (peak rule), and a scan waited its whole timeout for an echo of 8. Now
+    describe's maximum IS the peak-rule limit, so the guard fires at once."""
+    cfg, gen = brain
+    gen.set_offset("ch1", 2.0)
+    _wait(gen, lambda s: s["ch1_offset_V"] == 2.0)
+    m0 = build_manifest(gen)
+    amp = _by_id(m0)["ch1_amplitude"]
+    assert amp["max"] == 2 * (5.0 - 2.0)                 # not the envelope's 10
+    gen.set_amplitude("ch1", 8.0)                        # above it: clamped ...
+    _wait(gen, lambda s: s["ch1_amplitude_Vpp"] == 6.0)
+    assert _guard_would_fire(_by_id(build_manifest(gen))["ch1_amplitude"], 8.0)
+    gen.set_amplitude("ch1", 5.5)                        # ... inside: kept exactly
+    _wait(gen, lambda s: s["ch1_amplitude_Vpp"] == 5.5 and s["ch1_settled"])
+    gen.set_amplitude("ch1", amp["max"])                 # the limit itself too
+    _wait(gen, lambda s: s["ch1_amplitude_Vpp"] == amp["max"] and s["ch1_settled"])
+    # the limit moves with the offset, and the revision with it (clients re-read)
+    gen.set_offset("ch1", -1.0)
+    _wait(gen, lambda s: s["ch1_offset_V"] == -1.0)
+    m1 = build_manifest(gen)
+    assert _by_id(m1)["ch1_amplitude"]["max"] == 8.0 and m1["revision"] != m0["revision"]
+    assert not _guard_would_fire(_by_id(m1)["ch1_amplitude"], 8.0)
+
+
+def test_offset_is_kept_and_its_limit_does_not_shrink_with_the_amplitude(brain):
+    """The mirror case: the brain keeps an asked OFFSET and cuts the amplitude
+    instead, so at 4 Vpp an offset of 4 V is held exactly -- describe must not
+    forbid it. Only an offset where even the smallest amplitude (1 mVpp) no
+    longer fits is clamped, and that lies outside describe's range."""
+    cfg, gen = brain
+    gen.set_amplitude("ch1", 4.0)
+    _wait(gen, lambda s: s["ch1_amplitude_Vpp"] == 4.0)
+    off = _by_id(build_manifest(gen))["ch1_offset"]
+    assert off["max"] == 5.0 - 0.0005 and off["min"] == -off["max"]
+    gen.set_offset("ch1", 4.0)
+    _wait(gen, lambda s: s["ch1_offset_V"] == 4.0 and s["ch1_amplitude_Vpp"] == 2.0)
+    gen.set_offset("ch1", 5.0)                           # clamped, and out of range
+    _wait(gen, lambda s: s["ch1_offset_V"] == 5.0 - 0.0005)
+    assert _guard_would_fire(_by_id(build_manifest(gen))["ch1_offset"], 5.0)
+    gen.set_offset("ch1", off["max"])                    # the limit itself: kept
+    _wait(gen, lambda s: s["ch1_offset_V"] == off["max"] and s["ch1_settled"])
 
 
 def test_waveform_changes_shape_and_revision(brain):

@@ -36,7 +36,7 @@ def wired():
 def test_set_read_over_wire(wired):
     cli = wired
     assert cli.set_voltage(7.5) == 7.5
-    assert cli.read_voltage() == 7.5
+    assert cli.read_voltage() == pytest.approx(7.5, abs=0.005)   # sim: whole DAC counts
 
 
 def test_clamp_over_wire(wired):
@@ -47,7 +47,7 @@ def test_clamp_over_wire(wired):
 def test_status_pub_arrives(wired):
     cli = wired
     cli.set_voltage(5.0)
-    assert _wait(lambda: abs(cli.status().voltage - 5.0) < 1e-6)
+    assert _wait(lambda: abs(cli.status().voltage - 5.0) < 0.005)   # whole DAC counts
 
 
 def test_info(wired):

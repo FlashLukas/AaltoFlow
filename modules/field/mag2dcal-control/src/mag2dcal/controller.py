@@ -557,22 +557,30 @@ class Controller:
         self._report(warn, None, f"vector -> Bx {bx:g} mT, By {by:g} mT")
 
     def set_bx(self, bx_mT: float) -> None:
-        """Set Bx, keep the By setpoint."""
+        """Set Bx, keep the By setpoint. Refused (nothing changes) when
+        that pair would be longer than the |B| envelope -- see
+        _refuse_outside_envelope_locked for why it is not shortened."""
         bx = _finite(bx_mT, "bx_mT")
         with self._lock:
             self._refuse_in_fault("set_bx")
             self._refuse_while_calibrating("set_bx")
+            # Refused BEFORE the sweep is cancelled: a refusal changes nothing.
+            self._refuse_outside_envelope_locked("bx", bx, "by", self._sp_by)
             took = self._cancel_sweep_locked()
             bx, by, warn = self._apply_vector_locked(bx, self._sp_by)
         self._took_over(took)
         self._report(warn, None, f"Bx -> {bx:g} mT (By {by:g} mT)")
 
     def set_by(self, by_mT: float) -> None:
-        """Set By, keep the Bx setpoint."""
+        """Set By, keep the Bx setpoint. Refused (nothing changes) when
+        that pair would be longer than the |B| envelope -- see
+        _refuse_outside_envelope_locked for why it is not shortened."""
         by = _finite(by_mT, "by_mT")
         with self._lock:
             self._refuse_in_fault("set_by")
             self._refuse_while_calibrating("set_by")
+            # Refused BEFORE the sweep is cancelled: a refusal changes nothing.
+            self._refuse_outside_envelope_locked("by", by, "bx", self._sp_bx)
             took = self._cancel_sweep_locked()
             bx, by, warn = self._apply_vector_locked(self._sp_bx, by)
         self._took_over(took)
@@ -1556,6 +1564,38 @@ class Controller:
         self._sp_field, self._sp_angle = b, a
         self._sp_bx, self._sp_by = b * math.cos(rad), b * math.sin(rad)
         self._new_setpoint_locked()
+
+    def _refuse_outside_envelope_locked(self, name: str, value: float,
+                                        other: str, other_value: float) -> None:
+        """Refuse a single-component setpoint (set_bx / set_by) whose vector,
+        together with the OTHER component's current setpoint, is longer than
+        the |B| envelope (field_envelope_mT(): the configured limit, narrowed
+        by a loaded calibration).
+
+        WHY a refusal and not the direction-keeping shortening that set_vector
+        does (scan hang, found in the 2026-12-03 rounded-echo audit): describe
+        gives bx and by EACH the range [-envelope, +envelope], so a scan may
+        legally ask for bx = 150 mT while by is 150 mT. Shortening that vector
+        to a 180 mT envelope would store bx = by = 127.3 mT. The scan waits until
+        the status echoes the 150 it sent (tolerance 1e-6), which never
+        happens, so it sits out the whole settle timeout on one point -- and
+        the quietly shortened By would also be wrong for every later point. A
+        refusal ({"ok": false, "error": ...}) instead stops the scan at once
+        with a message that says what to do. set_vector keeps shortening: there
+        the caller sent both components and gets a warning event.
+        Called under _lock, before anything is changed.
+        """
+        m = self.field_envelope_mT()
+        mag = math.hypot(value, other_value)
+        if mag <= m:                 # the same test _apply_vector_locked uses
+            return
+        if abs(value) > m:
+            hint = f"{name} alone is outside +-{m:g} mT"
+        else:
+            hint = f"set a smaller {other} first, or use set_vector"
+        raise Refused(f"set_{name} refused: {name} {value:g} mT with {other} "
+                      f"{other_value:g} mT is |B| {mag:.1f} mT > the {m:g} mT "
+                      f"envelope: {hint}. Nothing was changed.")
 
     def _apply_vector_locked(self, bx: float, by: float):
         warn = None

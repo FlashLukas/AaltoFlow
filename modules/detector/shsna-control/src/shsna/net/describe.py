@@ -171,8 +171,11 @@ def build_manifest(shsna) -> dict:
                         "no longer matches."),
         sweep_ctrl("rbw", "RBW", "kHz", "rbw_Hz", "set_rbw", "rbw_Hz", 40,
                    0.0, lim.rbw_max_Hz / 1e3, scale=1e3, decimals=3, tol=1e-3,
-                   help="0 = the analyser's default for TG sweeps. Narrower = lower "
-                        "floor (more dynamic range), slower."),
+                   help=f"Resolution bandwidth of the TG sweep (kHz). 0 = the "
+                        f"analyser's default for TG sweeps; otherwise at least "
+                        f"{lim.rbw_min_Hz / 1e3:g} kHz -- a value between 0 and that "
+                        f"is refused (the scan stops with a message), not rounded up. "
+                        f"Narrower = lower floor (more dynamic range), slower."),
         sweep_ctrl("averages", "Averages", "", "averages", "set_averages", "averages", 50,
                    lim.averages_min, lim.averages_max, type="int", step=1, tol=0.5,
                    help="Sweeps averaged in linear power per acquisition."),

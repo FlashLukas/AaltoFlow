@@ -24,7 +24,7 @@ CLIENT MODULES, not scan controls: a scan drives the TG through shsg / shsna,
 whose describe offers the scannable controls and detectors.
 
 What is dynamic: the frequency envelope follows the connected MODEL; centre
-bounds span and vice versa; RBW's maximum follows the model and bounds VBW;
+bounds span and vice versa, start bounds stop and vice versa; RBW's maximum follows the model and bounds VBW;
 the `freq` dimension's length is the analyser's grid.
 Any change moves `revision`, and every status frame carries it as
 `describe_rev`. The simulated-scene group is present only when the backend IS
@@ -104,7 +104,12 @@ def build_manifest(signalhound) -> dict:
     st = v.status()
     clo, chi = v.center_limits()
     slo, shi = v.span_limits()
-    flo, fhi = v.freq_range()          # start / stop live in the whole range
+    # start / stop: each end's limits follow the OTHER end (one minimum span
+    # apart), so a request the brain would have to move is outside them and
+    # scan-core's clamp guard ends the scan at once (2026-12-03 rounded-echo
+    # audit); describe_rev moves with them like centre and span.
+    alo, ahi = v.start_limits()
+    blo, bhi = v.stop_limits()
     simulated = bool(getattr(v, "simulated", True))
 
     acquire = {
@@ -139,13 +144,15 @@ def build_manifest(signalhound) -> dict:
              help="Centre frequency of the sweep. Moving it may narrow the span to stay inside the analyser's range."),
         # start / stop: the same sweep said by its ends (the other end is held)
         ctrl("start", "Start", "GHz", "start_Hz", "set_start", "start_Hz", 12,
-             flo / 1e9, fhi / 1e9, scale=1e9, decimals=9, step=0.001, tol=1.0,
-             help="The low end of the sweep; the stop frequency stays where it is. "
-                  "Must stay below the stop."),
+             alo / 1e9, ahi / 1e9, scale=1e9, decimals=9, step=0.001, tol=1.0,
+             help="The low end of the sweep (GHz); the stop frequency stays where it is. "
+                  "Its maximum is the stop minus the minimum span and moves with "
+                  "the stop; a start above it is refused, not widened."),
         ctrl("stop", "Stop", "GHz", "stop_Hz", "set_stop", "stop_Hz", 14,
-             flo / 1e9, fhi / 1e9, scale=1e9, decimals=9, step=0.001, tol=1.0,
-             help="The high end of the sweep; the start frequency stays where it is. "
-                  "Must stay above the start."),
+             blo / 1e9, bhi / 1e9, scale=1e9, decimals=9, step=0.001, tol=1.0,
+             help="The high end of the sweep (GHz); the start frequency stays where it is. "
+                  "Its minimum is the start plus the minimum span and moves with "
+                  "the start; a stop below it is refused, not widened."),
         ctrl("span", "Span", "MHz", "span_Hz", "set_span", "span_Hz", 20,
              slo / 1e6, shi / 1e6, scale=1e6, decimals=6, step=1.0, tol=1.0,
              help="The widest span depends on the centre. The number of bins "

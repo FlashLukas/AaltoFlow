@@ -120,7 +120,7 @@ def test_the_first_takes_control_the_second_is_a_viewer(svc, clients):
     assert r["ok"] is False and r["refused"] == "control"
     assert svc.brain.status().target == pytest.approx(4.0)   # the focus stayed
     # a viewer may always read
-    assert b.read_voltage() == pytest.approx(4.0)
+    assert b.read_voltage() == pytest.approx(4.0, abs=0.005)   # sim: whole DAC counts
     assert "limits" in b.info()
     assert b.get_config()
     assert b.describe()["module"] == "zpiezo"

@@ -372,6 +372,67 @@ def test_a_new_path_over_set_config_loads_and_resplits(tmp_path):
         s.shutdown()
 
 
+# ---- the 2026-12-03 rounded-echo audit ----------------------------------------------
+# An echo that differs from the request INSIDE describe's limits holds a scan
+# for its whole settle timeout (the ls331 104.408 K night-scan hang).
+
+def _flat_cal(tmp_path, dev, slope):
+    """A calibration whose every step sits `dev` dB above nominal and whose
+    vernier makes `slope` dB per count, everywhere."""
+    steps = [round(-21.5 + 0.5 * k, 1) for k in range(54)]
+    c = vernier_cal.Calibration([1e9, 10e9], steps, [[dev] * len(steps)] * 2,
+                                [-20.0, 0.0], [[slope, slope], [slope, slope]],
+                                meta={"date": "2026-12-03"})
+    p = tmp_path / "cal.json"
+    c.save(p)
+    cfg = Config()
+    cfg.hardware.poll_hz = 20.0
+    cfg.hardware.power_calibration = str(p)
+    return _synth(cfg)
+
+
+def test_an_undeliverable_level_is_refused_not_stored(tmp_path):
+    """Every step 1 dB high: the lowest legal step (-21.5, the advertised
+    minimum) delivers -20.5, and 15 counts of 0.05 dB reach only -21.25. That
+    used to be stored with a warning, the echo sat at -21.25 and a scan
+    waited out its timeout; now it is refused and nothing moves."""
+    s = _flat_cal(tmp_path, dev=1.0, slope=0.05)
+    s.start()
+    try:
+        s.set_frequency(10e9)
+        s.set_power(-10.0)
+        before = wait_for(s, lambda st: abs(st.power_dBm - -10.0) <= 0.05)
+        lo = s.limits()["power_min_dBm"]
+        p = next(q for q in build_manifest(s)["parameters"] if q["id"] == "power")
+        assert p["min"] == lo                       # inside the advertised range
+        with pytest.raises(ValueError, match="cannot be delivered"):
+            s.set_power(lo)
+        time.sleep(0.15)                            # a few polls: nothing was sent
+        st = s.status()
+        assert st.attenuator_dBm == before.attenuator_dBm
+        assert st.vernier == before.vernier
+    finally:
+        s.shutdown()
+
+
+def test_the_echo_tolerance_follows_a_steep_calibrated_vernier(tmp_path):
+    """A calibrated vernier of 0.12 dB per count leaves up to 0.06 dB between
+    request and delivered level -- correct to half a count, yet more than the
+    fixed 0.05 dB tol: -13.56 dBm echoed -13.5 for ever. The tolerance is
+    now derived from the steepest slope in use (0.12 / 2 + 0.005)."""
+    s = _flat_cal(tmp_path, dev=0.0, slope=0.12)
+    s.start()
+    try:
+        p = next(q for q in build_manifest(s)["parameters"] if q["id"] == "power")
+        assert p["settle"]["tol"] == pytest.approx(0.065)
+        s.set_frequency(1e9)
+        s.set_power(-13.56)                         # not refused: it IS delivered
+        st = wait_for(s, lambda st: st.attenuator_dBm == -13.5)
+        assert abs(st.power_dBm - -13.56) <= p["settle"]["tol"]
+    finally:
+        s.shutdown()
+
+
 # ---- calibrate_power.py: the recipes, built without any service -------------------
 
 def _script():

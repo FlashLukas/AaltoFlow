@@ -471,11 +471,42 @@ class SpectrumAnalyzer:
         sw = self.cfg.sweep
         return sw.center_Hz - sw.span_Hz / 2, sw.center_Hz + sw.span_Hz / 2
 
+    # 2026-12-03 rounded-echo audit: an echo that differs from the request
+    # INSIDE the advertised limits holds a scan for its whole settle timeout
+    # (the ls331 104.408 K night-scan hang). set_start_stop widens a span
+    # below the minimum about its MIDPOINT, which moves BOTH ends -- so a
+    # start of stop - 50 Hz used to come back as stop - 75 Hz while describe
+    # still allowed the whole band. Hence: the limits of one end follow the
+    # other (describe publishes them, and its revision moves with them, like
+    # centre and span), and a single-end request that would have to move the
+    # held end is refused instead of quietly moving it.
+    def start_limits(self) -> tuple[float, float]:
+        """Where START may go with the stop held: the bottom of the band up to
+        one minimum span below the stop."""
+        lo, _hi = self.freq_range()
+        return lo, self._ends()[1] - self.cfg.limits.min_span_Hz
+
+    def stop_limits(self) -> tuple[float, float]:
+        """Where STOP may go with the start held: one minimum span above the
+        start up to the top of the band."""
+        _lo, hi = self.freq_range()
+        return self._ends()[0] + self.cfg.limits.min_span_Hz, hi
+
     def set_start(self, hz: float) -> None:
-        self.set_start_stop(_finite(hz, "start"), self._ends()[1])
+        a, b = _finite(hz, "start"), self._ends()[1]
+        if a > b - self.cfg.limits.min_span_Hz:
+            raise ValueError(f"start {a:g} Hz must be at least the minimum span "
+                             f"({self.cfg.limits.min_span_Hz:g} Hz) below the stop "
+                             f"({b:g} Hz); the stop is held, so move it first")
+        self.set_start_stop(a, b)
 
     def set_stop(self, hz: float) -> None:
-        self.set_start_stop(self._ends()[0], _finite(hz, "stop"))
+        a, b = self._ends()[0], _finite(hz, "stop")
+        if b < a + self.cfg.limits.min_span_Hz:
+            raise ValueError(f"stop {b:g} Hz must be at least the minimum span "
+                             f"({self.cfg.limits.min_span_Hz:g} Hz) above the start "
+                             f"({a:g} Hz); the start is held, so move it first")
+        self.set_start_stop(a, b)
 
     def set_ref_level(self, dbm: float) -> None:
         lim = self.cfg.limits

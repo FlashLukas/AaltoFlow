@@ -64,6 +64,24 @@ def test_gain_limits_are_the_live_envelope(brain):
     assert g["max"] == brain.cfg.hardware.gain_max_dB
 
 
+def test_off_grid_limits_are_published_on_the_grid(brain):
+    """2026-12-03 rounded-echo audit: with limits OFF the 0.5 dB grid the
+    device can never hold the limit itself (10.3 -> 10.0, 1.1 -> 1.5). An
+    advertised max of 10.3 let a scan ask for it, wait for an echo of 10.3
+    that never came (0.3 dB > the half-step tol) and sit out its timeout.
+    Every value inside the published range must settle within tol."""
+    brain.cfg.limits.gain_min_dB = 1.1
+    brain.cfg.limits.gain_max_dB = 10.3
+    brain.apply_config()
+    g = _by_id(build_manifest(brain))["gain"]
+    assert (g["min"], g["max"]) == (1.5, 10.0)
+    tol = g["settle"]["tol"]
+    for want in (g["min"], g["max"], 5.2, 9.9):
+        brain.set_gain(want)
+        brain.poll_once()
+        assert abs(brain.status().gain_dB - want) <= tol, want
+
+
 def test_revision_tracks_bounds_but_not_values(brain):
     rev0 = build_manifest(brain)["revision"]
     brain.set_gain(5.0)

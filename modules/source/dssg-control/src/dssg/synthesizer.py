@@ -100,6 +100,25 @@ class Status:
     sweep: dict = field(default_factory=dict)
 
 
+def _unwrap_near(readback: float, reference: float) -> float:
+    """`readback` plus the whole number of turns (360 deg) that brings it
+    closest to `reference`.
+
+    Why (2026-12-03 rounded-echo audit): the SG12000L is ASSUMED to report
+    PHASE? wrapped into [0, 360) (# VERIFY on the unit), so a request of 360
+    -- inside describe's 0..360 -- would read back as 0, and a 359.996
+    rounded by the firmware's 0.01 deg could come back as 0 too. The echo
+    would then sit 360 deg from the request, more than any tolerance, and a
+    scan settling on phase_deg would wait out its whole timeout (the ls331
+    104.408 K night-scan hang). 0 and 360 deg are the same physical phase,
+    so the status reports the read-back in the branch nearest the setpoint;
+    phase_deg is still the unit's own number, only the bookkeeping of whole
+    turns changes. The same idea as dsphase's phasemath.unwrap_near (copied,
+    not imported: modules stand alone)."""
+    turns = round((float(reference) - float(readback)) / 360.0)
+    return round(float(readback) + 360.0 * turns, 9)
+
+
 def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
     """Return (clamped_value, was_clamped)."""
     if value < lo:
@@ -212,6 +231,24 @@ class Synthesizer:
         if not bool(getattr(self.cfg.hardware, "fine_power", False)):
             return False
         return self._has_vernier or not self._connected
+
+    def fine_power_tol(self) -> float:
+        """How close (dB) the delivered level is to the request with fine
+        power: half a vernier count at the STEEPEST slope in use (the
+        calibration's table, else the nominal SLOPE_TABLE) plus 0.005 dB for
+        the 0.01 dB rounding of _delivered(), and never below 0.05 dB.
+
+        describe's settle tolerance and _set_power's refusal both use this
+        one number (2026-12-03 rounded-echo audit): a calibration with a
+        steeper vernier than 0.09 dB/count would otherwise deliver a level
+        that is correct to half a count yet further than a fixed 0.05 dB from
+        the request -- an echo that never matches holds a scan for its whole
+        timeout (the ls331 104.408 K night-scan hang)."""
+        if self._cal is not None:
+            slopes = [v for row in self._cal.slope_dB_per_count for v in row]
+        else:
+            slopes = [sl for _f, sl in vernier_cal.SLOPE_TABLE]
+        return round(max(0.05, max(slopes) / 2.0 + 0.005), 4)
 
     def _delivered(self, attenuator: float, counts: int, freq: float) -> float:
         """The level we believe comes out: attenuator (+ its measured step
@@ -466,14 +503,19 @@ class Synthesizer:
         lim = self.limits()
         return lim["power_min_dBm"], lim["power_max_dBm"]
 
-    def set_power(self, dBm: float) -> None:
+    def set_power(self, dBm: float, *, refuse_undeliverable: bool = True) -> None:
+        """Set the output level. With fine power, a level the attenuator +
+        vernier cannot deliver at this frequency is REFUSED (ValueError) when
+        `refuse_undeliverable` -- the default, and what a scan or a user gets.
+        apply_config passes False: a config change must not stop half-way, so
+        there the nearest level is set and a warning says so."""
         # takes the knob over from a power sweep (stopped BEFORE the lock)
         if self._sweeps["power"].stop():
             self._emit("info", "power sweep stopped by a power set")
         with self._sig:
-            self._set_power(dBm)
+            self._set_power(dBm, refuse_undeliverable=refuse_undeliverable)
 
-    def _set_power(self, dBm: float) -> None:
+    def _set_power(self, dBm: float, *, refuse_undeliverable: bool = True) -> None:
         lim = self.limits()
         value, clamped = _clamp(float(dBm), lim["power_min_dBm"], lim["power_max_dBm"])
         if self.fine_power():
@@ -483,20 +525,32 @@ class Synthesizer:
             self._note_cal_range(self._freq)
             att, n = vernier_cal.split(value, self._step(), self._freq, *self._power_lims(),
                                        cal=self._cal)
+            got = self._delivered(att, n, self._freq)
+            short = abs(got - value) > self.fine_power_tol() + 1e-9
+            if short and refuse_undeliverable:
+                # Only with a calibration, at the ends of the range: the
+                # nearest real step is further away than the vernier's
+                # +-MAX_FILL_COUNTS can bridge (e.g. the lowest step at 10 GHz
+                # delivers more than its nominal level). REFUSED, before
+                # anything is sent (2026-12-03 rounded-echo audit): the
+                # request is inside describe's limits, so stored anyway the
+                # echo (power_dBm = the delivered level) would never match and
+                # a scan would wait out its whole timeout, as the ls331 104.408 K
+                # night scan did. A refusal stops it at once, saying why.
+                raise ValueError(
+                    f"power {value:g} dBm cannot be delivered at "
+                    f"{self._freq / 1e6:.3f} MHz: the nearest is {got:g} dBm "
+                    f"(attenuator {att:g} dBm, vernier {n:+d}, the calibrated "
+                    f"attenuator steps there are too far off for the vernier)")
             self._power, self._vernier, self._att = value, n, att
             self._push(self.backend.set_power, att)
             if self._has_vernier:
                 self._push(self.backend.set_vernier, n)
-            got = self._delivered(att, n, self._freq)
             if clamped:
                 self._emit("warn", f"power clamped to {value:g} dBm "
                                    f"(limit {lim['power_min_dBm']:g}..{lim['power_max_dBm']:g})")
-            elif abs(got - value) > 0.05 + 1e-9:
-                # Only with a calibration, at the ends of the range: the
-                # nearest real step is further away than the vernier's
-                # +-MAX_FILL_COUNTS can bridge (e.g. the lowest step at 10 GHz
-                # delivers more than its nominal level). Said, not hidden: a
-                # scan waiting for this level would otherwise just time out.
+            elif short:
+                # only from apply_config (refuse_undeliverable=False)
                 self._emit("warn", f"power {value:g} dBm cannot be delivered at "
                                    f"{self._freq / 1e6:.3f} MHz: {got:g} dBm is the "
                                    f"nearest (attenuator {att:g} dBm, vernier {n:+d})")
@@ -842,7 +896,10 @@ class Synthesizer:
                     rf_on=bool(b.read_output()),
                     frequency_Hz=freq,
                     power_dBm=power,
-                    phase_deg=float(b.read_phase()) if self._has_phase else 0.0,
+                    # in the branch of the setpoint (_unwrap_near: a unit
+                    # that says 0 for a requested 360 has arrived)
+                    phase_deg=(_unwrap_near(float(b.read_phase()), self._phase)
+                               if self._has_phase else 0.0),
                     vernier=vern,
                     fine_power=fine, attenuator_dBm=att,
                     power_calibrated=fine and self._cal is not None,
@@ -959,12 +1016,14 @@ class Synthesizer:
             v = _clamp(self._freq, lim["freq_min_Hz"], lim["freq_max_Hz"])[0]
             if v != self._freq:
                 self.set_frequency(v)
+        # refuse_undeliverable=False: a config change must not stop half-way
+        # (the rest below would be skipped); the nearest level is set, warned
         if sig["power_dBm"] != old["power_dBm"]:
-            self.set_power(sig["power_dBm"])
+            self.set_power(sig["power_dBm"], refuse_undeliverable=False)
         elif now["limits"] != prev["limits"]:
             v = _clamp(self._power, lim["power_min_dBm"], lim["power_max_dBm"])[0]
             if v != self._power:
-                self.set_power(v)
+                self.set_power(v, refuse_undeliverable=False)
         if self._has_phase or not self._connected:
             if sig["phase_deg"] != old["phase_deg"]:
                 self.set_phase(sig["phase_deg"])
@@ -984,7 +1043,7 @@ class Synthesizer:
             # with it (a re-split), so the change takes effect at once
             self.load_power_calibration()
             if self.fine_power() and sig["power_dBm"] == old["power_dBm"]:
-                self.set_power(self._power)
+                self.set_power(self._power, refuse_undeliverable=False)
         if now["mute_buzzer"] != prev["mute_buzzer"]:
             self._push(self.backend.set_buzzer, not now["mute_buzzer"])
             self._emit("info", f"buzzer {'muted' if now['mute_buzzer'] else 'on'}")

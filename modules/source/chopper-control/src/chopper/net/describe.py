@@ -217,7 +217,14 @@ def build_manifest(ch) -> dict:
            read_path=["phase_deg"],
            set={"verb": "set_phase", "arg": "phase_deg"},
            settle={"policy": "echoes", "key": "phase_deg", "tol": 0.5},
-           help="Phase of the wheel against the reference; changeable while running."),
+           # The status echoes the phase we were ASKED for: the unit keeps
+           # whole degrees 0..359, and a read-back that is only that rounding
+           # or the 360 -> 0 wrap is not taken for a front-panel change
+           # (chopper._apply_read; the 2026-12-03 rounded-echo audit).
+           help="Phase of the wheel against the reference, in degrees; changeable "
+                "while running. The controller sets whole degrees (360 is the same "
+                "as 0); the value shown is the one asked for, until the phase is "
+                "changed on the front panel."),
 
         # ---- blade and reference modes (standby only) ----------------------
         _p("blade", "Blade", "control", "enum", group="Blade", order=40,

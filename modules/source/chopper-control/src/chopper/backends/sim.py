@@ -180,7 +180,14 @@ class SimulatedMC2000B:
         return self._phase
 
     def set_phase(self, deg: float) -> None:
-        self._phase = float(deg)
+        # Like the unit: the real backend sends WHOLE degrees (phase=<int>),
+        # and the phase is an angle, so 360 is assumed to read back as 0.
+        # Storing the float verbatim (what this did before 2026-12-03) hid the
+        # brain's echo bug: a read-back of 0 for a request of 359.7 held a scan
+        # for its whole settle timeout (tests/test_phase_rounding.py).
+        # VERIFY on the MC2000B: does phase? answer 360 or 0 after phase=360,
+        # and does it round or truncate?
+        self._phase = float(int(round(float(deg))) % 360)
 
     def get_enable(self) -> bool:
         return self._enable

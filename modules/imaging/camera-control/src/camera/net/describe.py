@@ -231,6 +231,27 @@ def _image_params(brain) -> list:
     ]
 
 
+#: Settle tolerance of "z" in VOLTS (the piezo rig): a KCube KPZ101 sets its
+#: output in 15-bit steps, 150 V / 32767 = 4.6 mV at the largest range, so a
+#: read-back is never more than one step (truncated) off -- 0.01 V covers it.
+_Z_TOL_V = 1e-2
+
+#: Settle tolerance of "z" in um when the stepping Z (kim) cannot tell its step
+#: size right now (link down while describe is built). The tolerance is FIXED
+#: in the manifest, so it must cover the coarsest step the device may have:
+#: 0.6 x 0.05 um, i.e. kim steps up to 2.5x the PIA25's nominal 0.02 um. The
+#: old fallback, 0.01 um, was exactly half of kim's 0.02 um step, and a
+#: rounded echo (0.25 um -> 12 steps -> 0.24 um) is 0.01 + float noise away:
+#: every such Z point waited out its timeout (2026-12-03 rounded-echo audit,
+#: after the ls331 104.408 K night-scan hang). Still far below a Z scan step.
+_Z_TOL_STEPPING_FALLBACK_UM = 0.6 * 0.05
+
+
+def _z_tol_fallback(z_unit: str) -> float:
+    """The "z" echo tolerance when the Z device gives no step size now."""
+    return _Z_TOL_V if z_unit == "V" else round(_Z_TOL_STEPPING_FALLBACK_UM, 6)
+
+
 def build_manifest(brain) -> dict:
     """The vision brain's own surface: focus, the two loops, and what it sees."""
     try:
@@ -265,7 +286,7 @@ def build_manifest(brain) -> dict:
     # never "echoed" and every such point waited out its timeout (deep
     # cleaning 2026-09-28). So: at least 0.6 step, never below the old 0.01.
     z_res = brain.z_resolution() if callable(getattr(brain, "z_resolution", None)) else None
-    z_tol = round(max(1e-2, 0.6 * z_res), 6) if z_res else 1e-2
+    z_tol = round(max(1e-2, 0.6 * z_res), 6) if z_res else _z_tol_fallback(z_unit)
     xylim = brain.xy_limits() or ((None, None), (None, None))
     if z_unit == "V":
         z_help = ("Drive voltage of the Z piezo, sent to zpiezo-control (or an "

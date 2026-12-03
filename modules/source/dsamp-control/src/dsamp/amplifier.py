@@ -132,6 +132,23 @@ class Amplifier:
             q += step
         return round(q, 6)
 
+    def gain_reachable(self) -> tuple[float, float]:
+        """(lowest, highest) gain the device can actually HOLD right now: the
+        envelope of gain_range() moved inward onto the step grid.
+
+        Why describe publishes these and not gain_range() (2026-12-03
+        rounded-echo audit): with an off-grid safety limit (gain_max_dB 10.3,
+        step 0.5) a request of 10.3 dB is pulled back to 10.0 dB. The echo
+        then sits 0.3 dB away -- more than the half-step settle tolerance --
+        while the request is inside the advertised maximum, so scan-core's
+        clamp guard stays silent and the scan waits out its whole timeout
+        (the ls331 104.408 K night-scan hang). With the on-grid limits a
+        request beyond them is OUTSIDE describe's range: scan-core clamps it
+        or its guard names the limit at once. Inside them, rounding to the
+        nearest step is always within the half-step tolerance."""
+        lo, hi = self.gain_range()
+        return self._quantise(lo), self._quantise(hi)
+
     # ---- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:

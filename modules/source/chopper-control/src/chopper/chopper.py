@@ -118,6 +118,20 @@ def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
     return value, False
 
 
+#: A phase read-back within this of the setpoint (on the circle) is OUR
+#: setpoint as the unit keeps it: the backend sends int(round(deg)), so the
+#: stored value is at most half a degree off (plus float noise). A front-panel
+#: change is a whole degree or more and is still adopted.
+_PHASE_OURS_DEG = 0.5 + 1e-6
+
+
+def _phase_distance(a: float, b: float) -> float:
+    """Distance between two phases in degrees ON THE CIRCLE (0..180):
+    0 and 359.7 are 0.3 deg apart, not 359.7. NaN if either is NaN."""
+    d = abs(float(a) - float(b)) % 360.0
+    return min(d, 360.0 - d)
+
+
 def _finite(value, what: str) -> float:
     v = float(value)
     if not math.isfinite(v):
@@ -301,7 +315,18 @@ class Chopper:
         self._ref = blade.ref_modes[ref_i]
         self._output = blade.output_modes[out_i]
         self._nh, self._dh = int(st["nh"]), int(st["dh"])
-        self._phase = float(st["phase"])
+        # A phase read-back that is OUR phase, rounded or wrapped by the unit,
+        # is not a front-panel change: keep reporting the value we were asked
+        # for. The backend sends whole degrees (phase=<int>) and the unit keeps
+        # 0..359, so a request of 359.7 or 360 reads back as 0 (# VERIFY the
+        # wrap on the MC2000B). Adopting that read-back (what this did before
+        # 2026-12-03) put phase_deg 359.7 deg away from a scan's request; its
+        # echo check (tol 0.5) never matched and the point waited out its whole
+        # settle timeout -- the same trap as the ls331 104.408 K night-scan
+        # hang. A real panel change (a whole degree or more) is still adopted.
+        dev_ph = float(st["phase"])
+        if _phase_distance(dev_ph, self._phase) > _PHASE_OURS_DEG:
+            self._phase = dev_ph
         if bool(st["enable"]) != self._enabled:
             # a front-panel start/stop: the lock has to be earned again
             self._enabled = bool(st["enable"])

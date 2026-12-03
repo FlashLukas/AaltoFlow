@@ -103,11 +103,15 @@ def test_the_echo_is_the_read_back_not_the_command():
         def set_voltage(self, volts):
             super().set_voltage(volts - 0.002)
 
-    brain = ZPiezo(Truncating(v0=0.0), Config())
+    be = Truncating(v0=0.0)
+    brain = ZPiezo(be, Config())
     brain.start()
     brain.set_voltage(20.0)
     st = brain.status()
-    assert st.voltage == pytest.approx(19.998)
+    # what the box holds (19.998 V, further truncated to whole DAC counts by
+    # the simulator), not the 20 V commanded
+    assert st.voltage == be.read_voltage()
+    assert st.voltage == pytest.approx(19.998, abs=0.005) and st.voltage < 19.999
     assert st.hw_error == ""
     brain.shutdown()
 

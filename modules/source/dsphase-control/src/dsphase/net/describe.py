@@ -91,28 +91,38 @@ def build_manifest(brain) -> dict:
     cfg = brain.cfg
     lim, dev = cfg.limits, cfg.device
     ph_step, att_step = float(dev.phase_step_deg), float(dev.att_step_dB)
+    # the ON-GRID limits, not the raw config: an off-grid limit is a value the
+    # unit can never hold, and a scan asking for it would wait for an echo
+    # that never comes (2026-12-03 rounded-echo audit; Shifter.att_reachable)
+    ph_lo, ph_hi = brain.phase_reachable()
+    att_lo, att_hi = brain.att_reachable()
     params = [
         _p("phase", "Phase shift", "control", "float", unit="deg",
            group="Phase", order=10, plottable=True,
-           min=lim.phase_min_deg, max=lim.phase_max_deg,
+           min=ph_lo, max=ph_hi,
            step=ph_step, decimals=decimals_for(ph_step),
            read_path=["phase_deg"],
            set={"verb": "set_phase", "arg": "phase_deg"},
            settle={"policy": "echoes", "key": "phase_deg",
                    "tol": max(ph_step, 0.0) / 2.0 + 1e-6},
-           help=f"Rounded to the {ph_step:g} deg device step and wrapped into "
+           help=f"Phase shift of the RF output (deg), read back from the unit. "
+                f"Rounded to the {ph_step:g} deg device step and wrapped into "
                 "-180..+180 before sending; reported back in the branch you asked "
-                "for, so a 0..360 sweep echoes its own numbers."),
+                "for, so a 0..360 sweep echoes its own numbers. The limits are "
+                "the configured ones moved inward onto the step grid."),
 
         _p("attenuation", "Output attenuation", "control", "float", unit="dB",
            group="Output", order=20, plottable=True,
-           min=lim.att_min_dB, max=lim.att_max_dB,
+           min=att_lo, max=att_hi,
            step=att_step, decimals=decimals_for(att_step),
            read_path=["attenuation_dB"],
            set={"verb": "set_attenuation", "arg": "attenuation_dB"},
            settle={"policy": "echoes", "key": "attenuation_dB",
                    "tol": max(att_step, 0.0) / 2.0 + 1e-6},
-           help="Output step attenuator. 0 dB = full output (about +10 dBm)."),
+           help=f"Output step attenuator (dB), read back from the unit, in "
+                f"{att_step:g} dB steps. 0 dB = full output (about +10 dBm). "
+                "The limits are the configured ones moved inward onto the step "
+                "grid."),
 
         _p("output_on", "RF output", "control", "bool", group="Output", order=10,
            read_path=["output_on"],

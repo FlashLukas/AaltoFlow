@@ -64,6 +64,33 @@ class Status:
     sweep: dict = field(default_factory=dict)
 
 
+#: The SMB100A's setting grids: what it KEEPS of a value we send.
+#: # VERIFY on the unit (set -8.3333 dBm / 12.345 deg / 1e9 + 0.333 Hz and
+#: read POW? / PHAS? / FREQ? back). Data sheet: level 0.01 dB, phase 0.1 deg,
+#: frequency 0.01 Hz.
+POWER_COUNT_DB = 0.01
+PHASE_COUNT_DEG = 0.1
+FREQ_COUNT_HZ = 0.01
+
+
+def _ours(read: float, mine: float, count: float) -> float:
+    """What status() reports for a knob: OUR setpoint while the instrument's
+    read-back is only its rounding of it, otherwise the read-back.
+
+    Why (the Lake Shore 331 night scan, 2026-12-03): status() reports what the
+    SMB100A says it is set to, and a scan waits for that echo (settle
+    `echoes`, tol 1e-3). The box keeps its own grid -- a linspace power of
+    -8.3333 dBm comes back as -8.33 -- so the echo never matched and every such
+    point waited out the whole settle timeout. Within 1.5 counts (rounding or
+    truncation plus float noise) the read-back IS our setpoint; anything
+    further away is a real change (front panel, another program) and is shown
+    as it is.
+    """
+    if math.isfinite(read) and abs(read - mine) <= 1.5 * count:
+        return mine
+    return read
+
+
 def _clamp(value: float, lo: float, hi: float) -> tuple[float, bool]:
     """Return (clamped_value, was_clamped)."""
     if value < lo:
@@ -393,11 +420,16 @@ class Generator:
         if self._connected:
             try:
                 with self._io:
+                    # the box's rounding of OUR setpoint is reported as the
+                    # setpoint itself (_ours: the rounded-echo scan hang)
                     return Status(
                         rf_on=self.backend.read_output(),
-                        power_dBm=self.backend.read_power(),
-                        frequency_Hz=self.backend.read_frequency(),
-                        phase_deg=self.backend.read_phase(),
+                        power_dBm=_ours(self.backend.read_power(),
+                                        self._power, POWER_COUNT_DB),
+                        frequency_Hz=_ours(self.backend.read_frequency(),
+                                           self._freq, FREQ_COUNT_HZ),
+                        phase_deg=_ours(self.backend.read_phase(),
+                                        self._phase, PHASE_COUNT_DEG),
                         connected=True,
                         idn=self.backend.idn(),
                         sweep=sweep,

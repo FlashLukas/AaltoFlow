@@ -48,7 +48,7 @@ class SimulatedSG12000L:
         lo, hi = self.freq_range()
         self._freq = min(max(float(sim.state_frequency_Hz), lo), hi)
         self._power = self._quantise(float(sim.state_power_dBm))
-        self._phase = float(sim.state_phase_deg) if sim.has_phase else 0.0
+        self._phase = (float(sim.state_phase_deg) % 360.0) if sim.has_phase else 0.0
         self._vernier = int(sim.state_vernier) if sim.has_vernier else 0
         self._ref = sim.state_reference if sim.state_reference in REFERENCES else "auto"
         self._output = bool(sim.state_rf_on)
@@ -122,7 +122,12 @@ class SimulatedSG12000L:
     def set_phase(self, deg: float) -> None:
         if not self.has_phase():
             raise RuntimeError("this unit has no phase control")
-        self._phase = float(deg)
+        # Held WRAPPED into [0, 360), the way the real unit is assumed to
+        # report PHASE? (# VERIFY on the SG12000L: 360 -> 0?). Simulated so,
+        # the brain's unwrapping into the setpoint's branch is exercised
+        # offline -- an unwrapped sim would hide the 360-vs-0 echo hang.
+        # (rounded first, to the 0.01 deg of "PHASE {deg:.2f}": 359.996 -> 0)
+        self._phase = round(float(deg), 2) % 360.0
 
     def read_phase(self) -> float:
         return self._phase

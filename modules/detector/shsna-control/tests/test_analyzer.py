@@ -221,6 +221,22 @@ def test_setters_clamp_and_say_so(sna):
     assert sna.cfg.sweep.rbw_Hz == 250e3
     sna.set_averages(0)
     assert sna.cfg.sweep.averages == 1
+
+
+def test_an_rbw_between_auto_and_the_minimum_is_refused_not_rounded(sna):
+    """2026-12-03 rounded-echo audit: describe's RBW minimum is 0 (auto), so
+    5 Hz is inside the advertised limits. Rounded up to 10 Hz it would echo
+    10 Hz for ever and a scan settling on rbw_Hz would wait out its whole
+    timeout; refused, the scan stops at once with this message."""
+    sna.set_rbw(3e3)
+    lo = sna.cfg.limits.rbw_min_Hz
+    with pytest.raises(ValueError, match="below the analyser's minimum"):
+        sna.set_rbw(lo / 2)
+    assert sna.cfg.sweep.rbw_Hz == 3e3                    # untouched
+    sna.set_rbw(lo)                                       # the minimum itself is fine
+    assert sna.cfg.sweep.rbw_Hz == lo
+    sna.set_rbw(0)                                        # and 0 stays auto
+    assert sna.cfg.sweep.rbw_Hz == 0.0
     with pytest.raises(ValueError, match="finite"):
         sna.set_start(float("nan"))
     with pytest.raises(ValueError, match="unknown sim parameter"):
