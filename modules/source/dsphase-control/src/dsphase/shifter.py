@@ -387,6 +387,25 @@ class PhaseShifter:
             q = quantize(q + step, step)
         return q
 
+    # The limits the unit can actually HOLD: the configured limits moved
+    # inward onto the step grid. describe publishes these, not the raw
+    # limits (2026-12-03 rounded-echo audit): with an off-grid limit
+    # (att_min_dB 1.1, step 0.25) a request of 1.1 dB is pulled to 1.25 dB,
+    # the echo sits 0.15 dB away (more than the half-step settle tolerance)
+    # while the request is INSIDE the advertised minimum, so scan-core's
+    # clamp guard stays silent and the scan waits out its whole timeout --
+    # the ls331 104.408 K night-scan hang. With the on-grid limits, a request
+    # beyond them is outside describe's range (scan-core clamps it or its
+    # guard names the limit at once), and inside them rounding to the
+    # nearest step always lands within half a step of the request.
+    def phase_reachable(self) -> tuple[float, float]:
+        lim = self.cfg.limits
+        return self._round_phase(lim.phase_min_deg), self._round_phase(lim.phase_max_deg)
+
+    def att_reachable(self) -> tuple[float, float]:
+        lim = self.cfg.limits
+        return self._round_att(lim.att_min_dB), self._round_att(lim.att_max_dB)
+
     def _emit(self, level: str, msg: str) -> None:
         self._on_event(level, msg)
 

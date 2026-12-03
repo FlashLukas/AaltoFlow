@@ -86,6 +86,28 @@ def test_echo_tolerance_accepts_the_rounded_arrival(brain):
     assert abs(brain.status().phase_deg - 33.3) <= ph["settle"]["tol"]
 
 
+def test_off_grid_limits_are_published_on_the_grid(brain):
+    """2026-12-03 rounded-echo audit: an off-grid limit (att_min 1.1 with a
+    0.25 dB step) is a value the unit can never hold -- 1.1 is pulled to 1.25,
+    0.15 dB more than the settle tol, and a scan asking for the advertised
+    minimum waited out its whole timeout. The published limits are on the
+    grid, and every one of them settles within tol."""
+    cfg = brain.cfg
+    cfg.limits.att_min_dB, cfg.limits.att_max_dB = 1.1, 29.9
+    cfg.limits.phase_min_deg, cfg.limits.phase_max_deg = -359.8, 359.8
+    m = _by_id(build_manifest(brain))
+    att, ph = m["attenuation"], m["phase"]
+    assert (att["min"], att["max"]) == (1.25, 29.75)
+    assert (ph["min"], ph["max"]) == (-359.5, 359.5)
+    for d, setter, key in ((att, brain.set_attenuation, "attenuation_dB"),
+                           (ph, brain.set_phase, "phase_deg")):
+        for want in (d["min"], d["max"]):
+            setter(want)
+            brain._poll_once()                    # the unit's read-back, now
+            got = getattr(brain.status(), key)
+            assert abs(got - want) <= d["settle"]["tol"], (key, want, got)
+
+
 def test_revision_tracks_bounds_and_step_but_not_values(brain):
     cfg = brain.cfg
     rev0 = build_manifest(brain)["revision"]

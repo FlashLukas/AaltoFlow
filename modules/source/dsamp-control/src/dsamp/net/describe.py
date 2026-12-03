@@ -104,7 +104,12 @@ def build_manifest(amp) -> dict:
     """
     cfg = amp.cfg
     lim, hw = cfg.limits, cfg.hardware
-    lo, hi = amp.gain_range()
+    # the ON-GRID envelope, not the raw limits: an off-grid safety limit
+    # (10.3 dB with a 0.5 dB step) is a value the device can never hold, and a
+    # request for it would echo 10.0 for ever inside an advertised maximum of
+    # 10.3 -- a scan waits out its timeout (2026-12-03 rounded-echo audit, see
+    # Amplifier.gain_reachable)
+    lo, hi = amp.gain_reachable()
     step = hw.gain_step_dB
     # a settle that can never be satisfied would stall a scan for its whole
     # timeout; an echo can take up to one poll period plus the round trip
@@ -125,10 +130,11 @@ def build_manifest(amp) -> dict:
            set={"verb": "set_gain", "arg": "gain_dB"},
            settle={"policy": "echoes", "key": "gain_dB", "tol": step / 2.0 + 1e-6},
            timeout_s=timeout_s,
-           help=f"Snapped to the device's {step:g} dB step. The ceiling is the "
-                f"safety limit (limits.gain_max_dB) or the device maximum, "
-                f"whichever is lower. The real gain falls with frequency, see "
-                f"'Estimated gain'."),
+           help=f"Gain setting of the amplifier stage (dB), snapped to the device's "
+                f"{step:g} dB step. The ceiling is the safety limit "
+                f"(limits.gain_max_dB) or the device maximum, whichever is lower, "
+                f"moved down onto the step grid (and the floor up onto it). The "
+                f"real gain falls with frequency, see 'Estimated gain'."),
 
         # Scanned in MHz, commanded and published in Hz: `scale` is on the
         # descriptor so reading and setting cannot disagree.
