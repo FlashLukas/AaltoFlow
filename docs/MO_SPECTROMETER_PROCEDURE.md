@@ -134,9 +134,12 @@ before every loop.
    that is the point of balancing -- so `signaloc_2.dc` on it is not the
    intensity. The receiver's monitor (or one photodiode's DC) output is. The
    recipes record `sr830_2.aux1` (SR830 AUX IN 1) for it, at every point and in
-   the dark. Decided (Lukas, 2026-12-02): assume the monitor is on AUX IN 1;
-   he checks the wiring. If it is elsewhere, change `sr830_2.aux1` in the two
-   files (detectors + dark record). `signaloc_2.dc` stays recorded (it shows how well the bridge is
+   the dark. CONFIRMED on the rig 2026-12-03 (SuperK 550 nm, line 1 at 30 %):
+   AUX IN 1 reads -0.228 V with the RF on and -0.0085 V with it off, so it IS
+   the monitor -- and it is NEGATIVE. Divide by |aux1 - aux1_dark| (or keep
+   the sign consistently), or the rotation and ellipticity flip sign.
+   `signaloc_2.dc` stayed at +0.76 mV light or dark: the difference output
+   has no DC, as expected. It stays recorded (it shows how well the bridge is
    balanced).
 6. **Settling instead of fixed delays.** Field: `kepco_analog.current` is settled when
    the ramp has finished. Lock-ins: both are triggered together and the point
@@ -248,9 +251,9 @@ reading, RF on) are what the sim run proves.
 
 ## 7. Open questions for Lukas
 
-1. **Intensity monitor** -- ASSUMED SR830 AUX IN 1 (`sr830_2.aux1`), Lukas
-   2026-12-02, to be checked on the rig: is the balanced receiver's monitor
-   (sum / one-diode DC) output really there?
+1. **Intensity monitor** -- ANSWERED on the rig 2026-12-03: SR830 AUX IN 1
+   (`sr830_2.aux1`) is the monitor, -0.228 V with light, -0.0085 V dark
+   (negative -- see choice 5).
 2. **SR830 reference** -- ANSWERED on the rig 2026-12-03: `sr830_2`'s REF IN
    measures 50065.8 Hz, so it gets PEM T's 1f output; harmonic 2 is right and
    2f ~ 100.13 kHz is below the SR830's 102 kHz. PEM T runs at ~50.07 kHz
@@ -258,7 +261,13 @@ reading, RF on) are what the sim run proves.
 3. **SR830 sensitivity / Signaloc gain**: one setting that does not overload
    on GGG at Bmax and on the film, and still resolves both? (Signaloc gain
    0 dB set now; SR830 sensitivity left as found and recorded in the snapshot
-   -- should the recipe set it?)
+   -- should the recipe set it?) FOUND on the rig 2026-12-03: `sr830_2` was at
+   1 V full scale and read X = Y = R = theta = exactly 0, with light and
+   without (no field on the sample, so the 2f signal is small). At 1 V a
+   sub-mV rotation signal reads as 0, so the recipe must set the sensitivity
+   (or run `sr830_2.auto_gain` at the start of each field loop; from the
+   second loop on the field sits there at +Bmax, where the signal is largest). Not yet shown: that the
+   SR830's A input really sees the receiver -- check at a finer sensitivity.
 4. **Time constants**: Signaloc 64 ms, SR830 100 ms / 12 dB/oct set now.
 5. **Wavelengths**: range and step (default 500-800 nm in 20 nm). Above the gap
    too (830-1400 nm)?
