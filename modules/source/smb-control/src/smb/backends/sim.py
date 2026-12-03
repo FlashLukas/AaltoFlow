@@ -8,8 +8,11 @@ The "physics" is deliberately trivial: a signal generator just remembers what
 you told it. `startup` is the state the simulated box is ALREADY in when we
 connect (as a real generator keeps its settings, RF included, across our
 restarts); open() changes none of it, so the Generator's adopt-on-start is
-exercised for real. `read_*` returns the last commanded value, exactly like
-querying the real box right after a set.
+exercised for real. `read_*` returns the last commanded value ON THE
+INSTRUMENT'S GRID, like querying the real box right after a set: 0.01 dB,
+0.1 deg, 0.01 Hz (# VERIFY on the unit). The grid matters: a sim that kept
+every float exactly could not show that a scan waiting for an exact echo of
+-8.3333 dBm hangs on the real box (the rounded-echo audit, 2026-12-03).
 """
 
 from __future__ import annotations
@@ -48,21 +51,21 @@ class SimulatedSMB100A:
 
     # ---- level -----------------------------------------------------------
     def set_power(self, dBm: float, settle: bool = True) -> None:
-        self._power = float(dBm)
+        self._power = round(float(dBm), 2)         # 0.01 dB grid  # VERIFY
 
     def read_power(self) -> float:
         return self._power
 
     # ---- frequency -------------------------------------------------------
     def set_frequency(self, hz: float, settle: bool = True) -> None:
-        self._freq = float(hz)
+        self._freq = round(float(hz), 2)           # 0.01 Hz grid  # VERIFY
 
     def read_frequency(self) -> float:
         return self._freq
 
     # ---- phase -----------------------------------------------------------
     def set_phase(self, deg: float, settle: bool = True) -> None:
-        self._phase = float(deg)
+        self._phase = round(float(deg), 1)         # 0.1 deg grid  # VERIFY
 
     def read_phase(self) -> float:
         return self._phase

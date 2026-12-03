@@ -153,7 +153,12 @@ def build_manifest(gen) -> dict:
            min=lim.power_min_dBm, max=lim.power_max_dBm, step=0.1,
            read_path=["power_dBm"],
            set={"verb": "set_power", "arg": "power_dBm"},
-           settle={"policy": "echoes", "key": "power_dBm", "tol": 1e-3},
+           # tol: status echoes our setpoint while the SMB100A only rounded
+           # it (generator._ours); should a rounded value ever be echoed, a
+           # scan must still accept it rather than wait out its timeout
+           # (the 2026-12-03 rounded-echo audit). 0.006 dB: half the
+           # 0.01 dB grid plus a hair -- a one-count step still shows.
+           settle={"policy": "echoes", "key": "power_dBm", "tol": 0.006},
            ramp=sweep_block(gen, "power", wire_arg="power_dBm",
                             rate_arg="rate_dB_per_s", rate_unit="dB/s"),
            help="Ranges are option-dependent; widen the limits in the .ini if "
@@ -164,7 +169,8 @@ def build_manifest(gen) -> dict:
            min=lim.phase_min_deg, max=lim.phase_max_deg,
            read_path=["phase_deg"],
            set={"verb": "set_phase", "arg": "phase_deg"},
-           settle={"policy": "echoes", "key": "phase_deg", "tol": 1e-3},
+           # tol: as for power -- half the 0.1 deg grid plus a hair
+           settle={"policy": "echoes", "key": "phase_deg", "tol": 0.06},
            ramp=sweep_block(gen, "phase", wire_arg="phase_deg",
                             rate_arg="rate_deg_per_s", rate_unit="deg/s"),
            help="Output phase offset relative to the reference, in degrees."),
