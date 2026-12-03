@@ -110,6 +110,9 @@ def build_manifest(brain) -> dict:
            # 4.6 mV on 150 V.  With 1 mV a scan waiting for the echo timed out
            # on most points.  10 mV is ~3 nm of a 20 um / 75 V stack.
            # VERIFY on the KCube: read-back error after set_output_voltage.
+           # The simulator truncates to whole DAC counts too (backends/sim.py,
+           # since 2026-12-03), so a tol tighter than one count fails offline
+           # (tests/test_deep_clean.py) instead of hanging a scan on the rig.
            settle={"policy": "echoes", "key": "voltage", "tol": 0.01},
            help="Piezo drive voltage. There is no control loop: it holds what "
                 "it is told. Out-of-range requests are CLAMPED, not refused."),

@@ -18,7 +18,9 @@ LIMITS ARE DYNAMIC HERE. An armed leash REPLACES the absolute travel clamp,
 and a new step-size calibration changes what those steps mean in um, so the
 bounds are read from the brain's published effective limits (`limit_lo` /
 `limit_hi`) and step sizes. Either change moves `revision`, and every status
-frame carries `describe_rev`.
+frame carries `describe_rev`. The um bounds are counted from where the axis
+is NOW (_reachable_um), so with different forward and backward step sizes
+they -- and the revision -- also shift a little after each move.
 """
 
 from __future__ import annotations
@@ -115,32 +117,67 @@ def _step_size_timeout(brain, axis: int) -> float:
     return 3 * leg
 
 
+def _reachable_um(st, i: int) -> tuple[float, float]:
+    """The [min, max] in um that axis `i` can reach FROM WHERE IT IS NOW.
+
+    Why not simply min/max_steps x the mean step size (what this did before
+    2026-12-03): move_to_um converts the distance with the step size of the
+    DIRECTION it goes, then clamps the step target. With forward 0.04 and
+    backward 0.06 um/step and max 2000 steps, the mean said "max 100 um", but
+    90 um from the datum is 2250 forward steps -> clamped to 2000 -> the echo
+    read 80 um. A scan waiting for the echo of 90 would sit out its whole
+    settle timeout: scan-core's clamp guard re-reads describe once and raises
+    only if the request lies OUTSIDE [min, max] -- and 90 was inside. (The
+    2026-12-03 rounded-echo audit after the ls331 104.408 K night-scan hang.)
+
+    So the bounds are what the clamp will actually let through:
+      max = estimate + (hi - count) x step size of the way to hi
+      min = estimate - (count - lo) x step size of the way to lo
+    (an axis already beyond a bound -- moved by hand -- goes BACK to it, so
+    that leg uses the other direction's step size). With one step size the
+    estimate is count x k, so this is exactly hi x k and lo x k, as before.
+
+    Rounded to 1e-6 um: with one step size the float sum would otherwise
+    wobble in the last bit and move describe's `revision` after every move.
+    With two step sizes the bounds really do shift a little after every move
+    (the estimate drifts away from count x mean step); the revision follows,
+    which is honest. The rounding cannot let a clamped request through:
+    move_to_um rounds to whole steps, so a request within half a step beyond
+    a bound still lands on it unclamped.
+    """
+    est = float(st.position_um[i])
+    count = int(st.position_steps[i])
+    lo, hi = int(st.limit_lo[i]), int(st.limit_hi[i])
+    kf = float(st.um_per_step_fwd[i]) if st.um_per_step_fwd[i] > 0 else 0.05
+    kb = float(st.um_per_step_bwd[i]) if st.um_per_step_bwd[i] > 0 else 0.05
+    um_hi = est + (hi - count) * (kf if hi >= count else kb)
+    um_lo = est - (count - lo) * (kb if count >= lo else kf)
+    return round(um_lo, 6), round(um_hi, 6)
+
+
 def build_manifest(brain) -> dict:
     """Two slip-stick axes whose um limits move with the leash and the calibration.
 
     Positions are offered in MICROMETRES (the estimate the brain keeps from the
-    forward/backward step tallies). Their bounds are the effective STEP bounds
-    (leash applied when armed) times the MEAN step size -- nominal, because on
-    an asymmetric open-loop axis the um reached at a given counter depends on
-    the path. The settle policy is adopt_then_flag on `target_um`: the brain
-    keeps a commanded um verbatim, so a scan waits for ITS move, not for the
-    `moving=False` left over from the previous point (gotcha #2).
+    forward/backward step tallies). Their bounds are the um REACHABLE FROM WHERE
+    THE AXIS IS NOW within the effective STEP bounds (leash applied when
+    armed), see _reachable_um. The settle policy is adopt_then_flag on
+    `target_um`: the brain keeps a commanded um verbatim, so a scan waits for
+    ITS move, not for the `moving=False` left over from the previous point
+    (gotcha #2).
     """
     cfg = brain.cfg
     st = brain.status()
-    lo_steps = list(st.limit_lo)
-    hi_steps = list(st.limit_hi)
-    k_mean = list(st.um_per_step)
     leashed = bool(st.leash)
 
     params = []
     for i, ax in enumerate(AXES):
         low = ax.lower()
-        k = k_mean[i] if k_mean[i] > 0 else 0.05
+        um_lo, um_hi = _reachable_um(st, i)
         params += [
             _p(f"position_{low}", f"Position {ax}", "control", "float",
                unit="um", group="Position", order=10 + i,
-               min=lo_steps[i] * k, max=hi_steps[i] * k, decimals=3,
+               min=um_lo, max=um_hi, decimals=3,
                plottable=True, read_path=["position_um", i],
                set={"verb": "move_to_um", "arg": "position",
                     "extra": {"axis": ax}},
@@ -150,10 +187,13 @@ def build_manifest(brain) -> dict:
                # bins its detectors by it (stream_start / _read / _stop)
                stream={"group": "position", "channel": low},
                help=("Open-loop ESTIMATE from counted steps x measured step size "
-                     "(forward and backward separately). "
-                     + ("Bounds are the LEASH box around the datum."
+                     "(forward and backward separately), um. "
+                     + ("Bounds are the LEASH box around the datum"
                         if leashed else
-                        "Bounds are the travel limits; arming the leash narrows them."))),
+                        "Bounds are the travel limits (arming the leash narrows them)")
+                     + ", converted to um from where the axis is now with each "
+                       "direction's own step size: with different forward and "
+                       "backward step sizes they shift a little after every move.")),
             _p(f"moving_{low}", f"Moving {ax}", "indicator", "bool",
                group="Status", order=20 + i, read_path=["moving", i],
                help=f"True while axis {ax} is executing a move."),

@@ -151,6 +151,34 @@ def test_z_settle_tolerance_covers_kims_step_rounding():
         z.close(); xy.close(); svc.close()
 
 
+def test_z_tolerance_covers_kims_step_while_kim_is_down():
+    """2026-12-03 rounded-echo audit: the tolerance is fixed when describe is
+    built. Built while kim's link was DOWN, z_resolution() was None and the
+    tol fell back to 0.01 um -- but kim's 0.02 um step still rounds 0.25 um to
+    0.24 um (0.01 + float noise away), so that echo never matched and every
+    such Z point waited out its timeout (like the ls331 104.408 K hang).
+    The fallback for a stepping Z must cover a step we cannot read now."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))                  # a scratch port nothing listens on
+    port = s.getsockname()[1]
+    s.close()
+    link = KimLink("127.0.0.1", port, port + 1, timeout_ms=200)
+    z = KimZFocus(link, settle_timeout_s=1.0)
+    cfg = Config()
+    brain = Camera(ScrollingCamera(), SimXYStage(), z, cfg)
+    try:
+        assert brain.z_unit() == "um" and brain.z_resolution() is None
+        zdesc = next(p for p in build_manifest(brain)["parameters"] if p["id"] == "z")
+        tol = zdesc["settle"]["tol"]
+        # kim's nominal step (kim config um_per_step_z = 0.02): 0.25 -> 12 steps
+        got = round(0.25 / 0.02) * 0.02
+        assert abs(got - 0.25) <= tol, (got, tol)
+        assert tol >= 0.6 * 0.02
+    finally:
+        link.close()
+
+
 def test_z_tolerance_stays_as_before_without_a_step_size():
     brain, *_ = build_sim_system(Config())
     zdesc = next(p for p in build_manifest(brain)["parameters"] if p["id"] == "z")

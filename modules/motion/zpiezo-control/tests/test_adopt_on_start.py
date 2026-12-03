@@ -67,7 +67,7 @@ def test_narrowed_limits_still_reclamp():
     brain.start()
     be.armed = False
     brain.set_config({"limits": {"v_max": 10.0}})
-    assert be.read_voltage() == pytest.approx(10.0)
+    assert be.read_voltage() == pytest.approx(10.0, abs=0.005)   # sim: whole DAC counts
 
 
 def test_out_of_envelope_voltage_adopted_as_is():

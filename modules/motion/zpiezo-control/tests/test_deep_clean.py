@@ -273,3 +273,40 @@ def test_nan_voltage_is_refused(bad):
         assert brain.status().target == pytest.approx(12.3)
     finally:
         brain.shutdown()
+
+
+# --------------------------------------------------------------------------- #
+# 5. the SIMULATOR quantises like the KPZ101 (2026-12-03 rounded-echo audit)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("full_scale_v", [75.0, 150.0])
+def test_sim_holds_whole_dac_counts(full_scale_v):
+    """The simulator used to hand back the request verbatim, so a settle
+    tolerance tighter than one DAC step could pass every simulated scan and
+    only hang on the KCube (like the ls331 104.408 K night-scan hang)."""
+    be = SimZ(v_max=75.0, full_scale_v=full_scale_v)
+    step = full_scale_v / 32767
+    be.set_voltage(12.345)
+    got = be.read_voltage()
+    assert got != 12.345                                # off-grid: it moved
+    assert 0.0 <= 12.345 - got < step                   # truncated, < 1 count
+    assert abs(got / step - round(got / step)) < 1e-6   # on the DAC grid
+
+
+def test_an_off_grid_set_still_settles_within_the_declared_tol():
+    """What scan-core's `echoes` check does, against the simulated system: set
+    off-grid voltages and compare the status echo with describe's tol. Would
+    fail with a tol of 1e-6 (the read-back is up to one DAC step off)."""
+    brain, _be = build_sim_system(Config())
+    brain.start()
+    try:
+        tol = {p["id"]: p for p in build_manifest(brain)["parameters"]}[
+            "voltage"]["settle"]["tol"]
+        worst = 0.0
+        for i in range(1, 400):
+            target = i * 0.1873                          # never on the grid
+            brain.set_voltage(target)
+            worst = max(worst, abs(brain.status().voltage - target))
+        assert worst > 1e-4                              # the sim does quantise
+        assert worst <= tol, f"echo error {worst*1e3:.2f} mV > tol {tol*1e3:.2f} mV"
+    finally:
+        brain.shutdown()
