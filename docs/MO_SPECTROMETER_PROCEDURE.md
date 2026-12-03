@@ -273,10 +273,10 @@ reading, RF on) are what the sim run proves.
    - DECIDED (Lukas, 2026-12-03): the recipes fix `superk.amplitude_1` at
      10 %, no receiver change. At 10 % (550 nm): `sr830_T` R ~ 0.79 mV, no
      overload; AUX IN 1 ~ -34 mV; `signaloc_T` X ~ 0.58 mV.
-   - STILL OPEN: the SR830 sensitivity. At 1 V full scale it still reads
-     0.8 mV (61 uV was readable at 3 %), but a finer fixed range, or
-     `sr830_T.auto_gain` at the start of each field loop, would use more of
-     the scale.
+   - DECIDED (Lukas, 2026-12-03): the recipes do NOT set the SR830
+     sensitivity (nor run auto gain) -- "the signals will change with actual
+     samples", so he sets the lock-ins by hand for each sample. The snapshot
+     in the data file records what was used; X/Y are in volts at any range.
 4. **Time constants**: Signaloc 64 ms, SR830 100 ms / 12 dB/oct set now.
 5. **Wavelengths**: range and step (default 500-800 nm in 20 nm). Above the gap
    too (830-1400 nm)?
