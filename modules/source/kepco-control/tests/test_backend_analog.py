@@ -408,3 +408,96 @@ def test_run_service_analog_on_a_held_card_exits_4(monkeypatch, tmp_path):
     assert "Traceback" not in r.stderr
     err = r.stderr.strip().splitlines()
     assert len(err) == 1 and "DEV1" in err[0].upper() and "usb6001" in err[0]
+
+
+# ---- the mode switch flipped while the service runs (2026-12-03) -------------
+# Lukas set hardware.analog_mode = voltage in Settings on the running MO
+# service; the GUI kept offering a CURRENT setpoint, because the backend had
+# taken its mode once, at start. Worse, it read the edited config for the
+# gain, so a current would have been scaled with the voltage gain.
+
+def test_settings_mode_change_at_rest_is_adopted_and_writes_nothing(daq):
+    cfg = analog_cfg(analog_amps_per_volt=1.0, analog_volts_per_volt=2.0)
+    supply, clock, events = started(cfg)
+    cfg.hardware.analog_mode = "voltage"         # what the Settings dialog does...
+    supply.apply_config()                        # ...then Apply
+    run_for(supply, clock, 0.3)
+    assert daq.all_writes() == []                # declaring the switch writes nothing
+    assert supply.mode == "voltage" and supply.status().mode == "voltage"
+    assert cfg.output.mode == "voltage"
+    assert supply.backend.fixed_mode == "voltage"
+    assert supply.voltage_range() == (pytest.approx(-9.8), pytest.approx(9.8))
+    assert any("now in voltage mode" in m for _, m in events)
+    by_id = {p["id"]: p for p in build_manifest(supply)["parameters"]}
+    assert by_id["mode"]["options"] == ["voltage"]
+    assert by_id["voltage"]["max"] == pytest.approx(9.8) and "current" not in by_id
+    with pytest.raises(ValueError, match="mode switch"):
+        supply.set_mode("current")
+    supply.set_voltage(4.0)
+    supply.set_output(True)
+    run_for(supply, clock, 4.0)
+    assert daq.ao_task().writes[-1] == pytest.approx(2.0)     # 4 V / 2 V/V
+    supply.shutdown()
+
+
+def test_settings_mode_change_under_a_live_output_is_refused(daq):
+    cfg = analog_cfg(analog_amps_per_volt=1.0, analog_volts_per_volt=2.0)
+    cfg.ramp.rate_A_per_s = 10.0
+    supply, clock, events = started(cfg)
+    supply.set_current(2.0)
+    supply.set_output(True)
+    run_for(supply, clock, 1.0)
+    assert daq.ao_task().writes[-1] == pytest.approx(2.0)
+    cfg.hardware.analog_mode = "voltage"
+    cfg.hardware.analog_amps_per_volt = 4.0
+    supply.apply_config()
+    assert supply.mode == "current"
+    assert cfg.hardware.analog_mode == "current"             # Settings shows the truth again
+    assert cfg.hardware.analog_amps_per_volt == 1.0
+    assert any(lvl == "warn" and "output off first" in m for lvl, m in events)
+    supply.set_current(3.0)
+    run_for(supply, clock, 1.0)
+    assert daq.ao_task().writes[-1] == pytest.approx(3.0)     # still 1 A/V
+    supply.shutdown()
+
+
+def test_config_edited_in_place_does_not_rescale_the_backend(daq):
+    """The backend scales with ITS copy; an edit nobody applied changes nothing."""
+    cfg = analog_cfg(analog_amps_per_volt=1.0)
+    supply, clock, _ = started(cfg)
+    cfg.hardware.analog_amps_per_volt = 4.0      # edited, not applied
+    supply.backend.program_current(2.0)
+    assert daq.ao_task().writes[-1] == pytest.approx(2.0)
+    supply.shutdown()
+
+
+def test_a_changed_channel_waits_for_a_restart(daq):
+    cfg = analog_cfg()
+    supply, clock, events = started(cfg)
+    cfg.hardware.analog_ao_channel = "Dev2/ao1"
+    supply.apply_config()
+    supply.apply_config()                        # said once, not on every apply
+    notes = [m for _, m in events if "restarted" in m]
+    assert len(notes) == 1 and "analog_ao_channel" in notes[0]
+    assert supply.backend.hw.analog_ao_channel == "Dev1/ao0"
+    supply.shutdown()
+
+
+def test_sim_analog_follows_the_mode_switch(monkeypatch, tmp_path):
+    monkeypatch.setenv("AALTOFLOW_LOCK_DIR", str(tmp_path / "locks"))
+    cfg = analog_cfg()
+    supply, sim = build_sim_system(cfg, seed=0)
+    supply.start(poll=False)
+    supply.step()
+    cfg.hardware.analog_mode = "voltage"
+    supply.apply_config()
+    supply.step()
+    by_id = {p["id"]: p for p in build_manifest(supply)["parameters"]}
+    assert by_id["mode"]["options"] == ["voltage"] and "voltage" in by_id
+    assert [w for w in sim.writes if w[0] == "ao"] == []
+    supply.set_voltage(3.0)
+    supply.set_output(True)
+    for _ in range(100):
+        supply.step(dt=0.05)
+    assert sim.ao_V == pytest.approx(1.5)                    # 3 V / 2 V/V
+    supply.shutdown()

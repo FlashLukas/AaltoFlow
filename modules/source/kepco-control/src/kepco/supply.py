@@ -726,6 +726,7 @@ class BipolarSupply:
     def apply_config(self) -> None:
         """Re-read cfg (edited IN PLACE by set_config / the Settings dialog):
         re-clamp every setpoint to the possibly new limits and adopt it."""
+        self._adopt_analog_settings()
         o = self.cfg.output
         if o.mode != self._mode:
             try:
@@ -747,6 +748,71 @@ class BipolarSupply:
         if self._limit_prog:               # analog: the front panel's, not ours
             self.set_voltage_limit(o.voltage_limit_V)
             self.set_current_limit(o.current_limit_A)
+
+    def _adopt_analog_settings(self) -> None:
+        """Analog path only: follow a changed hardware.analog_mode / gain.
+
+        The mode is the BOP's own switch; hardware.analog_mode tells this
+        service where it is. If the user flips the switch and says so in
+        Settings, the service must follow, or the GUI keeps offering the old
+        mode -- and, worse, a backend reading the edited config would scale a
+        current with the voltage gain. So: the backend keeps its own copy
+        (bop_analog.py) and takes the new values here, ONLY while the output
+        rests at 0 -- the change itself writes nothing, but a new gain under
+        a live output would be a step. Channels / clamp / driver need a
+        restart (the DAQmx tasks were made with them); that is said, not done.
+        """
+        reconf = getattr(self.backend, "reconfigure", None)
+        bhw = getattr(self.backend, "hw", None)
+        if self.interface != "analog" or not callable(reconf) or bhw is None:
+            return
+        from . import analog_chain as chain
+        hw = self.cfg.hardware
+        changed = [k for k in chain.LIVE_FIELDS if getattr(hw, k) != getattr(bhw, k)]
+        later = [k for k in chain.RESTART_FIELDS if getattr(hw, k) != getattr(bhw, k)]
+        if later and later != getattr(self, "_restart_noted", None):
+            self._emit("info", "takes effect when the service is restarted: "
+                       + ", ".join(f"hardware.{k}" for k in later))
+        self._restart_noted = later
+        if not changed:
+            return
+
+        def restore(why: str) -> None:
+            for k in chain.LIVE_FIELDS:
+                setattr(hw, k, getattr(bhw, k))
+            self._emit("warn", f"analog settings not changed ({why}); still "
+                       f"{self._fixed_mode} mode, as before")
+
+        with self._lock:
+            at_rest = (not self._out_req and not self._out_hw
+                       and abs(self._prog) < 1e-12 and not self._sweep.running)
+        if not at_rest:
+            restore("switch the output off first: a new mode or gain under a "
+                    "live output would be a step")
+            return
+        old_mode = self._fixed_mode
+        with self._hw:                         # no worker step in between
+            try:
+                reconf(hw)
+            except ValueError as exc:
+                restore(str(exc))
+                return
+            env = getattr(self.backend, "output_envelope", None)
+            rb = getattr(self.backend, "readback", None)
+            with self._lock:
+                self._fixed_mode = self.backend.fixed_mode
+                self._mode = self._mode_hw = self._fixed_mode
+                self._envelope = dict(env()) if callable(env) else {}
+                if isinstance(rb, dict):
+                    self.readback = dict(rb)
+                self._i_set = self._clamp_i(self._i_set)[0]
+                self._v_set = self._clamp_v(self._v_set)[0]
+        self.cfg.output.mode = self._fixed_mode
+        if self._fixed_mode != old_mode:
+            self._emit("info", f"now in {self._fixed_mode} mode (hardware.analog_mode: "
+                       f"the supply's own switch)")
+        else:
+            self._emit("info", "analog programming gain updated")
 
     # ---- the worker ------------------------------------------------------------
 

@@ -35,6 +35,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from dataclasses import replace
 
 from ..config import Sim
 
@@ -226,7 +227,8 @@ class SimulatedAnalogBOP(SimulatedBOP):
         from .. import analog_chain as chain
         super().__init__(load=load, clock=clock, v_rating=v_rating,
                          i_rating=i_rating, seed=seed)
-        self.hw = hw or Hardware(driver="analog")
+        # a copy, as the real backend keeps (bop_analog.py says why)
+        self.hw = replace(hw) if hw is not None else Hardware(driver="analog")
         self._chain = chain
         self.fixed_mode = chain.analog_mode(self.hw)
         ld = self.load
@@ -258,6 +260,23 @@ class SimulatedAnalogBOP(SimulatedBOP):
 
     def output_envelope(self) -> dict:
         return self._chain.envelope(self.hw)
+
+    def reconfigure(self, hw) -> None:
+        """As the real backend: take the live analog settings, write nothing.
+        A changed mode = somebody flipped the BOP's switch with the output at
+        0, so the sim's supply now regulates the other quantity, with the
+        other channel at its front-panel limit."""
+        self._advance()
+        self.hw = self._chain.adopted(self.hw, hw)
+        mode = self._chain.analog_mode(self.hw)
+        if mode != self.fixed_mode:
+            self.fixed_mode = self._mode = mode
+            if mode == "current":
+                self._prog_i = 0.0
+                self._prog_v = abs(float(getattr(self.load, "found_voltage_V", 10.0)))
+            else:
+                self._prog_i = self._i_rating
+                self._prog_v = 0.0
 
     @property
     def readback(self) -> dict:

@@ -105,6 +105,11 @@ class KepcoClient(ControlClient):
 
     def apply_config(self) -> None:
         self._checked({"cmd": "set_config", "config": config_to_dict(self.cfg)})
+        # Read back what the service ENDED with: it may adopt more than was
+        # sent (analog: a new hardware.analog_mode also moves output.mode) or
+        # put a refused change back (the output was live). Without this the
+        # GUI's copy would disagree and its next Apply would send it again.
+        self.get_config()
 
     def describe(self) -> dict:
         """The service's parameter manifest. Its shape follows the MODE, so

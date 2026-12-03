@@ -14,8 +14,30 @@ numbers (the gain of the active mode, the envelope it gives, the clamp).
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 from .config import Hardware, MODES
+
+
+# The analog settings a RUNNING service may take over from the Settings
+# dialog: they only change what a programming volt means, and the brain lets
+# them change only while the output rests at 0 (nothing is written by the
+# change itself). The rest -- the channels, the AO clamp the DAQmx task was
+# created with, the driver -- are fixed when the service opens the card and
+# take effect at the next start.
+LIVE_FIELDS = ("analog_mode", "analog_amps_per_volt", "analog_volts_per_volt",
+               "analog_monitor_amps_per_volt", "analog_monitor_volts_per_volt")
+RESTART_FIELDS = ("driver", "analog_ao_channel", "analog_ao_limit_V",
+                  "analog_ai_current", "analog_ai_voltage")
+
+
+def adopted(current: Hardware, new: Hardware) -> Hardware:
+    """A copy of `current` with the LIVE_FIELDS of `new`, checked (mode and
+    gain must make sense) -- raises ValueError and changes nothing if not."""
+    out = replace(current, **{k: getattr(new, k) for k in LIVE_FIELDS})
+    analog_mode(out)
+    gain(out)
+    return out
 
 
 def analog_mode(hw: Hardware) -> str:

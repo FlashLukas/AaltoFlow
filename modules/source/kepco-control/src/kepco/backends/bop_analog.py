@@ -54,6 +54,8 @@ sharing one USB-6001's AO is not something DAQmx promises to arbitrate anyway.
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import replace
 
 from .. import hwlock
 from ..config import Hardware
@@ -71,7 +73,12 @@ class AnalogBOP:
     has_output_switch = False
 
     def __init__(self, hw: Hardware):
-        self.hw = hw
+        # A COPY: the Settings dialog edits the service's config in place, and
+        # a gain or mode that changed under a running backend would silently
+        # rescale every write (a "current" written with the voltage gain).
+        # Changes come in only through reconfigure(), which the brain calls
+        # when the output is at rest.
+        self.hw = replace(hw)
         self.fixed_mode = chain.analog_mode(hw)      # checked at construction
         chain.gain(hw)                               # ...and the gain
         self._nidaqmx = None
@@ -188,6 +195,16 @@ class AnalogBOP:
         """Let go WITHOUT writing (the brain's "could not read state" path)."""
         self._close_tasks()
         self._release()
+
+    def reconfigure(self, hw: Hardware) -> None:
+        """Take over the LIVE analog settings (mode switch, gains) from `hw`.
+        Writes NOTHING: the brain calls it only with the output resting at 0,
+        and a declared mode / gain is just how the next value is scaled."""
+        self.hw = chain.adopted(self.hw, hw)
+        self.fixed_mode = chain.analog_mode(self.hw)
+        unit = "A" if self.fixed_mode == "current" else "V"
+        self._idn = re.sub(r", [-+0-9.eE]+ [AV]/V\)$",
+                           f", {chain.gain(self.hw):g} {unit}/V)", self._idn)
 
     # ---- programming ----------------------------------------------------------
 
