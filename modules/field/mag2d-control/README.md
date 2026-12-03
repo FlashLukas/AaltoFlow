@@ -63,7 +63,7 @@ start adopts it.
 | `set_field` | `field_mT`, `angle_deg` (optional) | signed magnitude; no angle = keep it |
 | `set_angle` | `angle_deg` | rotate, keep the magnitude |
 | `set_vector` | `bx_mT`, `by_mT` | |
-| `set_bx` / `set_by` | `bx_mT` / `by_mT` | set one component, keep the other |
+| `set_bx` / `set_by` | `bx_mT` / `by_mT` | set one component, keep the other; refused (nothing changes) if the pair would exceed `field_max_mT` |
 | `zero` | | field 0 mT, angle kept (safety verb) |
 | `set_output` | `enabled` | on = regulate; off = ramp to 0 V, then disable |
 | `output_off` | | = `set_output` off (safety verb) |

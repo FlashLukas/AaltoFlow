@@ -144,13 +144,20 @@ def build_manifest(ctrl) -> dict:
            set={"verb": "set_bx", "arg": "bx_mT"},
            settle=_stable_after("setpoint_bx_mT"), timeout_s=settle_t,
            help="Sets Bx and keeps the By setpoint; magnitude and angle then "
-                "follow as hypot / atan2."),
+                "follow as hypot / atan2. A Bx that together with the By "
+                "setpoint would push |B| past the |B| envelope is "
+                "REFUSED (nothing changes; the vector is not shortened, so "
+                "the echo always equals the request): set a smaller By "
+                "first, or use set_vector."),
         _p("by", "Field Y", "control", "float", unit="mT",
            group="Vector", order=40, min=-fmax, max=fmax, step=1.0, decimals=3,
            plottable=True, read_path=["measured_by_mT"],
            set={"verb": "set_by", "arg": "by_mT"},
            settle=_stable_after("setpoint_by_mT"), timeout_s=settle_t,
-           help="Sets By and keeps the Bx setpoint."),
+           help="Sets By and keeps the Bx setpoint. A By that together with "
+                "the Bx setpoint would push |B| past the |B| envelope is "
+                "REFUSED (nothing changes; the vector is not shortened): "
+                "set a smaller Bx first, or use set_vector."),
         _p("output", "Output energized", "control", "bool",
            group="Output", order=50, read_path=["energized"],
            set={"verb": "set_output", "arg": "enabled"},
