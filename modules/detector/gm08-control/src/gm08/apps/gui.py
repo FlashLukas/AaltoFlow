@@ -30,7 +30,8 @@ from collections import deque
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..backends.base import UNITS, convert, from_units_to_mT_factor, probe_offset
+from ..backends.base import (FULL_SCALE_COUNTS, UNITS, convert,
+                             from_units_to_mT_factor, probe_offset)
 from .theme import COLORS, build_stylesheet, apply_palette, set_theme
 from .settings_dialog import SettingsDialog
 from .control_bar import ControlBar, mark_always
@@ -329,9 +330,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.range_combo = QtWidgets.QComboBox()
         for choice in ("auto", "0", "1", "2", "3"):
             self.range_combo.addItem(choice, choice)
-        self.range_combo.setToolTip("The meter's range: 0 = coarsest .. 3 = finest, or "
-                                    "auto (the meter picks). The only setting of the "
-                                    "meter this program changes.")
+        self.range_combo.setToolTip("The meter's range: 0 = coarsest (±3 T with a "
+                                    "transverse probe) .. 3 = finest (±3 mT), or auto "
+                                    "(the meter picks). The only setting of the meter "
+                                    "this program changes.")
         self.range_combo.activated.connect(self._set_range)
         self._range_key = None          # (probe code, unit) the item texts were made for
         rrow.addWidget(lbl); rrow.addWidget(self.range_combo, 1)
@@ -511,8 +513,9 @@ class MainWindow(QtWidgets.QMainWindow):
             for i in range(1, self.range_combo.count()):
                 r = int(self.range_combo.itemData(i))
                 res = abs(convert(1, r, u, off) * from_units_to_mT_factor(u))
-                tag = " (coarsest)" if r == 0 else " (finest)" if r == 3 else ""
-                self.range_combo.setItemText(i, f"{r}{tag}   1 count = {short_mT(res)}")
+                self.range_combo.setItemText(
+                    i, f"{r}   ±{short_mT(FULL_SCALE_COUNTS * res)}   "
+                       f"(1 count = {short_mT(res)})")
         want = self.range_combo.findData(getattr(s, "range_setting", ""))
         if (want >= 0 and want != self.range_combo.currentIndex()
                 and not self.range_combo.view().isVisible()):
@@ -601,8 +604,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.field_value.setStyleSheet(
             f"font-size: 54px; color: {COLORS['danger'] if s.flag else COLORS['text']};")
         rng = (f"range {s.range}" + (" (auto)" if s.auto_range else "")) if s.range >= 0 else ""
+        # the measuring range (+- full scale) next to the range number: what
+        # the meter can read on it before it overloads
+        span = (f"  ±{short_mT(s.full_scale_mT)}"
+                if rng and math.isfinite(getattr(s, "full_scale_mT", float("nan"))) else "")
         self.indicator.set_state(s.field_mT, s.flag,
-                                 f"{rng}   1 count = {short_mT(s.resolution_mT)}"
+                                 f"{rng}{span}   1 count = {short_mT(s.resolution_mT)}"
                                  if rng and math.isfinite(s.resolution_mT) else rng)
 
         # connection
@@ -627,7 +634,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ml["mode"].setStyleSheet(f"color:{COLORS['danger']};" if not_dc else "")
         ml["probe"].setText(f"{s.probe_desc} ('{s.probe}')" if s.probe else "—")
         ml["units"].setText(s.unit or "—")
-        ml["range"].setText(rng or "—")
+        ml["range"].setText(f"{rng}{span}" if rng else "—")
         self._sync_range_combo(s)
         ml["resolution"].setText(short_mT(s.resolution_mT) if math.isfinite(s.resolution_mT) else "—")
         ml["raw"].setText(str(s.raw) + (f"  {s.flag.upper()}" if s.flag else ""))

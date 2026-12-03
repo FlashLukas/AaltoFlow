@@ -82,8 +82,10 @@ file is this PC's lab setting and is not tracked by git.
 
 ## Range setting, as verified on the meter (2026-12-03)
 
-Ranges 0..3 switch and read back (transverse probe, tesla: 1 count = 1 mT,
-0.1 mT, 0.01 mT, 1 uT). Auto sets bit 2 of the range byte; the meter then
+Ranges 0..3 switch and read back. With the transverse probe they measure up
+to 3 T, 300 mT, 30 mT and 3 mT (1 count = 1 mT, 0.1 mT, 0.01 mT, 1 uT): 3000
+counts each, so the module shows a range's span as 3000 x one count
+(`full_scale_mT`, the "Measuring range" indicator, the panel's Range row). Auto sets bit 2 of the range byte; the meter then
 starts on range 0 and steps to the finest range that fits within ~3 s --
 readings in between are correct but coarser, so after switching to auto
 give a scan's `acquisition.settle_s` 3 s or more. Leaving auto shows in the

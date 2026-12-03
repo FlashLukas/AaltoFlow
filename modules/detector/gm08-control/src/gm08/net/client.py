@@ -39,7 +39,7 @@ class RemoteStatus:
     """Same attributes a caller reads off the Gaussmeter's Status."""
 
     _FLOATS = ("field_mT", "meter_field_mT", "measured_field_mT", "value", "read_ms",
-               "resolution_mT", "settle_s")
+               "resolution_mT", "full_scale_mT", "settle_s")
 
     def __init__(self, d: dict):
         for k in self._FLOATS:

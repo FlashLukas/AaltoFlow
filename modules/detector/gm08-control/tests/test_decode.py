@@ -93,3 +93,11 @@ def test_probe_names_and_letters():
 def test_mode_bytes_and_the_drivers_fallback_to_dc():
     assert [mode_name(i) for i in range(6)] == list(MODES)
     assert mode_name(9) == "dc" and mode_name(-1) == "dc"
+
+
+
+@pytest.mark.parametrize("rng, full_mT", [(0, 3000.0), (1, 300.0), (2, 30.0), (3, 3.0)])
+def test_full_scale_of_each_range_with_a_transverse_probe(rng, full_mT):
+    """Lukas, 2026-12-03: the GM08's ranges are 3 T, 300 mT, 30 mT, 3 mT."""
+    r = decode(1, rng, 0, ord("T"))
+    assert r["full_scale_mT"] == pytest.approx(full_mT)

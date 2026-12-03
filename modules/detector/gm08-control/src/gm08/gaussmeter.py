@@ -91,6 +91,7 @@ class Status:
     auto_range: bool = False
     range_setting: str = ""            # "0".."3" or "auto": what set_range takes (as read back)
     resolution_mT: float = _NAN        # what one count is worth on this range
+    full_scale_mT: float = _NAN        # the largest field this range measures (+-)
     settle_s: float = 0.0
     # acquisition
     acq_readings: int = 1
@@ -349,6 +350,7 @@ class Gaussmeter:
                 range_setting=("auto" if r.get("auto_range") else str(int(r["range"])))
                 if int(r.get("range", -1)) >= 0 else "",
                 resolution_mT=r.get("resolution_mT", _NAN),
+                full_scale_mT=r.get("full_scale_mT", _NAN),
                 settle_s=self.settle_s(),
                 acq_readings=int(self.cfg.acquisition.readings),
                 acq_id=self._acq_id, acquiring=a is not None,

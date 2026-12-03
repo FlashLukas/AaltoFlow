@@ -46,15 +46,19 @@ def test_window_builds_and_refreshes(app):
         assert win.field_value.text() == "1.0000" and win.field_unit.text() == "mT"
         assert win.display_label.text() == "meter shows 0.0010 T"
         assert win.meter_labels["mode"].text() == "DC"
-        assert win.meter_labels["range"].text() == "range 1"
+        assert win.meter_labels["range"].text() == "range 1  ±300 mT"
         assert win.range_combo.currentData() == "1"
-        assert "1 count = 0.1 mT" in win.range_combo.itemText(win.range_combo.findData("1"))
+        items = {d: win.range_combo.itemText(win.range_combo.findData(d))
+                 for d in ("0", "1", "2", "3")}
+        assert "±3 T" in items["0"] and "1 count = 1 mT" in items["0"]
+        assert "±300 mT" in items["1"] and "1 count = 0.1 mT" in items["1"]
+        assert "±30 mT" in items["2"] and "±3 mT" in items["3"]
 
         # the range selector: a pick is sent at once and read back
         win._set_range(win.range_combo.findData("3"))
         meter.poll_once()
         win._refresh()
-        assert sim.range_index == 3 and win.meter_labels["range"].text() == "range 3"
+        assert sim.range_index == 3 and win.meter_labels["range"].text() == "range 3  ±3 mT"
         assert win.range_combo.currentData() == "3"
         win._set_range(win.range_combo.findData("1"))
         meter.poll_once()

@@ -27,11 +27,7 @@ import math
 import random
 import time
 
-from .base import RAW_OVER, convert, from_units_to_mT_factor
-
-#: Assumed largest count before the next range up (sim only; the real meter's
-#: limit is not in the driver source). # VERIFY on the meter if it matters.
-FULL_SCALE_COUNTS = 3000
+from .base import FULL_SCALE_COUNTS, RAW_OVER, convert, from_units_to_mT_factor
 #: one reading on the real meter, seconds (measured 2026-12-03)
 READING_S = 0.27
 

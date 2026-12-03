@@ -161,10 +161,19 @@ def from_units_to_mT_factor(units_byte: int) -> float:
     return to_mT(1.0, units_name(units_byte))
 
 
+#: Counts one range spans: with the transverse Hall probe the four ranges
+#: are 3 T, 300 mT, 30 mT and 3 mT full scale (Lukas, 2026-12-03, from the
+#: meter) at 1 mT .. 1 uT per count -- 3000 counts each. Not in the driver
+#: source; the full scale of a range is taken as this times one count, so it
+#: follows the probe and units the way the resolution does.
+FULL_SCALE_COUNTS = 3000
+
+
 def decode(raw: int, range_byte: int, units_byte: int, probe_code: int) -> dict:
     """Everything a reading means, in one dict:
     value (display unit), unit, field_mT, resolution_mT (one count, i.e.
-    what the last digit is worth on this range), range, auto_range, flag."""
+    what the last digit is worth on this range), full_scale_mT (the largest
+    field this range measures), range, auto_range, flag."""
     off = probe_offset(probe_code)
     unit = units_name(units_byte)
     value = convert(raw, range_byte, units_byte, off)
@@ -175,6 +184,7 @@ def decode(raw: int, range_byte: int, units_byte: int, probe_code: int) -> dict:
         "unit": unit,
         "field_mT": to_mT(value, unit),
         "resolution_mT": abs(to_mT(one, unit)),
+        "full_scale_mT": FULL_SCALE_COUNTS * abs(to_mT(one, unit)),
         "range": range_index(range_byte),
         "auto_range": is_auto_range(range_byte),
         "flag": FLAG_OVERLOAD if int(raw) in RAW_OVER else FLAG_OK,

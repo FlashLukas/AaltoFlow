@@ -219,6 +219,12 @@ def build_manifest(meter) -> dict:
         _p("resolution", "Resolution", "indicator", "float", unit="mT",
            group="Meter", order=32, decimals=6, read_path=["resolution_mT"],
            help="What one count (the last digit) is worth on the present range, mT."),
+        _p("full_scale", "Measuring range", "indicator", "float", unit="mT",
+           group="Meter", order=33, decimals=3, read_path=["full_scale_mT"],
+           help="The largest field (+-) the present range measures, mT, at the "
+                "meter (before the field factor): 3000 counts x one count -- "
+                "3 T, 300 mT, 30 mT, 3 mT on ranges 0..3 with a transverse Hall "
+                "probe. LIVE status value."),
 
         _p("probe", "Probe", "indicator", "string", group="Probe", order=1,
            read_path=["probe"],
