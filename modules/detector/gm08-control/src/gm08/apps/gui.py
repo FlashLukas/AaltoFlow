@@ -397,10 +397,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pause_btn.toggled.connect(lambda on: setattr(self, "_paused", on))
         bar.addWidget(self.pause_btn)
         clear = QtWidgets.QPushButton("Clear"); clear.clicked.connect(self._hist.clear)
-        # the plot's own view (window, pause, clear) changes nothing on the
-        # meter: fine for a viewer
-        mark_always(self.window_combo, self.pause_btn, clear)
+        # "Y: auto": the panel scales the field axis itself. Zooming/dragging
+        # the axis with the mouse or typing a min/max in the plot's right-click
+        # menu switches to "Y: manual" (see _scale_y), and the panel leaves the
+        # range alone until the button (or "Auto" in that menu) turns it back.
+        self.autoy_btn = QtWidgets.QPushButton("Y: auto"); self.autoy_btn.setCheckable(True)
+        self.autoy_btn.setChecked(True)
+        self.autoy_btn.setToolTip("On: the field axis follows the data.\n"
+                                  "Off: your own range (mouse wheel / drag on the plot, "
+                                  "or right-click > Y axis > min / max).")
+        # the plot's own view (window, pause, clear, scaling) changes nothing
+        # on the meter: fine for a viewer
+        mark_always(self.window_combo, self.pause_btn, clear, self.autoy_btn)
         bar.addWidget(clear)
+        bar.addWidget(self.autoy_btn)
         bar.addStretch(1)
         self.stats_label = QtWidgets.QLabel(""); self.stats_label.setObjectName("hint")
         bar.addWidget(self.stats_label)
@@ -433,7 +443,23 @@ class MainWindow(QtWidgets.QMainWindow):
         curve = w.plot([], [], pen=pg.mkPen(COLORS["accent"], width=2),
                        symbol="o", symbolSize=4, symbolBrush=COLORS["accent"],
                        symbolPen=None)
+        # X is the time window (set on every redraw), so the mouse zooms and
+        # drags the field axis only. pyqtgraph's own Y autoscale is not used:
+        # it draws a flat line (the GM08 often sits on ONE count for minutes)
+        # in the middle of a +-500 mT axis. _redraw_plot sets Y itself.
+        w.setMouseEnabled(x=False, y=True)
+        w.getViewBox().disableAutoRange()
+        w.hideButtons()              # its "A" button would turn that autoscale on
+        self._y_set = None           # the Y range the panel itself last set (T)
+        self._res_mT = float("nan")  # one meter count, for the smallest span
+        self.autoy_btn.toggled.connect(self._on_autoy)
         return w, curve
+
+    def _on_autoy(self, on: bool):
+        """The text says the state (the theme draws a checked button like any
+        other). Back to auto: the next redraw scales Y again."""
+        self.autoy_btn.setText("Y: auto" if on else "Y: manual")
+        self._y_set = None
 
     # ---- actions ---------------------------------------------------------
 
@@ -477,12 +503,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _sync_inputs(self, force: bool = False):
         """The acquisition boxes follow settings changed ELSEWHERE (console,
-        scan), but never while the user is typing in them (gotcha #13)."""
+        scan, Settings dialog) -- but a box is overwritten only when the
+        SERVICE's value changed since we last copied it (gotcha #45).
+
+        Not "whenever the box has no focus": pressing the mouse on Set takes
+        the focus away, a refresh before the release then put the old value
+        back into the box, and Set sent that old value. A value typed in and
+        not yet Set now stays until Set (or a change made elsewhere)."""
         s = self.ctrl.status()
-        if force or not self.readings_spin.hasFocus():
-            self.readings_spin.setValue(int(s.acq_readings))
-        if math.isfinite(s.settle_s) and (force or not self.settle_spin.hasFocus()):
-            self.settle_spin.setValue(float(s.settle_s))
+        seen = (int(s.acq_readings), float(s.settle_s))
+        last = getattr(self, "_seen_acq", None)
+        self._seen_acq = seen
+        if not force and seen == last:
+            return
+        if force or last is None or seen[0] != last[0]:
+            self.readings_spin.setValue(seen[0])
+        if math.isfinite(seen[1]) and (force or last is None or seen[1] != last[1]):
+            self.settle_spin.setValue(seen[1])
 
     def _refresh(self):
         if self._control_bar is not None:
@@ -549,6 +586,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"± {fmt_mT(smp.get('std_mT', float('nan')))}  (n={smp.get('n')})"
                 + (f"  {smp['flag'].upper()}" if smp.get("flag") else ""))
 
+        self._res_mT = s.resolution_mT
         if not self._paused:
             self._redraw_plot(now)
 
@@ -562,18 +600,39 @@ class MainWindow(QtWidgets.QMainWindow):
             sd = math.sqrt(sum((y - mean) ** 2 for y in ys) / len(ys))
             self.stats_label.setText(f"mean {fmt_mT(mean * 1e3)}   sd {fmt_mT(sd * 1e3)}   "
                                      f"p-p {fmt_mT((max(ys) - min(ys)) * 1e3)}")
-            # The GM08 often sits on ONE count for minutes: a flat line, which
-            # pyqtgraph's autoscale would draw at the middle of a +-400 mT
-            # axis. Give a flat trace a window of a few counts around it.
-            if max(ys) - min(ys) < 1e-12:
-                pad = max(abs(mean) * 0.05, 1e-6)
-                self.plot.setYRange(mean - pad, mean + pad, padding=0)
-            else:
-                self.plot.enableAutoRange(axis="y")
+            self._scale_y(min(ys), max(ys))
         else:
             self.curve.setData([], [])
             self.stats_label.setText("")
         self.plot.setXRange(-span, 0, padding=0)
+
+    def _scale_y(self, lo: float, hi: float):
+        """"Y: auto": fit the data, but never narrower than a few meter counts
+        (a flat trace then shows its steps when it moves). If the Y range is
+        no longer the one we set last time, the user changed it (mouse wheel,
+        drag, right-click > Y axis > min/max): switch to "Y: manual" and leave
+        their range alone. "Auto" in that menu switches back to "Y: auto"."""
+        vb = self.plot.getViewBox()
+        if vb.state["autoRange"][1] is not False:      # "Auto" in the plot's menu
+            vb.disableAutoRange(axis=vb.YAxis)
+            self.autoy_btn.setChecked(True)
+            self._y_set = None
+        if not self.autoy_btn.isChecked():
+            return
+        cur = vb.viewRange()[1]
+        if self._y_set is not None:
+            tol = 1e-6 * (self._y_set[1] - self._y_set[0])
+            if abs(cur[0] - self._y_set[0]) > tol or abs(cur[1] - self._y_set[1]) > tol:
+                self.autoy_btn.setChecked(False)          # the user took over
+                return
+        res_T = self._res_mT * 1e-3 if math.isfinite(self._res_mT) else 0.0
+        min_span = max(4.0 * res_T, 1e-6)
+        if hi - lo < min_span:
+            mid = 0.5 * (lo + hi)
+            lo, hi = mid - 0.5 * min_span, mid + 0.5 * min_span
+        pad = 0.05 * (hi - lo)
+        vb.setYRange(lo - pad, hi + pad, padding=0)
+        self._y_set = tuple(vb.viewRange()[1])
 
     def closeEvent(self, ev: QtGui.QCloseEvent):
         self.timer.stop()

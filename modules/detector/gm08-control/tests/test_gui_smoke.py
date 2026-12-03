@@ -70,6 +70,85 @@ def test_window_builds_and_refreshes(app):
         win.close()
 
 
+def test_a_typed_value_is_not_overwritten_before_set(app):
+    """Gotcha #45 (Lukas, 2026-12-03: "when I set it it jumps to the value
+    from settings"): pressing the mouse on Set moves the focus off the box;
+    the refresh must not put the stored value back before Set sends it."""
+    from gm08.apps.gui import MainWindow
+    cfg = Config()
+    meter, _ = build_sim_system(cfg, realtime=False)
+    win = MainWindow(meter, cfg)
+    try:
+        stored = cfg.acquisition.settle_s
+        win.settle_spin.setValue(3.0)               # typed, box not focused, not Set yet
+        win.readings_spin.setValue(7)
+        for _ in range(3):
+            win._refresh()
+        assert win.settle_spin.value() == 3.0 and win.readings_spin.value() == 7
+        assert cfg.acquisition.settle_s == stored   # nothing sent yet
+
+        win._call(meter.set_acquisition, win.readings_spin.value(), win.settle_spin.value())
+        win._refresh()
+        assert (cfg.acquisition.readings, cfg.acquisition.settle_s) == (7, 3.0)
+        assert win.settle_spin.value() == 3.0
+
+        meter.set_acquisition(settle_s=1.25)        # changed elsewhere (console, scan)
+        win._refresh()
+        assert win.settle_spin.value() == 1.25 and win.readings_spin.value() == 7
+    finally:
+        win.close()
+
+
+def test_y_axis_can_be_scaled_by_hand(app):
+    """Lukas, 2026-12-03: "I cannot set manual on scaling of y axis" -- the
+    redraw re-scaled Y on every tick. A range the user sets now stays."""
+    import time
+    from gm08.apps.gui import MainWindow
+    cfg = Config()
+    meter, sim = build_sim_system(cfg, realtime=False, noise_mT=0.0)
+    win = MainWindow(meter, cfg)
+    vb = win.plot.getViewBox()
+    try:
+        # a flat trace (one count for minutes) on a shown, resized window:
+        # "auto", centred on it with a span of a few counts (0.1 mT/count),
+        # not pyqtgraph's +-500 mT around a flat line
+        win.show(); win.resize(1280, 860)
+        for _ in range(4):
+            meter.poll_once()
+            win._refresh()
+            app.processEvents()
+        assert win.autoy_btn.isChecked() and win.autoy_btn.text() == "Y: auto"
+        lo, hi = vb.viewRange()[1]
+        assert lo < 1e-3 < hi and 4e-4 <= hi - lo < 1e-3
+
+        now = time.monotonic()
+        win._hist.clear()
+        win._hist.extend([(now - 3, 0.001), (now - 2, 0.002), (now - 1, 0.003)])
+        win._redraw_plot(now)
+        lo, hi = vb.viewRange()[1]
+        assert lo < 0.001 and 0.003 < hi < 0.004      # fits the data
+
+        vb.setYRange(-0.5, 0.5, padding=0)           # mouse wheel / menu min-max
+        win._redraw_plot(now)
+        assert not win.autoy_btn.isChecked() and win.autoy_btn.text() == "Y: manual"
+        for _ in range(3):
+            win._redraw_plot(now)
+        assert vb.viewRange()[1] == pytest.approx([-0.5, 0.5])
+
+        win.autoy_btn.setChecked(True)               # back to following the data
+        win._redraw_plot(now)
+        win._redraw_plot(now)
+        assert win.autoy_btn.isChecked()
+        assert 0.003 < vb.viewRange()[1][1] < 0.004
+
+        vb.enableAutoRange(axis=vb.YAxis)            # "Auto" in the right-click menu
+        win.autoy_btn.setChecked(False)
+        win._redraw_plot(now)
+        assert win.autoy_btn.isChecked()             # read as "auto", panel scales again
+    finally:
+        win.close()
+
+
 def test_the_window_has_no_meter_setter():
     """Read-only: no widget may call anything on the controller but the
     acquisition settings, acquire and the probe re-read."""
