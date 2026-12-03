@@ -166,7 +166,8 @@ class SignalhoundService:
 
     def describe_rev(self, max_age_s: float = 0.5) -> int:
         """Current manifest revision, recomputed at most once per `max_age_s`.
-        It changes with centre/span (each bounds the other), the grid's point
+        It changes with centre/span (each bounds the other), start/stop (the
+        same, one minimum span apart), the grid's point
         count and the RBW (VBW's maximum)."""
         now = time.monotonic()
         if now - self._rev_at >= max_age_s:

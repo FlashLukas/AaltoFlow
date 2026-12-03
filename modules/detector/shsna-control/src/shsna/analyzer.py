@@ -416,12 +416,27 @@ class Analyzer:
         self._changed(f"{int(v)} points", clamped)
 
     def set_rbw(self, hz: float) -> None:
-        """0 (or less) = leave the RBW to the analyser; otherwise clamped."""
+        """0 (or less) = leave the RBW to the analyser; above the maximum it is
+        clamped; a value between 0 and the minimum is REFUSED (ValueError).
+
+        Why refuse instead of clamping up to the minimum (2026-12-03
+        rounded-echo audit): describe advertises 0 as the RBW's minimum
+        (0 = auto), so a request of, say, 5 Hz is inside the advertised
+        limits. Stored as 10 Hz, the echo (rbw_Hz) would sit 5 Hz away from
+        the request for ever, scan-core's clamp guard would see the request
+        inside describe's min/max and stay silent, and the scan would wait
+        out its whole settle timeout at that point -- the same way the ls331
+        104.408 K night scan hung. A refusal ends the scan at once with a
+        message saying what to ask for instead."""
         lim = self.cfg.limits
         v = _finite(hz, "RBW")
         clamped = False
         if v <= 0:
             v = 0.0
+        elif v < lim.rbw_min_Hz:
+            raise ValueError(f"RBW {v:g} Hz is below the analyser's minimum "
+                             f"{lim.rbw_min_Hz:g} Hz: ask for 0 (auto) or at least "
+                             f"{lim.rbw_min_Hz:g} Hz")
         else:
             v, clamped = _clamp(v, lim.rbw_min_Hz, lim.rbw_max_Hz)
         self.cfg.sweep.rbw_Hz = v
