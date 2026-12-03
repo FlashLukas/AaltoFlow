@@ -427,15 +427,21 @@ class AdvancedPanel(QtWidgets.QFrame):
         self.groups_box.addWidget(box, 0, QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         return box, grid
 
+    def width_side_by_side(self) -> int:
+        """The panel width the shown groups need side by side (with the
+        Copy / Reset column). It follows the fonts, so it differs between
+        PCs: the tests check the rule against this, not a fixed pixel count."""
+        shown = [g for g in self.groups if not g.isHidden()]
+        need = (sum(g.sizeHint().width() for g in shown)
+                + self.groups_box.spacing() * max(len(shown) - 1, 0))
+        side = self.layout().itemAt(1).sizeHint().width() + self.layout().spacing()
+        return need + side
+
     def arrange(self) -> None:
         """Side by side if the groups fit, else one column."""
-        shown = [g for g in self.groups if not g.isHidden()]
-        if not shown:
+        if not any(not g.isHidden() for g in self.groups):
             return
-        need = (sum(g.sizeHint().width() for g in shown)
-                + self.groups_box.spacing() * (len(shown) - 1))
-        side = self.layout().itemAt(1).sizeHint().width() + self.layout().spacing()
-        wide = need <= self.width() - side
+        wide = self.width_side_by_side() <= self.width()
         want = (QtWidgets.QBoxLayout.LeftToRight if wide
                 else QtWidgets.QBoxLayout.TopToBottom)
         if self.groups_box.direction() != want:

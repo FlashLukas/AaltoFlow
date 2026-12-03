@@ -162,8 +162,10 @@ def test_the_engine_sets_every_member_at_every_point(qapp):
 
 
 def test_a_linked_row_still_lays_out_side_by_side(qapp):
-    # FLY, SCOUT, POINT and STEP TOGETHER must fit in the ~1100 px Scan tab
-    # (the full suite failed by 3 px when the new group was 150 px wide)
+    # FLY, SCOUT, POINT and STEP TOGETHER side by side in the Scan tab of a
+    # 1500 px suite window. The width they need follows the fonts (it was
+    # 3 px under 1100 on one PC, ~140 px over on another), so the test asks
+    # the panel what it needs and checks the rule against that.
     from test_axis_advanced import _pump
     b = _builder()
     from PySide6 import QtCore
@@ -177,7 +179,9 @@ def test_a_linked_row_still_lays_out_side_by_side(qapp):
     row.add_linked("stage_speed")
     b.open_advanced(row)
     _pump()
-    row.advanced.resize(1100, row.advanced.height())
+    need = row.advanced.width_side_by_side()
+    assert need <= 1400
+    row.advanced.resize(need, row.advanced.height())
     row.advanced.arrange()
     assert row.advanced.groups_box.direction() == QtWidgets.QBoxLayout.LeftToRight
     assert row.linked_group.sizeHint().width() <= row.LINKED_W + 20

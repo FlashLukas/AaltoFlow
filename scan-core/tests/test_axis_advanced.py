@@ -200,10 +200,19 @@ def test_the_groups_wrap_to_one_column_when_narrow(builder):
     row = builder.rows[0]
     builder.open_advanced(row)
     _pump()
-    # the suite's Scan tab is ~1100 px wide here: FLY, SCOUT, POINT side by side
-    row.advanced.resize(1100, row.advanced.height())
-    row.advanced.arrange()
-    assert row.advanced.groups_box.direction() == QtWidgets.QBoxLayout.LeftToRight
+    # FLY, SCOUT, POINT side by side once the panel is as wide as they need.
+    # That width follows the fonts (a fixed 1100 px passed on one PC and
+    # failed by ~100 px on another), so the rule is checked, not a number;
+    # the suite's Scan tab is ~1400 px on a 1500 px window.
+    adv = row.advanced
+    need = adv.width_side_by_side()
+    assert need <= 1400
+    adv.resize(need, adv.height())
+    adv.arrange()
+    assert adv.groups_box.direction() == QtWidgets.QBoxLayout.LeftToRight
+    adv.resize(need - 40, adv.height())
+    adv.arrange()
+    assert adv.groups_box.direction() == QtWidgets.QBoxLayout.TopToBottom
     row.advanced.resize(300, row.advanced.height())
     row.advanced.arrange()
     assert row.advanced.groups_box.direction() == QtWidgets.QBoxLayout.TopToBottom
