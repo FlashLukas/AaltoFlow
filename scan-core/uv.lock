@@ -16,7 +16,7 @@ resolution-markers = [
 [[package]]
 name = "aaltoview"
 version = "0.1.0"
-source = { git = "https://github.com/FlashLukas/AaltoView?branch=main#19b485476a25ae8304b0052d4c97195aaf666999" }
+source = { git = "https://github.com/FlashLukas/AaltoView?branch=main#77e5715f809300981391570ca3cd28ee49d0b78f" }
 dependencies = [
     { name = "h5netcdf" },
     { name = "h5py" },

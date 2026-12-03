@@ -136,6 +136,8 @@ detectors:
   - sr830_T.theta
   - sr830_T.aux1                          # receiver monitor (intensity), if wired
   - sr830_T.overload
+  - gm08.field                            # Hall probe: the field REACHED (plot
+                                          # the loop against it in the viewer)
 
 hooks:
   - when: before_scan

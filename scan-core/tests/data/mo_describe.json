@@ -1,4 +1,540 @@
 {
+ "gm08": {
+  "label": "Gaussmeter GM08",
+  "module": "gm08",
+  "parameters": [
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 32.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 5,
+    "group": "Measurement",
+    "help": "Magnetic flux density at the sample, mT: the meter's reading x the field factor (1; 1 = the probe's own reading), averaged over fresh readings latched by `acquire` (taken after the settling wait), safe to record in a scan. Reports the DC field, as the meter's mode says.",
+    "id": "field",
+    "kind": "indicator",
+    "label": "Field (DC)",
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "field_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "acquire": {
+     "group": "sample",
+     "ready": {
+      "flag_key": "acquiring",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "acq_id"
+     },
+     "target_key": "acq_id",
+     "timeout_s": 32.0,
+     "trigger_verb": "acquire"
+    },
+    "decimals": 5,
+    "group": "Measurement",
+    "help": "Standard deviation of the readings in that acquisition, mT (DC field, x the field factor like the field); 0 for a single reading. A fresh value per acquisition.",
+    "id": "field_std",
+    "kind": "indicator",
+    "label": "Field std. dev. (DC)",
+    "order": 11,
+    "plottable": false,
+    "read_path": [
+     "sample",
+     "std_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Average the next fresh readings (after the settling wait) and latch the result as the field sample.",
+    "id": "acquire",
+    "kind": "action",
+    "label": "Acquire sample",
+    "order": 1,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "True while an acquisition is waiting out the settling time and averaging. Scans wait for it to clear. Live status value.",
+    "id": "acquiring",
+    "kind": "indicator",
+    "label": "Acquiring",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "acquiring"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "Number of the latest acquisition; counts up. A scan waits for the number it triggered. Live status value.",
+    "id": "acq_id",
+    "kind": "indicator",
+    "label": "Acquisition #",
+    "min": 0,
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "acq_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Measurement",
+    "help": "How many fresh readings an acquisition averages (a reading takes ~0.27 s on the GM08). This module's setting, not the meter's.",
+    "id": "acq_readings",
+    "kind": "control",
+    "label": "Readings per acquisition",
+    "max": 200,
+    "min": 1,
+    "order": 5,
+    "plottable": false,
+    "read_path": [
+     "acq_readings"
+    ],
+    "set": {
+     "arg": "readings",
+     "verb": "set_acquisition"
+    },
+    "settle": {
+     "key": "acq_readings",
+     "policy": "echoes",
+     "tol": 0.5
+    },
+    "step": 1,
+    "type": "int",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "decimals": 2,
+    "group": "Measurement",
+    "help": "Seconds after the acquire trigger before readings count, so the meter has followed a field step. This module's setting.",
+    "id": "settle_s",
+    "kind": "control",
+    "label": "Settling wait",
+    "max": 60.0,
+    "min": 0.0,
+    "order": 6,
+    "plottable": false,
+    "read_path": [
+     "settle_s"
+    ],
+    "set": {
+     "arg": "settle_s",
+     "verb": "set_acquisition"
+    },
+    "settle": {
+     "key": "settle_s",
+     "policy": "echoes",
+     "tol": 1e-06
+    },
+    "type": "float",
+    "unit": "s",
+    "writable": true
+   },
+   {
+    "decimals": 5,
+    "group": "Live",
+    "help": "Magnetic flux density at the sample as read now, mT (DC field): the meter's reading x the field factor. LIVE status value for panels and plots, not for scan points.",
+    "id": "live_field",
+    "kind": "indicator",
+    "label": "Field (DC, live)",
+    "order": 20,
+    "plottable": true,
+    "read_path": [
+     "field_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "decimals": 5,
+    "group": "Live",
+    "help": "What the meter itself reads at the probe, mT, WITHOUT the field factor (the display value converted to mT). LIVE status value, for checking the factor against the meter.",
+    "id": "meter_field",
+    "kind": "indicator",
+    "label": "Meter reading (DC, live)",
+    "order": 25,
+    "plottable": false,
+    "read_path": [
+     "meter_field_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "decimals": 4,
+    "group": "Calibration",
+    "help": "Dimensionless multiplier from the probe to the sample: every field this module reports = the meter's reading x this factor (1 = the probe's own reading; for a probe off the magnet's centre). This module's setting (Settings > Calibration), never the meter's.",
+    "id": "field_factor",
+    "kind": "indicator",
+    "label": "Field factor",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "field_factor"
+    ],
+    "type": "float",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 5,
+    "group": "Live",
+    "help": "The live DC field at the sample in mT (x the field factor), empty when the meter is not in DC mode, in overload or not answering: what another instrument may file as 'the field'. LIVE status value.",
+    "id": "measured_field",
+    "kind": "indicator",
+    "label": "DC field (live, valid only)",
+    "order": 21,
+    "plottable": false,
+    "read_path": [
+     "measured_field_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Live",
+    "help": "The same reading in the unit the meter's display uses (see 'Meter unit'): tesla, gauss, A/m or oersted. LIVE status value.",
+    "id": "display_value",
+    "kind": "indicator",
+    "label": "Meter shows",
+    "order": 22,
+    "plottable": false,
+    "read_path": [
+     "value"
+    ],
+    "type": "float",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Live",
+    "help": "The meter's raw signed 16-bit count before scaling (one count = the resolution below). LIVE status value, for checking the decoding.",
+    "id": "raw",
+    "kind": "indicator",
+    "label": "Raw count",
+    "order": 23,
+    "plottable": false,
+    "read_path": [
+     "raw"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Live",
+    "help": "What the field readings are (DC field, AC field, a peak, a held reading), following the meter's mode.",
+    "id": "quantity",
+    "kind": "indicator",
+    "label": "Reading is",
+    "order": 19,
+    "plottable": false,
+    "read_path": [
+     "quantity"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Live",
+    "help": "'overload' when the count is pinned at the end of its range (field above the meter's range); empty when the reading is good.",
+    "id": "flag",
+    "kind": "indicator",
+    "label": "Reading flag",
+    "order": 24,
+    "plottable": false,
+    "read_path": [
+     "flag"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Meter",
+    "help": "The meter's measurement mode, read from it: dc (static field), dc_peak, ac, ac_max, ac_peak, hold. Set on the meter's keys.",
+    "id": "mode",
+    "kind": "indicator",
+    "label": "Meter mode",
+    "options": [
+     "dc",
+     "dc_peak",
+     "ac",
+     "ac_max",
+     "ac_peak",
+     "hold"
+    ],
+    "order": 10,
+    "plottable": false,
+    "read_path": [
+     "mode"
+    ],
+    "type": "enum",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Meter",
+    "help": "The unit on the meter's display (T, G, A/m, Oe). Readings on the wire are always mT. Set on the meter's keys.",
+    "id": "unit",
+    "kind": "indicator",
+    "label": "Meter unit",
+    "options": [
+     "T",
+     "G",
+     "A/m",
+     "Oe"
+    ],
+    "order": 20,
+    "plottable": false,
+    "read_path": [
+     "unit"
+    ],
+    "type": "enum",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Meter",
+    "help": "The meter's range number 0..3 (0 = coarsest), read with every reading. Set on the meter's keys.",
+    "id": "range",
+    "kind": "indicator",
+    "label": "Meter range",
+    "max": 3,
+    "min": 0,
+    "order": 30,
+    "plottable": false,
+    "read_path": [
+     "range"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Meter",
+    "help": "Set the meter's range: 0 (coarsest, 1 count = 1 mT with a transverse Hall probe in tesla) .. 3 (finest, 1 uT), or auto (the meter picks: it starts on range 0 and steps to the finest range that fits within ~3 s; readings meanwhile are right but coarser). Read back from the range byte of the next readings. The only setting of the meter this module changes.",
+    "id": "range_set",
+    "kind": "control",
+    "label": "Meter range setting",
+    "options": [
+     "auto",
+     "0",
+     "1",
+     "2",
+     "3"
+    ],
+    "order": 29,
+    "plottable": false,
+    "read_path": [
+     "range_setting"
+    ],
+    "set": {
+     "arg": "range",
+     "verb": "set_range"
+    },
+    "settle": {
+     "key": "range_setting",
+     "policy": "echoes"
+    },
+    "type": "enum",
+    "unit": "",
+    "writable": true
+   },
+   {
+    "group": "Meter",
+    "help": "True when the meter picks its range itself (as read from it).",
+    "id": "auto_range",
+    "kind": "indicator",
+    "label": "Auto range",
+    "order": 31,
+    "plottable": false,
+    "read_path": [
+     "auto_range"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 6,
+    "group": "Meter",
+    "help": "What one count (the last digit) is worth on the present range, mT.",
+    "id": "resolution",
+    "kind": "indicator",
+    "label": "Resolution",
+    "order": 32,
+    "plottable": false,
+    "read_path": [
+     "resolution_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "decimals": 3,
+    "group": "Meter",
+    "help": "The largest field (+-) the present range measures, mT, at the meter (before the field factor): 3000 counts x one count -- 3 T, 300 mT, 30 mT, 3 mT on ranges 0..3 with a transverse Hall probe. LIVE status value.",
+    "id": "full_scale",
+    "kind": "indicator",
+    "label": "Measuring range",
+    "order": 33,
+    "plottable": false,
+    "read_path": [
+     "full_scale_mT"
+    ],
+    "type": "float",
+    "unit": "mT",
+    "writable": false
+   },
+   {
+    "group": "Probe",
+    "help": "The probe code the meter reports: T / A = Hall transverse / axial, lT / lA = low-field Hall, fT / fA = fluxgate.",
+    "id": "probe",
+    "kind": "indicator",
+    "label": "Probe",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "probe"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Probe",
+    "help": "The probe code in words.",
+    "id": "probe_desc",
+    "kind": "indicator",
+    "label": "Probe type",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "probe_desc"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Probe",
+    "help": "Ask the meter again which probe is plugged in and which mode it is in (after swapping the probe). Changes nothing on the meter.",
+    "id": "reread_probe",
+    "kind": "action",
+    "label": "Re-read probe and mode",
+    "order": 3,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "ready": {
+      "policy": "immediate"
+     }
+    },
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "True while the GM08 (or its simulator) is connected.",
+    "id": "connected",
+    "kind": "indicator",
+    "label": "Connected",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "connected"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Which instrument this is (USB ids and firmware code).",
+    "id": "idn",
+    "kind": "indicator",
+    "label": "Instrument",
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "idn"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Status",
+    "help": "Last hardware error message; empty when all is well.",
+    "id": "hw_error",
+    "kind": "indicator",
+    "label": "Hardware error",
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "hw_error"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "decimals": 0,
+    "group": "Status",
+    "help": "How long the last reading took over USB, ms (~270 ms on the GM08).",
+    "id": "read_ms",
+    "kind": "indicator",
+    "label": "Reading time",
+    "order": 5,
+    "plottable": false,
+    "read_path": [
+     "read_ms"
+    ],
+    "type": "float",
+    "unit": "ms",
+    "writable": false
+   }
+  ],
+  "revision": 2945736412,
+  "schema": 1
+ },
  "kepco": {
   "label": "Bipolar power supply",
   "module": "kepco",
@@ -549,6 +1085,137 @@
    },
    {
     "group": "Safety",
+    "help": "End a demagnetise and ramp to 0 (the output stays as it is). Allowed for anyone, also a viewer: it only takes the field away.",
+    "id": "demag_abort",
+    "kind": "action",
+    "label": "Stop demagnetise",
+    "order": 4,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "args": [
+     {
+      "default": 2.0,
+      "label": "Start amplitude",
+      "max": 4.9,
+      "min": 0.0,
+      "name": "amplitude",
+      "type": "float",
+      "unit": "A"
+     },
+     {
+      "default": 20,
+      "label": "Steps",
+      "max": 200,
+      "min": 2,
+      "name": "steps",
+      "type": "int"
+     },
+     {
+      "default": 0.5,
+      "label": "Hold per step",
+      "max": 10.0,
+      "min": 0.0,
+      "name": "dwell_s",
+      "type": "float",
+      "unit": "s"
+     }
+    ],
+    "danger": true,
+    "group": "Demagnetise",
+    "help": "Demagnetise the magnet: setpoints of alternating sign and linearly decaying size (+A, -A(1-1/N), ... ) down to 0 A, each reached with the ordinary ramp and held for the hold time. Switches the output on if it is off, and off again at the end. Any other setpoint, output off or a sweep cancels it.",
+    "id": "demag",
+    "kind": "action",
+    "label": "Demagnetise",
+    "order": 0,
+    "plottable": false,
+    "read_path": null,
+    "type": "action",
+    "unit": "",
+    "wait": {
+     "check": {
+      "equals": "OK",
+      "key": "demag_result"
+     },
+     "ready": {
+      "flag_key": "demagnetising",
+      "invert": true,
+      "policy": "adopt_then_flag",
+      "setpoint_key": "demag_id"
+     },
+     "target_key": "demag_id",
+     "timeout_s": 4049.8
+    },
+    "writable": false
+   },
+   {
+    "group": "Demagnetise",
+    "help": "True while a demagnetise runs (a scan routine waits for it).",
+    "id": "demagnetising",
+    "kind": "indicator",
+    "label": "Demagnetising",
+    "order": 1,
+    "plottable": false,
+    "read_path": [
+     "demagnetising"
+    ],
+    "type": "bool",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Demagnetise",
+    "help": "Setpoints of the current (or last) demagnetise done so far.",
+    "id": "demag_step",
+    "kind": "indicator",
+    "label": "Demagnetise step",
+    "min": 0,
+    "order": 2,
+    "plottable": false,
+    "read_path": [
+     "demag_step"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Demagnetise",
+    "help": "Number of the latest demagnetise; a scan waits for its own number.",
+    "id": "demag_id",
+    "kind": "indicator",
+    "label": "Demagnetise #",
+    "min": 0,
+    "order": 3,
+    "plottable": false,
+    "read_path": [
+     "demag_id"
+    ],
+    "type": "int",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Demagnetise",
+    "help": "How the latest demagnetise ended: 'OK', 'running', or 'cancelled: <why>'.",
+    "id": "demag_result",
+    "kind": "indicator",
+    "label": "Demagnetise result",
+    "order": 4,
+    "plottable": false,
+    "read_path": [
+     "demag_result"
+    ],
+    "type": "string",
+    "unit": "",
+    "writable": false
+   },
+   {
+    "group": "Safety",
     "help": "Analog programming: True while the service drives the programming input; False = 0 V on it (there is no switch).",
     "id": "output_state",
     "kind": "indicator",
@@ -623,7 +1290,7 @@
     "writable": false
    }
   ],
-  "revision": 386112347,
+  "revision": 1464461390,
   "schema": 1
  },
  "pem100": {

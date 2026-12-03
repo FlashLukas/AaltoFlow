@@ -54,6 +54,9 @@ SERVICES = {
     # the MO PC drives the magnet supply from an NI analog output:
     # instance kepco#analog on the MO PC (slug kepco_analog)
     "kepco_analog": ("kepco", "modules/source/kepco-control", 27010, ["--driver", "analog"]),
+    # the Hall probe in the gap: the field really reached at every point, so a
+    # loop can be plotted against it rather than against the current set
+    "gm08": ("gm08", "modules/detector/gm08-control", 27014, []),
 }
 FIXTURE = HERE / "tests" / "data" / "mo_describe.json"
 SIM_ONLY = {"mo_dark_current.yaml"}      # the simulator example, not for the rig

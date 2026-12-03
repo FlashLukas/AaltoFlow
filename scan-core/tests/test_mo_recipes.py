@@ -40,7 +40,7 @@ RIG = [p for p in RECIPES if p.name not in SIM_ONLY]
 # the MO PC's instances: parameter prefix -> module key
 # (the transmission arm _T, confirmed on the rig 2026-12-03: sr830_T = GPIB 8)
 INSTANCES = {"superk": "superk", "pem100_T": "pem100", "signaloc_T": "signaloc",
-             "sr830_T": "sr830", "kepco_analog": "kepco"}
+             "sr830_T": "sr830", "kepco_analog": "kepco", "gm08": "gm08"}
 
 
 class _Offline:
