@@ -24,7 +24,7 @@ import numpy as np
 import xarray as xr
 
 from .errors import (RoutineError, ScanAborted, ScanFault, ScanStopped, SkipPoint,
-                     format_faults)
+                     faults_of_error, format_faults)
 from .hooks import STEP_KINDS, routine_steps, run_hooks
 from .repeat import average_index, collapse, pace
 from .snapshot import (ATTR_END, MISSING, diff_config, path_text, provenance,
@@ -941,11 +941,13 @@ def _sweep(recipe, registry, compiled, dims, shape, total, dets, det_axes,
                 # settles its point): pause for it. Otherwise it is an ordinary
                 # error and ends the scan exactly as before.
                 faults = guard.faults()
-                if not faults and getattr(exc, "is_fault", False):
-                    # an InstrumentFault from a settle wait: the status said
-                    # hw_error/fault for over a second, even if it has just
-                    # cleared -- the point was never measured cleanly
-                    faults = [(getattr(exc, "instrument", "") or "instrument", str(exc))]
+                if not faults:
+                    # the error may BE the fault, even if it has just cleared:
+                    # an InstrumentFault from a settle wait (hw_error/fault for
+                    # over a second), or a service that did not answer and is
+                    # back already (restarted) -- either way the point was
+                    # never measured cleanly (errors.faults_of_error)
+                    faults = faults_of_error(exc)
                 if not faults:
                     raise
                 guard.hold(faults, f"point {flat + 1} {idx}", cause=exc)

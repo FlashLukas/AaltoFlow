@@ -140,7 +140,7 @@ import time
 
 import numpy as np
 
-from .errors import ScanAborted, ScanFault
+from .errors import ScanAborted, ScanFault, faults_of_error
 from .hooks import run_hooks
 
 #: Moments that cannot fire in a fly scan (there are no per-pixel stops).
@@ -1128,8 +1128,9 @@ def fly_sweep(recipe, registry, compiled, dims, shape, total, dets, det_axes,
                     # as in the stepped odometer: an error while something the
                     # scan uses reports a fault is that fault -- pause for it
                     faults = guard.faults()
-                    if not faults and getattr(exc, "is_fault", False):
-                        faults = [(getattr(exc, "instrument", "") or "instrument", str(exc))]
+                    if not faults:
+                        # a fault, or a service that did not answer (restarted)
+                        faults = faults_of_error(exc)
                     if not faults:
                         raise
                     stop_streams()

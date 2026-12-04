@@ -721,3 +721,92 @@ def test_abort_from_the_paused_banner_ends_the_run():
         assert "aborted" in win.detail.text()
     finally:
         win.close()
+
+
+# ───────────── a service that RESTARTS mid-scan (MO PC, 2026-12-04) ────────────
+#
+# The ls331 service was restarted during a night scan. A detector read in the
+# gap failed with "no reply", and when the engine asked whether anything was
+# faulty the service was ALREADY back: no fault, so the error ended the scan.
+# A service that did not answer is now itself the fault: pause, measure again.
+
+class _NoReply(RuntimeError):
+    """What InstrumentUnreachable looks like to the engine (no pyzmq here)."""
+    unreachable = True
+
+    def __init__(self, msg, instrument="ls331"):
+        super().__init__(msg)
+        self.instrument = instrument
+
+
+def test_a_service_back_before_the_fault_check_pauses_and_measures_again():
+    rig = Rig()                              # its fault check never sees a fault
+    failed = []
+
+    def read():
+        if rig.x == 2.0 and not failed:
+            failed.append(1)
+            raise _NoReply("ls331: no reply to 'status' within 3000 ms")
+        return 10.0 * rig.x
+    rig.reg.get("sig")._get = read
+    log, pauses = [], []
+    ds = run(_line(), rig.reg, on_log=log.append,
+             on_fault=lambda f: pauses.append(list(f)), pause_poll_s=0.05)
+    assert ds["sig"].values.tolist() == [0.0, 10.0, 20.0, 30.0, 40.0]
+    assert rig.sets.count(2.0) == 2          # the point was measured again
+    assert pauses[0][0][0] == "ls331" and pauses[-1] == []
+    assert any("PAUSED at point 3" in m for m in log), log
+
+
+def test_a_service_that_did_not_answer_stops_a_headless_scan_as_a_fault():
+    rig = Rig()
+
+    def read():
+        if rig.x == 2.0:
+            raise _NoReply("ls331: no reply to 'status' within 3000 ms")
+        return 10.0 * rig.x
+    rig.reg.get("sig")._get = read
+    with pytest.raises(ScanFault, match="no reply") as ei:
+        run(_line(), rig.reg)
+    assert ei.value.dataset["sig"].values[:2].tolist() == [0.0, 10.0]
+
+
+def test_a_fly_row_whose_service_did_not_answer_is_flown_again():
+    reg = build_sim_registry()
+    reg.fault_check = lambda ids=None: []    # back before anyone checks
+    # the stage does not answer the first move of row 1 (it was restarting)
+    stage = reg.get("pos_x")
+    real_set, failed = stage._set, []
+
+    def move(*a, **kw):
+        if not failed:
+            failed.append(1)
+            raise _NoReply("stage: no reply to 'set' within 3000 ms", "stage")
+        return real_set(*a, **kw)
+    stage._set = move
+    r = Recipe(name="fly", fixed={"field": 40.0, "rf_freq": 890.0},
+               axes=[{"type": "fly", "param": "pos_x", "start": -10, "stop": 10,
+                      "num": 21, "speed": 40, "speed_param": "stage_speed"}],
+               detectors=["lockin_r"])
+    log = []
+    ds = run(r, reg, on_log=log.append, on_fault=lambda f: None, pause_poll_s=0.05)
+    assert failed == [1]
+    assert any("PAUSED at row 1" in m for m in log), log
+    assert np.all(np.isfinite(ds["lockin_r"].values))
+
+
+def test_no_reply_and_a_dead_status_are_unreachable_errors(svc):
+    from scan_core.instrument import InstrumentUnreachable
+    s = svc(16740, status={"value": 1})
+    inst = _inst(16740, stale_after_s=0.3, timeout_ms=300)
+    try:
+        _wait_frame(inst)
+        s.stop()
+        time.sleep(0.5)
+        with pytest.raises(InstrumentUnreachable) as ei:
+            inst.status()
+        assert ei.value.unreachable and ei.value.instrument == inst.name
+        with pytest.raises(InstrumentUnreachable, match="no reply"):
+            inst.command("info")
+    finally:
+        inst.close()

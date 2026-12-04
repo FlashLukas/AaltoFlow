@@ -41,6 +41,22 @@ class InstrumentError(RuntimeError):
     """A service replied {"ok": false}, or could not be reached at all."""
 
 
+class InstrumentUnreachable(InstrumentError):
+    """The service did not answer at all (no reply within the timeout).
+
+    Not a refusal: the command may never have arrived. Most often the service
+    is being restarted, and is back a few seconds later. The engine treats it
+    as a fault (errors.faults_of_error): PAUSE, then measure the point again
+    once the service answers -- instead of ending the scan."""
+
+    #: how the engine (which cannot import pyzmq) recognises one
+    unreachable = True
+
+    def __init__(self, message: str, instrument: str = ""):
+        super().__init__(message)
+        self.instrument = instrument
+
+
 class ScanBusy(InstrumentError):
     """Another scan is using this instrument (one scan at a time; control.py).
 
@@ -307,10 +323,10 @@ class Instrument:
                             self._req.setsockopt(zmq.RCVTIMEO, int(_timeout_ms))
                         if not (flipped and attempt == 1):
                             waited = _timeout_ms if _timeout_ms is not None else self._timeout_ms
-                            raise InstrumentError(
+                            raise InstrumentUnreachable(
                                 f"{self.name}: no reply to {verb!r} within "
                                 f"{waited} ms (is the service running on "
-                                f"{self.host}:{self.cmd_port}?)") from None
+                                f"{self.host}:{self.cmd_port}?)", self.name) from None
             finally:
                 if _timeout_ms is not None:
                     # Always put the default back, even on the error path, or
@@ -353,10 +369,16 @@ class Instrument:
         except InstrumentError as exc:
             if age is None:
                 raise                           # never heard from it at all
-            raise InstrumentError(
+            # silent AND not answering = unreachable (a restart, usually);
+            # silent but REFUSING the request stays an ordinary error
+            cls = (InstrumentUnreachable if getattr(exc, "unreachable", False)
+                   else InstrumentError)
+            err = cls(
                 f"{self.name}: the service has not published a status for "
                 f"{age:.1f} s and does not answer a status request either "
-                f"({exc}). Is it still running?") from exc
+                f"({exc}). Is it still running?")
+            err.instrument = self.name
+            raise err from exc
 
     def latest(self) -> dict | None:
         """The cached status if it is FRESH, else None -- never the network.

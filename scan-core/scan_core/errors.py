@@ -114,3 +114,28 @@ class ScanFault(RuntimeError):
 def format_faults(faults) -> str:
     """'tracker: reference lost; meter: hardware read failed (...)' -- one line."""
     return "; ".join(f"{f[0]}: {f[1]}" for f in faults)
+
+
+def faults_of_error(exc) -> list:
+    """The fault an exception itself stands for, as [Fault], or [] for an
+    ordinary error (which ends the scan as it always did).
+
+    Two kinds count, both recognised by an attribute because the engine
+    cannot import instrument.py (pyzmq):
+      * `is_fault` -- an InstrumentFault: the status said hw_error/fault for
+        over a second during a settle wait;
+      * `unreachable` -- an InstrumentUnreachable: a service did not answer at
+        all. Usually it was being RESTARTED (Mission Control's "restart" takes
+        a few seconds). Seen 2026-12-04 on the MO PC: the ls331 service was
+        restarted during a night scan; a detector read in that gap failed,
+        and by the time the engine asked whether anything was faulty the
+        service was already back -- no fault found, so the error ended the
+        scan. Now that error itself is the fault: the scan PAUSES, resumes as
+        soon as the service answers again (at once if it already does), and
+        measures the point again. A service that stays dead keeps the scan
+        paused (Lab.faults reports it "not answering") until it is back or
+        the operator aborts.
+    """
+    if getattr(exc, "is_fault", False) or getattr(exc, "unreachable", False):
+        return [Fault(getattr(exc, "instrument", "") or "instrument", str(exc))]
+    return []
