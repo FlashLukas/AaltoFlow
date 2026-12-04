@@ -1814,6 +1814,14 @@ zpiezo has no GUI.
     `flag_only` on a busy flag returns on the frame from BEFORE the trigger and
     reads the previous acquisition. Number acquisitions, return the number from
     the trigger, and declare `target_key` so the wait targets THAT number.
+    scan-core accepts that number **or a later one** once the instrument is no
+    longer acquiring (`instrument.newer_then_flag`, 2026-12-04): an operator who
+    pressed Acquire on a panel during a scan REPLACED the scan's acquisition (the
+    GM08, the lock-ins and the camera all start the new one at once), so an
+    exact match never came and the scan stopped at the timeout. A later number
+    was started after the trigger, so its result belongs to the point; the frame
+    from BEFORE the trigger has an older number and is still refused. So keep
+    the numbers INCREASING (a counter, never a random id).
 18. **Qt number widgets follow the Windows locale** (2026-09-14). On the lab PC a
     10 ms time constant displayed as "10,000". hf2's `run_app` sets
     `QLocale.c()` with `OmitGroupSeparator`; `QDoubleValidator` has the same

@@ -658,6 +658,46 @@ def adopt_then_flag(setpoint_key: str, flag_key: str, invert: bool = False,
     return make
 
 
+def newer_then_flag(id_key, flag_key, invert: bool = False):
+    """Acquire predicate: OUR acquisition -- or a LATER one -- has finished.
+
+    For an `acquire` block whose trigger returns an acquisition number
+    (`target_key`, normally `acq_id`). adopt_then_flag on that number waits for
+    exactly ours, and that hangs a scan when someone else triggers the same
+    instrument meanwhile: found on the rig 2026-12-04 -- an operator pressed
+    Acquire on the gaussmeter's panel during a field loop; the GM08 (like the
+    lock-ins and the camera) REPLACES a running acquisition with the new one,
+    so ours never finished and the scan stopped after the timeout ("waited
+    32 s for acquisition 'gm08.sample'").
+
+    A LATER number was started after our trigger, so after this point's
+    setpoints: its result belongs to this point just as much as ours would
+    have (it is, if anything, fresher). So: settled when the status number is
+    >= ours AND the instrument is not acquiring any more. The stale-frame trap
+    adopt_then_flag closes stays closed: the frame from BEFORE the trigger
+    carries an OLDER number, which is refused exactly as before.
+
+    A number that is not a number (an enum, text) falls back to the exact
+    match. A service restarted mid-scan counts from 0 again and is never
+    "newer": the wait times out as it always did.
+    """
+    def make(target):
+        def settled(st: dict) -> bool:
+            got = _scalar(_lookup(st, id_key), id_key)
+            if got is None:
+                return False
+            try:
+                newer = float(got) >= float(target)
+            except (TypeError, ValueError):
+                newer = _matches(got, target, 1e-6)
+            if not newer:
+                return False              # an older frame: not ours yet
+            flag = bool(_scalar(_lookup(st, flag_key), flag_key))
+            return (not flag) if invert else flag
+        return settled
+    return make
+
+
 def echoes(status_key: str, tol: float = 1e-6):
     """Settle predicate: wait until the service echoes our value back.
 

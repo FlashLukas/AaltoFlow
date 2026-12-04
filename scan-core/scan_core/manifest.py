@@ -22,7 +22,7 @@ import threading
 import time
 
 from .instrument import (Instrument, InstrumentError, adopt_then_flag, echoes,
-                         flag_only, immediate)
+                         flag_only, immediate, newer_then_flag)
 from .registry import (AcquireSpec, Action, AxisSpec, Gettable, Registry,
                        Settable, StreamSpec)
 from .storage import Storage
@@ -628,6 +628,15 @@ def _acquire_from(d: dict, inst: Instrument, module: str, on_warn):
     wait_fn = None
     if ready:
         policy = resolve_settle(ready, on_warn)
+        if (target_key is not None and isinstance(ready, dict)
+                and ready.get("policy") == "adopt_then_flag"
+                and ready.get("index") is None
+                and ready.get("setpoint_key") == target_key):
+            # The acquisition NUMBER: a later acquisition that finished counts
+            # too (someone pressed Acquire on the panel during the scan, which
+            # replaces ours) -- see instrument.newer_then_flag.
+            policy = newer_then_flag(target_key, ready.get("flag_key"),
+                                     ready.get("invert", False))
         wait_fn = (lambda _i=inst, _p=policy, _t=timeout, _g=group, _last=last:
                    _i.wait_until(_p(_last["target"]), timeout_s=_t,
                                  what=f"acquisition '{_g}' to finish"))
