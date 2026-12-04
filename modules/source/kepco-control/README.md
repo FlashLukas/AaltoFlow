@@ -1,7 +1,8 @@
 # kepco-control
 
-Control for a **Kepco BOP 20-10** bipolar operational power supply
-(+-20 V, +-10 A, four quadrants) with the BIT 4886 GPIB card: choose **current
+Control for a **Kepco BOP** bipolar operational power supply (four quadrants;
+written for the BOP 20-10, +-20 V / +-10 A, and used with a BOP 50-8D, +-50 V /
++-8 A) with the BIT 4886 GPIB card: choose **current
 or voltage mode**, set the **setpoint** and the complementary **limit**, switch
 the **output** on and off, and read back the **measured voltage and current** --
 over GPIB (SCPI), or fully simulated with a coil on the output.
@@ -146,9 +147,38 @@ instead of pretending:
 Settings (all in `[hardware]`, which only this PC may change remotely):
 `driver`, `analog_mode` (current/voltage), `analog_ao_channel` (Dev1/ao0),
 `analog_ao_limit_V` (4.9), `analog_amps_per_volt` (1.0) /
-`analog_volts_per_volt` (2.0) -- output per programming volt, a BOP 20-10 takes
-+-10 V for full scale (VERIFY on the unit) -- and the optional monitor inputs
-`analog_ai_current` / `analog_ai_voltage` with `analog_monitor_*_per_volt`.
+`analog_volts_per_volt` (2.0) -- output per programming volt -- and the optional
+monitor inputs `analog_ai_current` / `analog_ai_voltage` with
+`analog_monitor_*_per_volt`.
+
+**The gain depends on the model.** A BOP takes +-10 V on its programming input
+for full scale, so the gain is the rating divided by 10:
+
+| model | voltage mode | current mode |
+|---|---|---|
+| BOP 20-10 (the defaults) | 2 V/V | 1 A/V (VERIFY) |
+| BOP 50-8D | **5 V/V** (seen on the front display, 2026-12-04) | 0.8 A/V (VERIFY) |
+
+A wrong gain is not a small error: with 2 V/V configured on a 50-8D, "20 V" in
+the software asked the supply for 50 V, so both front-panel limits were hit
+long before the software's own limit -- and on the positive side the supply,
+crossing into its voltage limit with a coil on the output, gave an erratic
+field. Check the gain once: program a small value and read the BOP's display.
+
+**The gain may be negative** (the chain checks only that it is finite and not
+zero). Use that when the programming leads are swapped on purpose -- e.g. to
+clear a ground-loop or limit problem -- so that a positive value in the software
+is still a positive output: swapped leads on a 50-8D = `analog_volts_per_volt =
+-5.0`. Set `limits` to the model's ratings too (`voltage_min/max_V = -+50`,
+`current_min/max_A = -+8` for a 50-8D): the envelope is the narrower of the
+limits and `analog_ao_limit_V x |gain|`.
+
+**The compliance limits are the front panel's** on the analog path: the
+VOLTAGE LIMITS and CURRENT LIMITS boxes each hold two screwdriver controls
+(the negative and the positive limit) and a lamp that lights while the supply
+is limiting. Set them with the output at the largest value you will use: turn
+the control until the lamp goes out, then add a margin. A supply whose limit
+lamp lights on one side only has its two controls set differently.
 
 Shutdown, and a restart: ramp to zero, then 0 V is left on the AO (also when
 the service never drove it -- the old program zeroed on close too). Nothing in

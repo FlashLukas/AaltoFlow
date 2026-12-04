@@ -24,7 +24,7 @@ from typing import Protocol, runtime_checkable
 
 @runtime_checkable
 class BipolarSupplyBackend(Protocol):
-    """A four-quadrant bipolar power supply (Kepco BOP 20-10)."""
+    """A four-quadrant bipolar power supply (a Kepco BOP: 20-10, 50-8, ...)."""
 
     def open(self) -> None:
         """Connect. Must NOT change the instrument's state: no output switching,

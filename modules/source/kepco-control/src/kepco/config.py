@@ -67,8 +67,9 @@ class Ramp:
 @dataclass
 class Limits:
     """Hard safety envelope. Setpoints outside it are clamped and a warn event is
-    sent. The defaults are the BOP 20-10's full ratings (+-20 V, +-10 A); narrow
-    them to protect a delicate load. The compliance limits are clamped to
+    sent. The defaults are the BOP 20-10's full ratings (+-20 V, +-10 A); set
+    them to your model's ratings (a BOP 50-8D: +-50 V, +-8 A) and narrow them to
+    protect a delicate load. The compliance limits are clamped to
     0 .. the larger magnitude of the matching range."""
 
     voltage_min_V: float = -20.0
@@ -167,9 +168,12 @@ class Hardware:
     # The output is never driven beyond +-this many volts (the old program's
     # clamp, +-4.9 V). With the gain below, it IS the output envelope.
     analog_ao_limit_V: float = 4.9
-    # Programming gain: supply output per programming volt. A BOP 20-10 takes
-    # +-10 V for full scale, i.e. 1 A/V in current mode and 2 V/V in voltage
-    # mode. VERIFY on the unit (manual, rear switch, a multimeter).
+    # Programming gain: supply output per programming volt. A BOP takes +-10 V
+    # for full scale, so the gain is its rating / 10: a BOP 20-10 = 2 V/V and
+    # 1 A/V (the defaults), a BOP 50-8D = 5 V/V (seen on its display) and
+    # 0.8 A/V. NEGATIVE when the programming leads are swapped, so that +V in
+    # the software is still +V out. Check on the unit: program a small value,
+    # read the BOP's display (README, "Analog programming").
     analog_amps_per_volt: float = 1.0
     analog_volts_per_volt: float = 2.0
     # Optional READBACK: NI analog INPUTS wired to the BOP's current / voltage

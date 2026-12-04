@@ -1,7 +1,7 @@
-"""kepco: Kepco BOP 20-10 bipolar operational power supply control.
+"""kepco: Kepco BOP bipolar operational power supply control.
 
 The BOP is a four-quadrant supply: it sources AND sinks, in both polarities,
-up to +-20 V and +-10 A. It runs in one of two modes -- regulate the voltage
+up to its rating (a BOP 20-10: +-20 V and +-10 A; a BOP 50-8D: +-50 V, +-8 A). It runs in one of two modes -- regulate the voltage
 (with a current limit) or regulate the current (with a voltage limit).
 
 This module is the supply ON ITS OWN: a plain, safe, scannable source of volts

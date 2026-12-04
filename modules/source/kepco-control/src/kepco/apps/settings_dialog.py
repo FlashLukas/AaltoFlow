@@ -26,8 +26,9 @@ _TABS = {
                          "from the BOP, never pushed to it."),
     "ramp": ("Ramp", "Setpoints are walked at this rate. Keep the ramp ON with "
                      "any inductive load: V = L dI/dt."),
-    "limits": ("Limits", "Every setpoint is clamped to this envelope. The BOP "
-                         "20-10 is rated +-20 V / +-10 A; narrow it to protect "
+    "limits": ("Limits", "Every setpoint is clamped to this envelope. Set it to "
+                         "the model's ratings (BOP 20-10: +-20 V / +-10 A; "
+                         "BOP 50-8D: +-50 V / +-8 A) or narrower, to protect "
                          "the load."),
     "safety": ("Safety", "shutdown_ramp_s: the ramp to zero on shutdown is "
                          "sped up to finish within this time (keep < 8 s). "
