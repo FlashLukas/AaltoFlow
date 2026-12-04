@@ -198,6 +198,25 @@ overlap rule (see *Overlap rule* and *Pinned crystal*).
 `emission_on` / `emission_off` can run in a scan routine: their `wait` block
 waits until the laser *reports* emission (or its absence).
 
+**Light fault (status `fault`).** When the light was there and goes away
+WITHOUT a command -- the laser stopped by itself, e.g. to recalibrate, or the
+RF driver dropped out -- `fault` says so, and scan-core PAUSES and measures
+the point again once it clears. It stays set for `hardware.light_holdoff_s`
+(5 s) after the light returns, so the power has settled. It is not latched: a
+laser that comes back by itself resumes the scan by itself; one that switched
+itself off for good keeps the scan waiting until someone switches emission on
+again. Every drop and return is logged with the status bits. Switching
+emission or RF off on purpose (a dark point) is not a fault.
+
+**Switching on is settling, not a fault (status `light_settled`).** After a
+switch-on we commanded (emission on, RF off->on, a crystal switch under RF)
+the light is not there *yet*: `light_settled` is False until it is there plus
+`hardware.light_holdoff_s`, and the `rf` control's settle waits for it, so a
+scan routine's "RF on" step simply waits. Only if no light comes within
+`hardware.light_start_timeout_s` (60 s) does it become a fault. (The first
+version reported the switch-on as a fault, and scan-core, which gives up on a
+fault after 1 s, stopped the scan at its "RF on" routine step.)
+
 ## Sweep (fly scans over a wavelength)
 
 A fly axis in scan-core can fly any line's wavelength (`superk.wavelength_n`):

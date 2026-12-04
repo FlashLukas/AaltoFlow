@@ -128,6 +128,17 @@ class Status:
     crystal: int = 0                   # NKT crystal number the RF driver reports (0 = none)
     emission_guarded: bool = False     # lost-client guard armed (a remote GUI owns emission)
     hw_error: str = ""
+    # "" = fine. Otherwise the light a scan expects is NOT there: emission (and
+    # RF) wanted but the laser does not report it, or it came back less than
+    # hardware.light_holdoff_s ago. scan-core pauses on it and re-measures the
+    # point (DEVELOPER_NOTES, "Can the readings be trusted?"). Not latched: it
+    # clears by itself when the light is back. Built by _light_fault().
+    fault: str = ""
+    # False while a switch-on WE commanded (emission on, RF on, a crystal
+    # switch) is still under way: the light is not there yet, or came less
+    # than hardware.light_holdoff_s ago. That is settling, not a fault: the RF
+    # control's settle waits for it. True when nothing is expected.
+    light_settled: bool = True
     # The wavelength SWEEP (ramp_wavelength, fly scans). Live values of the
     # software ramp, laid over the snapshot by status() (in memory: no
     # hardware is read for them). ramp_id = the newest sweep started; "ramp_id
@@ -211,6 +222,18 @@ class SuperK:
         # ---- lost-client guard (see set_emission / touch) ------------------
         self._owner: str | None = None          # client id that owns emission
         self._owner_seen = 0.0                  # monotonic time of its last word
+        # ---- light fault (see _light_fault) -- touched only by the worker ----
+        self._dark_since: float | None = None   # light wanted but missing since
+        self._lit_since: float | None = None    # light (back) since
+        self._was_lit = False                   # emitted since the last request
+        self._switch_t0: float | None = None    # a commanded switch-on under way since
+        # Bumped by the SETTERS on every switch-on they command (emission on,
+        # RF off->on, a crystal switch under RF). The worker compares it with
+        # the value it saw last: a change = "the light is coming, not lost".
+        # Starts one ahead, so an emitting laser adopted at start-up is a
+        # switch-on too (settling), not a "light back" fault.
+        self._light_req = 1
+        self._light_seen = 0                    # worker only
         # ---- the wavelength SWEEP (see the module doc) ---------------------
         # ONE SoftRamp for all 8 lines: one sweep at a time and one ramp_id
         # counter. _ramp_line (0-based) says which line its steps write; it is
@@ -589,6 +612,9 @@ class SuperK:
             # the previous owner's stale heartbeat time
             self._owner_seen = time.monotonic()
             self._owner = owner or None
+            # a switch-on WE commanded: the warm-up is settling, not a fault.
+            # Bumped BEFORE the flag, so no frame shows "wanted" without it.
+            self._light_req += 1
         self._emission = on
         self._emit("warn" if on else "info",
                    "EMISSION ON requested (class 4 laser)" if on else "emission OFF")
@@ -621,6 +647,11 @@ class SuperK:
                 self.backend.set_power(value)
 
     def set_rf(self, on: bool) -> None:
+        if on and not self._rf:
+            # off -> on: the light is COMING (settling), not lost. Bumped
+            # BEFORE the flag, so no frame shows "RF wanted" without it. An
+            # "on" while already on is not a switch-on and adds no settle.
+            self._light_req += 1
         self._rf = bool(on)
         if self._connected:
             with self._lock:
@@ -1053,6 +1084,9 @@ class SuperK:
         rng = self._config_range(idx)
         if self._connected and switch:
             if self._rf:
+                # RF goes off and on again on OUR command: settling, not a
+                # lost light (bumped before the RF is touched)
+                self._light_req += 1
                 self.backend.set_rf(False)          # no RF while the crystal changes
             try:
                 self.backend.select_crystal(self._crystal_code(idx))
@@ -1152,15 +1186,18 @@ class SuperK:
                 # copy the brain's desired state under the SAME lock the
                 # setters hold, so one frame never mixes an old crystal with
                 # a new range (the snapshot itself is still only built here)
+                # _light_req LAST: the setters bump it before they set their
+                # flag, so a frame that sees the new flag sees the bump too
                 wanted = (self._emission, self._power, self._rf, self._filter,
-                          self._range, list(self._wl), list(self._amp))
+                          self._range, list(self._wl), list(self._amp),
+                          self._light_req)
         except Exception as exc:                      # never let the worker die
             st = Status(**{**self._status.__dict__})
             st.hw_error = str(exc)
             st.emission_state = "error"
             self._status = st
             return
-        _em, power_w, rf_w, filt_w, range_w, wl_w, amp_w = wanted
+        _em, power_w, rf_w, filt_w, range_w, wl_w, amp_w, light_req = wanted
         # the interlock dropped while we wanted emission: forget the request,
         # so closing the door again does not bring the beam back by itself
         if self._emission and code != 2:
@@ -1190,7 +1227,93 @@ class SuperK:
         st.wavelength_set_nm = wl_w
         st.amplitude_set_pct = amp_w
         st.emission_guarded = bool(self._owner) and st.emission_set
+        st.fault, st.light_settled = self._light_fault(
+            st.emission_set, emitting, rf_w, st.rf_on, st.status_bits, light_req)
         self._status = st
+
+    def _light_fault(self, wanted: bool, emitting: bool, rf_wanted: bool,
+                     rf_on: bool, bits: int, light_req: int) -> tuple[str, bool]:
+        """(`fault`, `light_settled`) for this poll: is the light a scan expects there?
+
+        Light is EXPECTED while emission is wanted (the brain's request, still
+        standing: an opened interlock or "emission off" clears it, and then
+        nothing is expected). It is MISSING if the laser does not report
+        emission, or RF is wanted and the RF driver reports it off.
+
+        Two very different reasons for missing light (2026-12-04, found when
+        the first version stopped a scan at its "RF on" routine step):
+
+        * a SWITCH-ON WE COMMANDED (emission on, RF off->on, a crystal switch;
+          the setters bump `light_req`): the light is not there YET. That is
+          settling, like a magnet ramping: `light_settled` is False until the
+          light is there plus hardware.light_holdoff_s, and the RF control's
+          settle waits for it. NOT a fault -- scan-core gives up on a fault
+          after 1 s, so a fault here fails every routine that switches RF on.
+          Only when the light has not come light_start_timeout_s after the
+          command is it a fault (the laser did not start).
+        * the light was there and went away WITHOUT a command (the EXTREME
+          recalibrating, its own watchdog, the RF driver dropping out): a
+          FAULT, so a scan pauses and measures the point again. It stays a
+          fault for hardware.light_holdoff_s after the light returns (the
+          power settling).
+
+        Each unexpected drop and return is logged once, with the status bits,
+        so the log shows what the laser did and for how long. Runs in the
+        worker only (its attributes are not shared with setters)."""
+        now = time.monotonic()
+        if not wanted:                          # nothing expected, nothing missing
+            self._dark_since = self._lit_since = self._switch_t0 = None
+            self._was_lit = False
+            self._light_seen = light_req
+            return "", True
+        if light_req != self._light_seen:       # a switch-on commanded since last poll
+            self._light_seen = light_req
+            self._switch_t0 = now
+            self._dark_since = self._lit_since = None
+        holdoff = float(self.cfg.hardware.light_holdoff_s)
+        missing = not emitting or (rf_wanted and not rf_on)
+        if missing:
+            if self._dark_since is None:
+                self._dark_since = now
+            self._lit_since = None
+            if self._switch_t0 is not None or not self._was_lit:
+                # COMING, not lost: settling until the start-up timeout
+                t0 = self._switch_t0 if self._switch_t0 is not None else self._dark_since
+                waited = now - t0
+                if waited < float(self.cfg.hardware.light_start_timeout_s):
+                    return "", False
+                what = "emission" if not emitting else "RF on"
+                return (f"switched on {waited:.0f} s ago, but the laser does not "
+                        f"report {what} (status bits 0x{bits:04X}) -- check the "
+                        f"laser, then switch it on again"), False
+            # LOST: it was there, nobody switched it off
+            if self._dark_since == now:         # first poll of this drop: log it once
+                what = "RF driver off" if emitting else "emission stopped"
+                self._emit("warn", f"light lost ({what}, status bits "
+                                   f"0x{bits:04X}) while emission is wanted: "
+                                   f"a scan pauses until it is back")
+            dark = now - self._dark_since
+            if emitting:
+                return (f"RF is wanted but the RF driver reports it off "
+                        f"({dark:.0f} s)"), False
+            return (f"the laser stopped emitting by itself {dark:.0f} s ago "
+                    f"(status bits 0x{bits:04X}); waiting for it to come back -- "
+                    f"if it does not, switch emission on again"), False
+        # the light is there
+        if self._lit_since is None:
+            self._lit_since = now
+            if self._switch_t0 is None and self._was_lit and self._dark_since is not None:
+                self._emit("info", f"light back after {now - self._dark_since:.1f} s "
+                                   f"(status bits 0x{bits:04X})")
+            self._dark_since = None
+            self._was_lit = True
+        left = holdoff - (now - self._lit_since)
+        if left > 0:
+            if self._switch_t0 is not None:     # our own switch-on: settling
+                return "", False
+            return f"light back, letting the power settle ({left:.0f} s)", False
+        self._switch_t0 = None                  # switch-on complete
+        return "", True
 
     def _emit(self, level: str, msg: str) -> None:
         self._on_event(level, msg)

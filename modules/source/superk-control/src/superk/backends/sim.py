@@ -56,6 +56,7 @@ class SimulatedSuperK:
         # EXTREME
         self._emission_cmd = False
         self._emission_since = 0.0
+        self._pause_until = 0.0            # pause_emission(): dark until then
         self._power = 0.0                  # per-mille in the register, % here
         self._interlock_closed = True
         self._interlock_code = 2           # 2 = OK
@@ -123,6 +124,20 @@ class SimulatedSuperK:
             if self._interlock_code == 0:
                 self._interlock_code = 1   # closed, but needs a reset
 
+    # ---- test hooks: the laser stopping on its own -------------------------
+    def pause_emission(self, seconds: float) -> None:
+        """The laser stops emitting for `seconds` and then emits again BY
+        ITSELF, with nobody sending a command -- what the real EXTREME is said
+        to do when it recalibrates. The emission command stays on."""
+        with self._lock:
+            self._pause_until = time.monotonic() + float(seconds)
+
+    def stop_emission(self) -> None:
+        """The laser switches its own emission OFF and stays off (its own
+        watchdog, an internal error): it needs a new "emission on" command."""
+        with self._lock:
+            self._emission_cmd = False
+
     # ---- EXTREME -----------------------------------------------------------
     def set_emission(self, on: bool) -> None:
         self.writes.append(("set_emission", bool(on)))
@@ -135,8 +150,9 @@ class SimulatedSuperK:
 
     def read_emission(self) -> bool:
         with self._lock:
-            return (self._emission_cmd
-                    and time.monotonic() - self._emission_since >= self.warmup_s)
+            now = time.monotonic()
+            return (self._emission_cmd and now >= self._pause_until
+                    and now - self._emission_since >= self.warmup_s)
 
     def read_interlock(self) -> int:
         with self._lock:

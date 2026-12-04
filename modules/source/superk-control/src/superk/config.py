@@ -183,6 +183,25 @@ class Hardware:
     # 2026-09-27 (Lukas: a start must only READ the laser; an emitting laser
     # is ADOPTED and shown as emitting).
     emission_off_on_start: bool = False
+    # LIGHT FAULT (2026-12-04). While emission (and RF) is wanted but the laser
+    # reports it is not emitting, status `fault` is set, so a scan PAUSES and
+    # re-measures the point instead of recording darkness (the EXTREME may stop
+    # emitting on its own to recalibrate; in one night run it stopped and did
+    # not come back). After the light returns the fault is held for this many
+    # seconds more, so the first point after a drop is taken with the output
+    # power settled again. 0 = clear the fault as soon as the light is back.
+    #
+    # A SWITCH-ON we commanded (emission on, RF on, a crystal switch) is NOT a
+    # fault: the light is merely not there YET. Status `light_settled` is False
+    # instead, from the command until the light is there plus this hold-off,
+    # and the RF control's settle waits for it -- like any other setpoint.
+    # (A fault there made the scan's "RF on" routine step fail: scan-core
+    # gives up on a fault after 1 s, and the hold-off alone is 5 s.)
+    light_holdoff_s: float = 5.0
+    # ...unless the light has still not come `light_start_timeout_s` after the
+    # command: then it IS a fault (the laser did not start), and a scan stops
+    # or pauses instead of measuring darkness.
+    light_start_timeout_s: float = 60.0
     # Sim only: seconds from "emission on" until the laser reports emitting.
     sim_warmup_s: float = 1.5
 

@@ -255,8 +255,16 @@ def build_manifest(laser) -> dict:
         _p("rf", "AOTF RF", "control", "bool", group="Filter", order=1,
            read_path=["rf_on"],
            set={"verb": "set_rf", "arg": "on"},
-           settle={"policy": "echoes", "key": "rf_on"},
-           help="RF drive of the active crystal. Off = no line comes out."),
+           # the driver must REPORT the new state (echo), and after an
+           # off->on the light must be there plus hardware.light_holdoff_s
+           # (light_settled; 2026-12-04). Switching on is settling, not a
+           # fault, so a scan routine's "RF on" waits here instead of failing.
+           settle={"policy": "adopt_then_flag", "setpoint_key": "rf_on",
+                   "flag_key": "light_settled"},
+           timeout_s=float(laser.cfg.hardware.light_start_timeout_s) + 30.0,
+           help="RF drive of the active crystal. Off = no line comes out. "
+                "Switching it on settles when the driver reports RF on and "
+                "the light has had hardware.light_holdoff_s to settle."),
         _p("filter", "Crystal", "control", "enum", group="Filter", order=2,
            options=laser.filter_names(), read_path=["filter"],
            set={"verb": "set_filter", "arg": "filter"},
@@ -388,6 +396,22 @@ def build_manifest(laser) -> dict:
         _p("hw_error", "Hardware error", "indicator", "string", group="Status",
            order=3, read_path=["hw_error"],
            help="Last hardware error text; empty when all is well."),
+        _p("fault", "Light fault", "indicator", "string", group="Status",
+           order=4, read_path=["fault"],
+           help="Empty while the light is there as requested. Otherwise why it "
+                "is not: the light was there and went away without a command "
+                "(the laser paused emission to recalibrate, or stopped by "
+                "itself), or came back less than hardware.light_holdoff_s "
+                "ago, or a switch-on did not bring light within "
+                "hardware.light_start_timeout_s. A scan pauses while this is "
+                "set and measures the point again; it clears by itself. A "
+                "switch-on still under way is NOT a fault (see Light settled)."),
+        _p("light_settled", "Light settled", "indicator", "bool", group="Status",
+           order=5, read_path=["light_settled"],
+           help="False from a commanded switch-on (emission on, RF on, a "
+                "crystal switch) until the light is there and has had "
+                "hardware.light_holdoff_s to settle; True otherwise, also when "
+                "no light is wanted. Live status value."),
     ]
     manifest = {"schema": SCHEMA_VERSION, "module": "superk",
                 "label": "Supercontinuum laser", "parameters": params}

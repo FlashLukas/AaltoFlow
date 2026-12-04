@@ -317,6 +317,122 @@ def test_interlock_opening_clears_the_request(rig):
     assert laser.status().emission_on is False
 
 
+# ---- light fault: a scan must not measure darkness (2026-12-04) ---------------
+
+def test_light_fault_covers_a_recalibration_and_the_holdoff(rig):
+    """The laser stops emitting on its own and comes back (as the EXTREME
+    does when it recalibrates): `fault` is set while it is dark and for
+    light_holdoff_s after, then clears by itself. Each drop/return is logged.
+    The warm-up after OUR "emission on" is settling (light_settled False),
+    never a fault."""
+    laser, backend, events = rig
+    laser.cfg.hardware.light_holdoff_s = 0.3
+    assert laser.status().fault == ""              # nothing wanted, nothing missing
+    assert laser.status().light_settled is True
+    laser.set_emission(True)
+    assert wait_for(lambda: laser.status().emission_set
+                    and not laser.status().light_settled, 1.0)
+    seen = []
+    assert wait_for(lambda: seen.append(laser.status().fault)
+                    or laser.status().light_settled)            # warm + hold-off
+    assert set(seen) == {""}                        # never a fault on the way
+    backend.pause_emission(0.5)                     # the laser recalibrates
+    assert wait_for(lambda: "stopped emitting by itself" in laser.status().fault, 1.0)
+    assert laser.status().emission_set is True      # the request still stands
+    assert any("light lost" in m for lvl, m in events if lvl == "warn")
+    assert wait_for(lambda: "settle" in laser.status().fault)
+    assert any("light back" in m for _, m in events)
+    assert wait_for(lambda: laser.status().fault == "")
+
+
+def test_light_fault_stays_until_emission_is_switched_on_again(rig):
+    """The laser switches itself off and stays off (its own watchdog, as in
+    the night run of 2026-12-03): the scan waits, and a new "emission on"
+    ends the wait. Switching emission OFF means no light is expected: no fault."""
+    laser, backend, _ = rig
+    laser.cfg.hardware.light_holdoff_s = 0.0
+    laser.set_emission(True)
+    assert wait_for(lambda: laser.status().emission_on and laser.status().fault == "")
+    backend.stop_emission()
+    assert wait_for(lambda: "switch emission on again" in laser.status().fault, 1.0)
+    time.sleep(0.4)
+    assert laser.status().fault != ""               # does not clear by itself
+    laser.set_emission(True)
+    assert wait_for(lambda: laser.status().emission_on and laser.status().fault == "")
+    backend.stop_emission()
+    assert wait_for(lambda: laser.status().fault != "", 1.0)
+    laser.set_emission(False)
+    assert wait_for(lambda: laser.status().fault == "", 1.0)
+
+
+def test_light_fault_when_rf_is_wanted_but_off(rig):
+    """RF wanted but reported off also means no light. RF switched off on
+    purpose (a dark point) is not a fault."""
+    laser, backend, _ = rig
+    laser.cfg.hardware.light_holdoff_s = 0.0
+    laser.set_emission(True)
+    laser.set_rf(True)
+    assert wait_for(lambda: laser.status().emission_on and laser.status().fault == "")
+    with backend._lock:
+        backend._rf = False                         # the driver dropped RF itself
+    assert wait_for(lambda: "RF" in laser.status().fault, 1.0)
+    laser.set_rf(False)                             # a dark point: wanted off
+    assert wait_for(lambda: laser.status().fault == "", 1.0)
+
+
+def test_rf_switched_on_by_a_scan_settles_and_is_never_a_fault(rig):
+    """The GGG scan of 2026-12-04 stopped at its routine step "RF on": the
+    hold-off after OUR switch-on was reported as a fault, and scan-core gives
+    up on a fault after 1 s. Now an RF off->on (and a crystal switch under
+    RF) is settling: light_settled False for the hold-off, fault empty, and
+    the RF control's settle (adopt rf_on, then light_settled) waits for it.
+    No "light lost" is logged for a dark point either."""
+    laser, backend, events = rig
+    laser.cfg.hardware.light_holdoff_s = 0.4
+    laser.set_emission(True)
+    laser.set_rf(True)
+    assert wait_for(lambda: laser.status().light_settled
+                    and laser.status().rf_on, 3.0)
+    for _ in range(2):                              # dark point, light again
+        laser.set_rf(False)
+        assert wait_for(lambda: not laser.status().rf_on, 1.0)
+        assert laser.status().fault == "" and laser.status().light_settled
+        laser.set_rf(True)
+        t0, seen = time.monotonic(), []
+        assert wait_for(lambda: seen.append(laser.status().fault)
+                        or (laser.status().rf_on and laser.status().light_settled), 3.0)
+        assert time.monotonic() - t0 >= 0.3        # the hold-off was waited out
+        assert set(seen) == {""}
+    laser.set_rf(True)                              # on while on: no new settle
+    time.sleep(0.15)
+    assert laser.status().light_settled
+    names = laser.filter_names()
+    if len(names) > 1:                              # a crystal switch under RF
+        other = (laser.status().crystal_index + 1) % len(names)
+        laser.set_filter(names[other])
+        seen = []
+        assert wait_for(lambda: seen.append(laser.status().fault)
+                        or (laser.status().light_settled
+                            and laser.status().rf_on), 3.0)
+        assert set(seen) == {""}
+    assert not any("light lost" in m for _, m in events)
+
+
+def test_a_switch_on_that_never_brings_light_becomes_a_fault(rig):
+    """Settling has a limit: if the laser does not emit light_start_timeout_s
+    after "emission on", it is a fault (a scan pauses rather than measuring
+    darkness)."""
+    laser, backend, _ = rig
+    laser.cfg.hardware.light_start_timeout_s = 0.3
+    backend.warmup_s = 60.0                         # it will not start in time
+    laser.set_emission(True)
+    assert wait_for(lambda: "does not report emission" in laser.status().fault, 2.0)
+    assert laser.status().light_settled is False
+    laser.set_emission(False)
+    assert wait_for(lambda: laser.status().fault == ""
+                    and laser.status().light_settled, 1.0)
+
+
 def test_shutdown_switches_everything_off():
     cfg = Config()
     cfg.hardware.sim_warmup_s = 0.0
