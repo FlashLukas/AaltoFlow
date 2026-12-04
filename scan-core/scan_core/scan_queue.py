@@ -19,6 +19,13 @@ its own measurement file; Abort skips the CURRENT scan (its after-scan routine
 still runs) and the next one starts; an ERROR stops the queue, because the
 usual cause is a module that died, and the next scan would fail the same way.
 
+A queue that runs IN THE BUILDER'S WINDOW can be edited while it runs
+(2026-12-04, the operator chaining an overnight scan onto a running one):
+scans are added at the end -- a single running scan becomes a queue of one
+first -- and scans that have NOT started can be removed or moved. The rules
+are the scan server's (`queue_add` / `queue_remove` / `queue_move`); the
+position checks are `edit_refusal` below, so both say the same thing.
+
 No Qt here, so it is tested without a screen. The GUI is in scan_builder.py.
 """
 
@@ -42,6 +49,13 @@ class QueueEntry:
     name: str
     recipe: Recipe
     source: str = ""          # the file it came from, for the dialog's tooltip
+    #: The RUN INFO (sample, operator, comment, ...) this scan is written with.
+    #: Taken when the scan joins a running queue (or when the queue starts),
+    #: not when it starts: a follow-up scan added at midnight for another
+    #: sample must not hand that sample's name to the scans already waiting.
+    #: None = not decided yet (the builder fills it in when the queue starts).
+    #: A queue FILE does not keep it -- run info belongs to the PC and the day.
+    attrs: dict | None = None
 
     def named_recipe(self) -> Recipe:
         """A COPY of the recipe under the entry's name -- the name goes into
@@ -143,6 +157,31 @@ def validate_queue(entries, registry) -> list[list[str]]:
             errs.append("no name")
         out.append(errs)
     return out
+
+
+def edit_refusal(entries, running: int, n_done: int, k: int, to: int | None = None) -> str:
+    """'' when scan `k` (0-based) of a RUNNING queue may be removed -- or, with
+    `to`, moved to position `to` -- else why not, in the scan server's words.
+
+    `running` is the index of the scan running now (between two scans: the one
+    that just ended), `n_done` how many scans have ended. Only a scan that has
+    not started is editable: the running one is ended with Abort, a finished
+    one is history (its file is written), and the scan that runs next is
+    always the first one still waiting -- so an edit never makes a scan run
+    twice or be skipped."""
+    n = len(entries)
+    if not 0 <= k < n:
+        return f"there is no scan {k + 1} in the queue (1 .. {n})"
+    name = entries[k].name
+    if k < n_done:
+        return f"'{name}' has already run"
+    if k <= running:
+        return (f"'{name}' is running -- it cannot be removed or moved; Abort "
+                f"ends it (the queue then goes on with the next scan)")
+    if to is not None and not running < to < n:
+        return (f"a scan can only move among those not started yet "
+                f"(positions {running + 2} .. {n}, counting from 1)")
+    return ""
 
 
 def n_points(recipe: Recipe, registry=None) -> int:

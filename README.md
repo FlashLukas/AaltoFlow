@@ -648,6 +648,13 @@ that died would fail the next scan the same way:
 
 ![a queue running](front-panels/suite-queue.png)
 
+The queue is not fixed once it starts. While a scan runs (a single scan
+too), the **QUEUE** card under the plot lists it. **+ Add to queue** puts the
+Scan tab's definition at the end, and **+ Add file…** adds a recipe, a
+measurement file or a saved queue. Both are checked against the instruments
+first. **Remove**, **Up** and **Down** change the scans that have not started.
+Each scan is written with the run info as it was when it was queued.
+
 A finished scan is a cube, and the Data tab shows it two dimensions at a time:
 choose which dims are the image axes, and every dimension left over gets a
 control of its own -- hold it at one value, or average over it. Below is a

@@ -1403,6 +1403,15 @@ starts; **Stop queue** ends all of it; an error stops the queue.
 
 ![a queue running](../front-panels/suite-queue.png)
 
+While a scan runs in the window (a single scan too), the **QUEUE** card under
+the plot edits what comes next, with the same buttons as a scan server's
+card. **+ Add to queue** adds the Scan tab's definition at the end, and
+**+ Add file…** adds a recipe, `.nc` or saved queue. Both are validated
+against the live instruments before they are accepted. **Remove**, **Up** and
+**Down** change only scans that have not started. Loading several files while
+a scan runs adds them in the same way. Each scan keeps the run info it was
+queued with. Nothing can be added once the queue is stopping.
+
 ## Continue a measurement from a point (2026-10-14)
 
 After a crash, a lost camera pattern or a drift: **Files > Continue…** opens an

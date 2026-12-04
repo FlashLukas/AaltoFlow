@@ -423,7 +423,7 @@ class Suite(QtWidgets.QMainWindow):
 
         plot = share(b.run_split)
         out = {"plot": plot}
-        if b.server_box.isVisibleTo(b.bottom_split):    # only a real choice counts
+        if b.queue_slot.isVisibleTo(b.bottom_split):    # only a real choice counts
             out["queue"] = share(b.bottom_split)
         else:
             try:

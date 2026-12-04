@@ -1181,6 +1181,31 @@ trust my readings" to a scan engine, and the server is not an instrument.
   Pause, Stop queue stay safety verbs). Each edit is logged
   ("QUEUE: 'x' added as scan 4 of 4 by office suite (anna@office-pc)") and
   the queue card shows "added by" on the scan.
+- *A queue that runs IN THE WINDOW is editable too (2026-12-04).* Chaining an
+  overnight scan onto a running local scan took an external runner script,
+  because only the server's queue could be extended. While a scan runs in
+  the builder's own window, the QUEUE card ("in this window", the same place
+  under the plot as the server's card, and the same buttons plus
+  "+ Add file...") adds scans at the end, and removes or moves scans that
+  have not started (`ScanBuilder.add_to_queue` / `remove_from_queue` /
+  `move_in_queue`). The rules are the server's, and the position checks are
+  in one Qt-free function (`scan_queue.edit_refusal`). An add is validated
+  against the live registry first. It is refused while the queue is
+  stopping (Stop queue, Abort all, an error), and a refusal changes nothing.
+  A single running scan becomes scan 1 of a queue on the first add: it is
+  not restarted, only its end now starts the next scan. **Load scan...**
+  with several files while a scan runs opens the queue dialog as
+  "+ Add to running queue". If that queue has ended by the time the dialog
+  is accepted, the add is refused, not started as a new queue: a queue that
+  stopped on an error is not restarted behind the operator's back. No lock
+  is needed: edits and the step to the next scan (`_queue_next`) both run in
+  the GUI thread. The queue's end is handled once per worker
+  (`_queue_worker`), because an adopted scan can be reported twice.
+  **Run info is per scan**: each `QueueEntry.attrs` is taken when the queue
+  starts, or when the scan is added. Before this, a local queue read the
+  Run info card as each scan started, so an edit made for a new scan would
+  also have relabelled the scans already waiting. A queue file does not
+  store run info.
 - *The server's registry decides.* Since 2026-10-11 a watcher's Scan tab
   builds on a PROXY of the server's own registry (`get_registry` ->
   `registry_wire.registry_from_wire`): the same Settable / Gettable / Action

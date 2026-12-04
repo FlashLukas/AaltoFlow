@@ -4840,11 +4840,17 @@ class QueueDialog(QtWidgets.QDialog):
     module that is not connected, hours after the first one started.
 
     Drag to reorder (or up/down), double-click or F2 to rename, Delete removes.
+
+    `adding`: a scan already runs in this window, so these scans go to the END
+    of its queue (they start after it) instead of starting now -- the button
+    says so (2026-12-04).
     """
 
-    def __init__(self, entries, registry, per_point_s: float = 0.05, parent=None):
+    def __init__(self, entries, registry, per_point_s: float = 0.05, parent=None,
+                 adding: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("Scan queue")
+        self.adding = bool(adding)
+        self.setWindowTitle("Add to the running queue" if self.adding else "Scan queue")
         self.resize(640, 460)
         self.registry, self.per_point_s = registry, float(per_point_s)
         self.run_requested = False
@@ -4893,7 +4899,12 @@ class QueueDialog(QtWidgets.QDialog):
         btns.addStretch(1)
         cancel = QtWidgets.QPushButton("Cancel"); cancel.clicked.connect(self.reject)
         btns.addWidget(cancel)
-        self.run_btn = QtWidgets.QPushButton("▶  Run queue"); self.run_btn.setObjectName("primary")
+        self.run_btn = QtWidgets.QPushButton("+  Add to running queue" if self.adding
+                                             else "▶  Run queue")
+        self.run_btn.setObjectName("primary")
+        if self.adding:
+            self.run_btn.setToolTip("Put these scans at the end of the queue that is running\n"
+                                    "now: they start after the scans already in it.")
         self.run_btn.clicked.connect(self._run)
         btns.addWidget(self.run_btn)
         v.addLayout(btns)
@@ -6450,6 +6461,13 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self._queue_i = -1
         self._queue_stop = ""                  # why the queue stops early, if it does
         self.queue_results: list[tuple[str, str]] = []   # (name, outcome)
+        #: the worker of the queue scan in progress: its end is handled ONCE
+        #: (see _queue_after -- a scan that joined a queue while it ran may be
+        #: reported twice)
+        self._queue_worker = None
+        #: what the local queue card showed last (rebuilt only on a change, so
+        #: an entry the operator opened stays open)
+        self._local_tree_key = None
         #: The hooks of the LOADED definition, with the routines the card edits
         #: replaced by ("routine", when) / ("throughout", section) placeholders.
         #: Hooks the UI does not model (a wait_ms before every point, a routine
@@ -7143,6 +7161,68 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self._view_published = False      # view_changed -> _publish_view connected
         return box
 
+    def _build_local_queue_box(self) -> QtWidgets.QWidget:
+        """The QUEUE of the scans running IN THIS WINDOW (2026-12-04).
+
+        The operator wanted to chain an overnight scan onto one that was
+        already running, without the scan server -- it took a separate runner
+        script. While a scan runs here this card lists it (and the queue it
+        belongs to), and the same buttons as the scan server's card add a
+        scan at the end, or remove / move one that has not started. A single
+        running scan becomes a queue of one when something is added to it.
+        Hidden when nothing runs here, and while a scan server is shown."""
+        box = QtWidgets.QFrame(); box.setObjectName("card")
+        v = QtWidgets.QVBoxLayout(box); v.setContentsMargins(10, 8, 10, 8); v.setSpacing(4)
+        head = QtWidgets.QHBoxLayout()
+        head.addWidget(self._tag("QUEUE  ·  in this window"))
+        head.addStretch(1)
+        self.local_queue_note = QtWidgets.QLabel("")
+        self.local_queue_note.setStyleSheet(f"color:{C['muted']};")
+        head.addWidget(self.local_queue_note)
+        v.addLayout(head)
+        qrow = QtWidgets.QHBoxLayout()
+        # the same four buttons as ON THE SCAN SERVER, plus one for a file:
+        # the follow-up scan is usually a recipe or an earlier .nc on disk
+        self.local_add_btn = QtWidgets.QPushButton("+ Add to queue")
+        self.local_add_btn.setToolTip(
+            "Add the definition on the Scan tab to the END of the scans running\n"
+            "here, with the run info as it is now (sample, operator, ...).\n"
+            "Checked against the connected instruments and their limits first.\n"
+            "It starts after the scans already in the queue.")
+        self.local_add_btn.clicked.connect(self._local_add_clicked)
+        self.local_add_file_btn = QtWidgets.QPushButton("+ Add file...")
+        self.local_add_file_btn.setToolTip(
+            "Add scan definitions from files -- a .yaml recipe, a measured .nc\n"
+            "(its definition) or a saved queue -- to the END of the scans\n"
+            "running here. A dialog shows them, checked, before they are added.")
+        self.local_add_file_btn.clicked.connect(self._local_add_files_clicked)
+        self.local_remove_btn = QtWidgets.QPushButton("Remove")
+        self.local_remove_btn.setToolTip(
+            "Take the selected scan out of the queue. Only a scan that has not\n"
+            "started: the running one is ended with Abort.")
+        self.local_remove_btn.clicked.connect(self._local_remove_clicked)
+        self.local_up_btn = QtWidgets.QPushButton("Up")
+        self.local_up_btn.setToolTip("Run the selected waiting scan one place earlier.")
+        self.local_up_btn.clicked.connect(lambda: self._local_move_clicked(-1))
+        self.local_down_btn = QtWidgets.QPushButton("Down")
+        self.local_down_btn.setToolTip("Run the selected waiting scan one place later.")
+        self.local_down_btn.clicked.connect(lambda: self._local_move_clicked(+1))
+        for b in (self.local_add_btn, self.local_add_file_btn, self.local_remove_btn,
+                  self.local_up_btn, self.local_down_btn):
+            qrow.addWidget(b)
+        qrow.addStretch(1)
+        v.addLayout(qrow)
+        self.local_tree = QtWidgets.QTreeWidget()
+        self.local_tree.setHeaderHidden(True)
+        self.local_tree.setRootIsDecorated(True)
+        self.local_tree.setToolTip("The scans of this window's queue, in order. Open one\n"
+                                   "(the arrow) to read its run info and definition.")
+        self.local_tree.currentItemChanged.connect(lambda *_: self._sync_local_queue_buttons())
+        v.addWidget(self.local_tree)
+        box.hide()
+        self.local_queue_box = box
+        return box
+
     def _build_right(self) -> QtWidgets.QWidget:
         """The RUN pane (rebuilt 2026-10-12 around the plot -- Lukas: "way too
         cramped to see any data", the RESULT had ~90 px at 2000x1280).
@@ -7373,7 +7453,17 @@ class ScanBuilder(QtWidgets.QMainWindow):
         # remembers the sizes.
         self.bottom_split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.bottom_split.setChildrenCollapsible(False)
-        self.bottom_split.addWidget(self._build_server_box())
+        # ONE place left of the log for the queue card: the scan server's
+        # (while one is shown) or this window's own. One slot, not two
+        # splitter panes, so the split the operator chose (remembered by the
+        # suite as a share of two panes) fits whichever card is up.
+        self.queue_slot = QtWidgets.QWidget()
+        qs = QtWidgets.QVBoxLayout(self.queue_slot)
+        qs.setContentsMargins(0, 0, 0, 0); qs.setSpacing(0)
+        qs.addWidget(self._build_server_box())
+        qs.addWidget(self._build_local_queue_box())
+        self.queue_slot.hide()
+        self.bottom_split.addWidget(self.queue_slot)
         self.run_split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.run_split.setChildrenCollapsible(False)
         self.run_split.addWidget(result)
@@ -7540,6 +7630,9 @@ class ScanBuilder(QtWidgets.QMainWindow):
         standalone builder (no log) it is empty unless a server is watched."""
         if not hasattr(self, "bottom_split"):
             return
+        if hasattr(self, "queue_slot"):
+            self.queue_slot.setVisible(not self.server_box.isHidden()
+                                       or not self.local_queue_box.isHidden())
         any_shown = any(not self.bottom_split.widget(i).isHidden()
                         for i in range(self.bottom_split.count()))
         self.bottom_split.setVisible(any_shown)
@@ -8396,15 +8489,16 @@ class ScanBuilder(QtWidgets.QMainWindow):
 
         self._start_worker(recipe)
 
-    def _start_worker(self, recipe, continue_from=None) -> "ScanWorker":
-        """Start one scan in its thread; the run pane follows it."""
+    def _start_worker(self, recipe, continue_from=None, attrs=None) -> "ScanWorker":
+        """Start one scan in its thread; the run pane follows it. `attrs`: the
+        run info to write (a queue entry's own); None = the card's, now."""
         self.run_btn.setEnabled(False); self.abort_btn.setEnabled(True)
         # every scan starts un-paused -- also the next one of a queue: Pause
         # holds the CURRENT scan only
         self._show_pause_state(False, enabled=True)
         path = self.autosave_path(recipe)
         self.worker = ScanWorker(recipe, self.registry, save_path=path,
-                                 attrs=self.run_info.attrs(),
+                                 attrs=self.run_info.attrs() if attrs is None else attrs,
                                  continue_from=continue_from)
         self._run_started()
         self.worker.where.connect(self._on_where)
@@ -8422,11 +8516,31 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self._set_save_state(f"saving to {path}" if path else
                              "not saving automatically (no data directory set)", True)
         self.worker.start()
+        self._sync_local_queue()            # the QUEUE card lists the running scan
         return self.worker
 
     # ---- queue --------------------------------------------------------------
     def queue_running(self) -> bool:
         return self._queue is not None
+
+    def _running_here(self) -> bool:
+        """A scan runs in THIS window (a queue counts between its scans too):
+        what the local QUEUE card and add_to_queue are about."""
+        return (self.queue_running()
+                or self.worker is not None and self.worker.isRunning())
+
+    def _with_run_info(self, entries, attrs: dict | None = None) -> list:
+        """The entries, each with the run info it will be written with: its
+        own if it has one, else `attrs` (default: the Run info card NOW).
+        Copies -- the caller's entries are not changed."""
+        snap = dict(self.run_info.attrs() if attrs is None else attrs)
+        out = []
+        for e in entries:
+            e = copy.copy(e)
+            if e.attrs is None:
+                e.attrs = dict(snap)
+            out.append(e)
+        return out
 
     def run_queue(self, entries) -> bool:
         """Run `entries` (scan_queue.QueueEntry) one after another.
@@ -8435,7 +8549,15 @@ class ScanBuilder(QtWidgets.QMainWindow):
         validated, the data directory probed -- so nothing starts that cannot
         finish. Returns False (and says why in the summary) if it did not start.
         The editor's own definition is not touched: the queue runs its snapshots.
+        Each scan is written with the run info of the moment the queue starts
+        (or, for a scan added later, of the moment it was added).
+
+        While a scan already runs in this window the entries go to the END of
+        its queue instead (add_to_queue) -- as a scan server does with a queue
+        loaded while it is busy.
         """
+        if self.server is None and self._running_here():
+            return self.add_to_queue(entries)[0]
         if self.worker is not None and self.worker.isRunning() or self.queue_running():
             self.detail.setText("a scan is still running — press Abort and wait "
                                 "for it to stop")
@@ -8455,7 +8577,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
         ok, msg = self.check_save_target()
         if not ok and not self._confirm_unsaved(msg):
             return False
-        self._queue, self._queue_i, self._queue_stop = entries, -1, ""
+        self._queue, self._queue_i, self._queue_stop = self._with_run_info(entries), -1, ""
         self.queue_results = []
         self.run_log = []
         self.stop_queue_btn.show(); self.stop_queue_btn.setEnabled(True)
@@ -8471,6 +8593,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
             return
         if self.queue_running():
             self._queue_stop = "stopped by the operator"
+            self._sync_local_queue()         # the card: nothing more can be added
             self._abort()
             if self.worker is None:              # between two scans
                 self._queue_next()
@@ -8512,14 +8635,20 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self._qlog(f"queue: scan {self._queue_i + 1} of {len(self._queue)} "
                    f"'{entry.name}' started")
         self.progress.setValue(0)
-        worker = self._start_worker(entry.named_recipe())
+        worker = self._start_worker(entry.named_recipe(), attrs=entry.attrs)
+        self._queue_worker = worker
         # QThread.finished comes after done/failed (same thread, queued in
         # order), i.e. after the dataset is saved and shown.
         worker.finished.connect(lambda w=worker: self._queue_after(w))
+        self._sync_local_queue()
 
     def _queue_after(self, worker):
-        if self._queue is None:
+        # Only the worker of the scan in progress, and only once: a single
+        # scan that joined a queue while it ran (_adopt_running_scan) may be
+        # reported both by its signal and by the safety call made there.
+        if self._queue is None or worker is not self._queue_worker:
             return
+        self._queue_worker = None
         entry = self._queue[self._queue_i]
         outcome = worker.outcome or "error"
         self.queue_results.append((entry.name, outcome))
@@ -8535,6 +8664,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
                        f"-- ABORT ALL, queue stopped")
         else:
             self._qlog(f"queue: scan {self._queue_i + 1} '{entry.name}' {outcome}")
+        self._sync_local_queue()
         # Next scan from the event loop, not from inside this signal: the old
         # worker's slots (done/failed) have all run by then.
         QtCore.QTimer.singleShot(0, self._queue_next)
@@ -8554,10 +8684,297 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self._qlog(text.replace("--", "-"))
         self.queue_lbl.setText(text)
         self._queue = None
+        self._queue_worker = None
         self.stop_queue_btn.hide()
         self._run_finished()
         self._rebuild_summary()                 # back to the editor's definition
         self.queue_lbl.setText(text)
+
+    # ---- editing the queue that runs IN THIS WINDOW (2026-12-04) ------------
+    # The operator's case: a long MO scan runs, and the follow-up scan for the
+    # night should start when it ends -- which used to need a runner script,
+    # because only a SCAN SERVER's queue could be extended. The rules are the
+    # scan server's (scan_server.py, queue_add / queue_remove / queue_move):
+    # add at the end, validated against the live instruments; remove or move
+    # only a scan that has not started; nothing once the queue is stopping.
+    # Everything here runs in the GUI thread, as does the step to the next
+    # scan (_queue_next), so an edit can never race it.
+
+    def add_to_queue(self, entries, attrs: dict | None = None) -> tuple[bool, str]:
+        """Put `entries` (scan_queue.QueueEntry) at the END of the scans that
+        run in this window: they start after every scan already queued, and
+        run exactly like a scan that was in the queue from the start (own
+        file; Abort skips it; an error or Abort all ends the queue). `attrs`:
+        the run info they are written with -- default the Run info card as it
+        is now (an entry that carries its own keeps it).
+
+        A single running scan becomes scan 1 of a queue first. Returns
+        (True, "") or (False, why); a refusal changes nothing and is said in
+        the summary line and the log. Refused when nothing runs here, when
+        the queue is stopping (what Stop queue, Abort all or an error decided
+        stays decided), and when any entry does not validate against the LIVE
+        registry and limits: a scan that cannot run, found at 3 a.m., would
+        end the night's queue."""
+        entries = list(entries)
+        why = ""
+        if self.server is not None:
+            why = ("the run pane shows a scan server -- its queue is edited on the "
+                   "ON THE SCAN SERVER card")
+        elif not self._running_here():
+            why = "nothing is running in this window -- start the scan (or the queue) with Run"
+        elif self._queue_stop:
+            why = f"the queue is stopping ({self._queue_stop}); nothing more will run"
+        elif not entries:
+            why = "nothing to add"
+        if not why:
+            self.refresh_axis_limits()
+            problems = scan_queue.validate_queue(entries, self.registry)
+            bad = [f"{e.name}: {'; '.join(errs)}" for e, errs in zip(entries, problems) if errs]
+            if bad:
+                why = "not added -- " + " | ".join(bad)
+        if why:
+            self._refuse_queue_edit(why)
+            return False, why
+        if not self.queue_running():
+            self._adopt_running_scan()
+        entries = self._with_run_info(entries, attrs)
+        first = len(self._queue)
+        self._queue.extend(entries)
+        what = f"'{entries[0].name}'" if len(entries) == 1 else f"{len(entries)} scans"
+        self._qlog(f"queue: {what} added as scan {first + 1} of {len(self._queue)}")
+        self._after_queue_edit()
+        return True, ""
+
+    def remove_from_queue(self, k: int) -> tuple[bool, str]:
+        """Take scan `k` (0-based) out of the running queue -- only one that
+        has not started."""
+        why = self._queue_edit_refusal(k)
+        if why:
+            self._refuse_queue_edit(why)
+            return False, why
+        e = self._queue.pop(k)
+        self._qlog(f"queue: '{e.name}' (scan {k + 1}) removed")
+        self._after_queue_edit()
+        return True, ""
+
+    def move_in_queue(self, k: int, to: int) -> tuple[bool, str]:
+        """Move scan `k` to position `to` (0-based), both among the scans
+        that have not started."""
+        why = self._queue_edit_refusal(k, to)
+        if why:
+            self._refuse_queue_edit(why)
+            return False, why
+        if to != k:
+            e = self._queue.pop(k)
+            self._queue.insert(to, e)
+            self._qlog(f"queue: '{e.name}' moved from scan {k + 1} to scan {to + 1}")
+            self._after_queue_edit()
+        return True, ""
+
+    def _queue_edit_refusal(self, k, to=None) -> str:
+        if self.server is not None or not self.queue_running():
+            return "no queue is running in this window"
+        if self._queue_stop:
+            return f"the queue is stopping ({self._queue_stop}); nothing more will run"
+        if k is None:
+            return "select a scan of the queue first"
+        return scan_queue.edit_refusal(self._queue, self._queue_i,
+                                       len(self.queue_results), int(k), to)
+
+    def _refuse_queue_edit(self, why: str) -> None:
+        msg = f"queue NOT changed -- {why}"
+        self._qlog(msg)
+        self.detail.setText(msg)
+
+    def _adopt_running_scan(self) -> None:
+        """The single scan running here becomes scan 1 of a queue, so that
+        more can follow it. The scan itself is not touched -- not restarted,
+        not paused; only what happens when it ENDS changes: the next scan
+        starts instead of the run ending. From now on Abort has its queue
+        meaning (this scan ends, the next one starts) and Stop queue ends
+        both, as for a queue chosen at the start."""
+        w = self.worker
+        r = w.recipe
+        self._queue = [scan_queue.QueueEntry((r.name or "").strip() or "scan", r,
+                                             attrs=dict(w.attrs))]
+        self._queue_i, self._queue_stop = 0, ""
+        self.queue_results = []
+        self._queue_worker = w
+        w.finished.connect(lambda w=w: self._queue_after(w))
+        if w.isFinished():
+            # It ended between the check in add_to_queue and the connect, so
+            # its `finished` may have gone by unheard: handle the end now (if
+            # the signal does arrive too, _queue_after ignores the second).
+            QtCore.QTimer.singleShot(0, lambda w=w: self._queue_after(w))
+        self.stop_queue_btn.show(); self.stop_queue_btn.setEnabled(True)
+        self.queue_lbl.show()
+        self._qlog(f"queue: the running scan '{self._queue[0].name}' is now scan 1 "
+                   f"of a queue")
+
+    def _after_queue_edit(self) -> None:
+        """Labels, ETA and the card follow an edit at once."""
+        if self.queue_running() and self._queue_i >= 0:
+            self._queue_label(self.run_progress[2] if self.run_progress else None)
+        self._sync_local_queue()
+
+    # ---- the local QUEUE card -------------------------------------------------
+    def _sync_local_queue(self) -> None:
+        """Show the card exactly while a scan runs in this window (and no scan
+        server is shown), with the queue as it is now."""
+        if not hasattr(self, "local_queue_box"):
+            return
+        show = self.server is None and self._running_here()
+        if show != (not self.local_queue_box.isHidden()):
+            self.local_queue_box.setVisible(show)
+            self._sync_bottom()
+        if show:
+            self._fill_local_tree()
+        else:
+            self._local_tree_key = None
+        self._sync_local_queue_buttons()
+
+    def _local_entries(self) -> list:
+        """The scans the card lists: the queue, or the single running scan."""
+        if self.queue_running():
+            return list(self._queue)
+        w = self.worker
+        if w is not None and w.isRunning():
+            r = w.recipe
+            return [scan_queue.QueueEntry((r.name or "").strip() or "scan", r,
+                                          attrs=dict(w.attrs))]
+        return []
+
+    def _local_marks(self, entries) -> list[str]:
+        """done / aborted / error / running / waiting / will not run, per scan."""
+        results = [o for _, o in self.queue_results] if self.queue_running() else []
+        running = self._queue_i if self.queue_running() else 0
+        live = self.worker is not None and self.worker.isRunning()
+        out = []
+        for k in range(len(entries)):
+            if k < len(results):
+                out.append(results[k])
+            elif k == running and live:
+                out.append("running")
+            elif self._queue_stop:
+                out.append("will not run")
+            else:
+                out.append("waiting")
+        return out
+
+    def _fill_local_tree(self) -> None:
+        """One line per scan with its state, its run info and definition under
+        it -- the scan server card's layout. Rebuilt only on a change, so an
+        entry the operator opened stays open; entries are remembered by
+        identity, so the selected scan stays selected when it moves."""
+        from apps.scan_server_view import definition_lines
+        entries = self._local_entries()
+        marks = self._local_marks(entries)
+        # the single running scan's entry is made anew on every call: key it by
+        # its recipe object, which is the worker's own and stays the same
+        key = (tuple((id(e.recipe), e.name) for e in entries), tuple(marks),
+               self._queue_stop)
+        n_wait = sum(m == "waiting" for m in marks)
+        if self._queue_stop:
+            note = f"stopping: {self._queue_stop}"
+        else:
+            note = f"{len(entries)} scan{'s' * (len(entries) != 1)}"
+            if n_wait:
+                note += f"  ·  {n_wait} waiting"
+        self.local_queue_note.setText(note)
+        if key == self._local_tree_key:
+            return
+        self._local_tree_key = key
+        ID = QtCore.Qt.UserRole + 1
+        tree = self.local_tree
+        cur = tree.currentItem()
+        keep = (cur.parent() or cur).data(0, ID) if cur is not None else None
+        expanded = {tree.topLevelItem(k).data(0, ID) for k in range(tree.topLevelItemCount())
+                    if tree.topLevelItem(k).isExpanded()}
+        tree.blockSignals(True)
+        tree.clear()
+        for i, (e, mark) in enumerate(zip(entries, marks)):
+            n = scan_queue.n_points(e.recipe, self.registry)
+            label = "  ·  ".join(x for x in (f"{i + 1}. {e.name}", mark,
+                                             f"{n:,} pts" if n else "") if x)
+            top = QtWidgets.QTreeWidgetItem(tree, [label])
+            top.setData(0, QtCore.Qt.UserRole, i)
+            top.setData(0, ID, id(e.recipe))
+            if mark == "running":
+                top.setForeground(0, QtGui.QBrush(QtGui.QColor(C["accent"])))
+            elif mark in ("error", "will not run"):
+                top.setForeground(0, QtGui.QBrush(QtGui.QColor(C["danger"])))
+            elif mark != "waiting":
+                top.setForeground(0, QtGui.QBrush(QtGui.QColor(C["muted"])))
+            section = None
+            try:
+                rdict = e.recipe.to_dict()
+            except Exception:
+                rdict = {}
+            for sec, text in definition_lines(rdict, e.attrs or {}):
+                if sec != section:
+                    section = sec
+                    head = QtWidgets.QTreeWidgetItem(top, [sec.upper()])
+                    head.setForeground(0, QtGui.QBrush(QtGui.QColor(C["muted"])))
+                    head.setData(0, QtCore.Qt.UserRole, i)
+                it = QtWidgets.QTreeWidgetItem(top, ["    " + text])
+                it.setData(0, QtCore.Qt.UserRole, i)
+            if e.source:
+                it = QtWidgets.QTreeWidgetItem(top, [f"from {e.source}"])
+                it.setData(0, QtCore.Qt.UserRole, i)
+            if id(e.recipe) in expanded:
+                top.setExpanded(True)
+            if keep is not None and keep == id(e.recipe):
+                tree.setCurrentItem(top)
+        tree.blockSignals(False)
+
+    def _selected_local_entry(self) -> int | None:
+        it = self.local_tree.currentItem() if hasattr(self, "local_tree") else None
+        if it is None:
+            return None
+        i = it.data(0, QtCore.Qt.UserRole)
+        return int(i) if isinstance(i, int) else None
+
+    def _sync_local_queue_buttons(self) -> None:
+        if not hasattr(self, "local_add_btn"):
+            return
+        live = self.server is None and self._running_here() and not self._queue_stop
+        k = self._selected_local_entry()
+        waiting = k is not None and not self._queue_edit_refusal(k)
+        self.local_add_btn.setEnabled(live)
+        self.local_add_file_btn.setEnabled(live)
+        self.local_remove_btn.setEnabled(waiting)
+        self.local_up_btn.setEnabled(waiting and not self._queue_edit_refusal(k, k - 1))
+        self.local_down_btn.setEnabled(waiting and not self._queue_edit_refusal(k, k + 1))
+
+    def _local_add_clicked(self) -> bool:
+        """The Scan tab's definition, at the end of this window's queue."""
+        self.refresh_axis_limits()
+        if not self.rows:
+            self._refuse_queue_edit("nothing to add: the axis stack on the Scan tab is empty")
+            return False
+        # a COPY: editing the Scan tab afterwards must not change a queued scan
+        recipe = Recipe.from_dict(copy.deepcopy(self.build_recipe().to_dict()))
+        name = (recipe.name or "").strip() or "scan"
+        return self.add_to_queue([scan_queue.QueueEntry(name, recipe,
+                                                        source="the Scan tab")])[0]
+
+    def _local_add_files_clicked(self) -> None:
+        fns, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self, "Add scan definition(s) to the running queue",
+            str(self.autosave_dir or ""),
+            "Scan definition or queue (*.yaml *.yml *.nc);;Recipe or queue (*.yaml *.yml);;"
+            "Measurement (*.nc);;All files (*)")
+        if fns:
+            self.open_queue(fns)
+
+    def _local_remove_clicked(self) -> bool:
+        return self.remove_from_queue(self._selected_local_entry())[0]
+
+    def _local_move_clicked(self, step: int) -> bool:
+        k = self._selected_local_entry()
+        if k is None:
+            return self.move_in_queue(k, 0)[0]          # says "select a scan"
+        return self.move_in_queue(k, k + step)[0]
 
     # ---- a SCAN SERVER (scan_core/scan_server.py) ------------------------------
     @property
@@ -9585,6 +10002,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self.run_btn.setEnabled(not self.queue_running())
         self.abort_btn.setEnabled(False)
         self.worker = None          # is_aborting() is False again for the next run
+        self._sync_local_queue()    # a single scan's card goes; a queue's stays
         # No longer "here": drop the mark and the status line, and put the
         # dwell-only ETA back -- unless the line now says something else (why
         # the run failed), which must stay readable.
@@ -9691,9 +10109,19 @@ class ScanBuilder(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Load scan queue", str(exc))
             return None
         self.refresh_axis_limits()          # validate against the live limits
-        dlg = QueueDialog(entries, self.registry, self.per_pt.value(), self)
+        # While a scan runs here the scans go to the END of its queue: the
+        # dialog says so on its button (2026-12-04).
+        adding = self.server is None and self._running_here()
+        dlg = QueueDialog(entries, self.registry, self.per_pt.value(), self, adding=adding)
         if dlg.exec() and dlg.run_requested:
-            self.run_queue(dlg.entries())
+            if adding:
+                # If the queue ended while the dialog was open this is refused
+                # (and says so) rather than started as a NEW queue: a queue
+                # that stopped on an error must not be restarted behind the
+                # operator's back.
+                self.add_to_queue(dlg.entries())
+            else:
+                self.run_queue(dlg.entries())
         return dlg
 
     def _load_single(self, fn):
