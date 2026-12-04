@@ -1,0 +1,737 @@
+"""Faraday rotation and ellipticity loops from an MO-spectrometer scan file.
+
+Usage (from scan-core):
+
+    .venv\\Scripts\\python.exe analysis\\mo_faraday.py out\\2026-12-04\\<scan>.nc --plot
+    .venv\\Scripts\\python.exe analysis\\mo_faraday.py <scan>.nc --substrate <GGG>.nc --plot
+
+Writes, next to the scan (or into --out-dir):
+    <stem>_faraday.nc   the loops and the per-loop results (AaltoView opens it)
+    <stem>_faraday.csv  one row per loop: theta_F, eta_F, offsets, slopes, ...
+    <stem>_faraday.png  the loops and theta_F / eta_F vs temperature (--plot)
+
+THE OPTICS (MO spectrometer, December 2026)
+-------------------------------------------
+SuperK -> polariser (horizontal) -> sample -> PEM (axis horizontal, peak
+retardation delta0 = 2 pi * 0.383 waves = 2.405 rad, where J0(delta0) = 0)
+-> lambda/2 Fresnel rhomb (turns the polarisation by 45 deg, so the Wollaston
+analyses at 45 deg to the PEM axis) -> Wollaston -> balanced detector.
+
+For a small rotation theta and ellipticity eta the field after the sample is
+E ~ (1, theta + i eta). The PEM delays the vertical part by
+delta(t) = delta0 sin(w t), and the balanced detector gives
+
+    difference / sum = 2 theta cos(delta) - 2 eta sin(delta)
+
+With cos(delta) = J0 + 2 J2 cos(2wt) + ... and sin(delta) = 2 J1 sin(wt) + ...
+and J0 = 0:
+
+    2f amplitude / sum = 4 J2 theta     -> SR830 on harmonic 2 (rotation)
+    1f amplitude / sum = 4 J1 eta       -> Signaloc on 1f      (ellipticity)
+
+A lock-in reports the RMS of its component, amplitude / sqrt(2), so
+
+    theta = sqrt(2) V_2f / (4 J2 V_sum)
+    eta   = sqrt(2) V_1f / (4 J1 V_sum)
+
+V_sum is the detector's sum (DC) output, read on the SR830's AUX IN 1.
+
+WHAT IS NOT YET CALIBRATED
+--------------------------
+These are the gain of the detector's difference output relative to its sum
+output, each lock-in's own scale (the Signaloc's "gain" setting is not yet
+understood), and the overall sign (which Wollaston port is "+", and the
+lock-in phase convention). All of them sit in --cal-theta and --cal-eta.
+Both default to 1, and the output says calibrated = 0 until you set them.
+To calibrate the rotation, rotate the polariser by a known +-0.5 deg and read
+the change of theta.
+
+THE STEPS
+---------
+1. Dark: subtract the recipe's dark point (the "*_dark" scalars) from X, Y and
+   AUX1. A file without darks gets 0 and a note.
+2. Signal axis: a lock-in phase is never perfect, so the field-dependent part
+   of (X, Y) lies along some angle phi. phi is the principal axis of the
+   (X, Y) cloud with each loop's mean removed, and the signal is
+   V = X cos(phi) + Y sin(phi). phi is folded into (-90, 90] deg, so the sign
+   follows X. Keep the lock-in phase so the signal sits in X, or the sign may
+   flip between files (a warning is printed when |phi| > 60 deg). Override it
+   with --phase-sr830 / --phase-signaloc.
+3. Normalise: divide by V_sum as above (points with |V_sum| < --min-sum,
+   i.e. no light, become NaN). This is "theta_raw" / "eta_raw" in degrees.
+4. Substrate (optional, --substrate GGG.nc): the GGG substrate is
+   paramagnetic, so it adds a rotation linear in B. The bare-GGG file goes
+   through steps 1-3, a straight line is fitted to each of its loops, and the
+   slope is subtracted from the sample at the same wavelength (interpolated)
+   and temperature (interpolated, if the GGG file has a temperature axis).
+   GGG is a Curie paramagnet, so its slope grows about as 1/(T - theta_CW)
+   on cooling (about 40x from 300 K to 5 K). A slope measured at one
+   temperature is only applied elsewhere with --substrate-cw THETA_CW
+   (GGG: about -2 K); otherwise those loops are left uncorrected and marked
+   substrate_used = 0.
+5. Offset and saturation: on the high-field points
+   (|B| >= --sat-frac * max|B|), fit  y = offset + y_F * sign(B)
+   (+ slope * B with --fit-slope, for a background with no substrate file).
+   y_F is the saturation value: theta_F = [theta(+B_sat) - theta(-B_sat)]/2.
+   The output loop is y - offset - slope*B, and "*_loop" is that divided by
+   y_F (-1 .. +1, to compare loop shapes).
+
+B is the measured field (gm08.field, mT). Without a gaussmeter the scan's
+field axis (Kepco volts) is used and the units say so.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import warnings
+from dataclasses import dataclass, field as dc_field
+from pathlib import Path
+
+import numpy as np
+import xarray as xr
+
+# ---- the channels of the MO spectrometer (service.variable names) ---------
+ROT_X, ROT_Y = "sr830_T.x", "sr830_T.y"          # 2f: rotation
+ELL_X, ELL_Y = "signaloc_T.x", "signaloc_T.y"    # 1f: ellipticity
+SUM = "sr830_T.aux1"                              # detector sum (DC) output
+FIELD = "gm08.field"                              # measured field, mT
+TEMP = "ls331.temperature_a"                      # measured sample temperature, K
+PEM_SNAPSHOT = "snapshot_pem100_T"
+
+RETARDATION_WAVES_DEFAULT = 0.383                 # J0 = 0: the PEM setting used
+
+
+def bessel_j(n: int, x: float) -> float:
+    """J_n(x) from its power series (exact to ~1e-15 for x ~ 2.4; no scipy)."""
+    return float(sum((-1) ** k / (math.factorial(k) * math.factorial(k + n))
+                     * (x / 2.0) ** (2 * k + n) for k in range(40)))
+
+
+@dataclass
+class Settings:
+    cal_theta: float = 1.0          # multiplies theta (gain ratio, scale, sign)
+    cal_eta: float = 1.0            # multiplies eta
+    retardation_waves: float | None = None   # None: the PEM snapshot, else 0.383
+    sat_frac: float = 0.8           # "saturated" = |B| >= sat_frac * max|B|
+    fit_slope: bool = False         # also fit a linear background on the branches
+    min_sum_v: float = 1e-3         # |V_sum| below this = no light -> NaN
+    phase_sr830_deg: float | None = None     # signal axis overrides (deg in X-Y)
+    phase_signaloc_deg: float | None = None
+    field_dim: str | None = None    # None: guessed (see field_dim_of)
+    wavelength_nm: float | None = None       # for a file with no wavelength axis
+    substrate_cw_k: float | None = None      # Curie-Weiss theta to scale the GGG
+    substrate_scale: float = 1.0    # GGG reference thickness -> sample substrate
+    wavelength_tol_nm: float = 1.0
+    temperature_tol_k: float = 3.0
+    notes: list = dc_field(default_factory=list)
+
+    def note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
+            print("note: " + text)
+
+
+# ---- reading the file -------------------------------------------------------
+
+def field_dim_of(ds: xr.Dataset, s: Settings) -> str:
+    """The sweep dimension of the magnet: --field-dim, a dim called "field",
+    the dim the recipe swept a kepco variable along, or the last dim."""
+    if s.field_dim:
+        return s.field_dim
+    dims = list(ds["sr830_T.x"].dims) if ROT_X in ds else list(ds.sizes)
+    if "field" in dims:
+        return "field"
+    for d in dims:
+        if d.startswith("kepco"):
+            return d
+    try:
+        for ax in json.loads(ds.attrs.get("recipe_json", "{}")).get("axes", []):
+            if str(ax.get("param", "")).startswith("kepco") and ax.get("name") in dims:
+                return ax["name"]
+    except ValueError:
+        pass
+    return dims[-1]
+
+
+def _dim_like(dims, word: str):
+    for d in dims:
+        if word in d:
+            return d
+    return None
+
+
+def _dark(ds: xr.Dataset, name: str, s: Settings) -> float:
+    key = name + "_dark"
+    if key in ds:
+        return float(np.ravel(ds[key].values)[0])
+    s.note(f"no {key} in the file: no dark correction for {name}")
+    return 0.0
+
+
+def _snapshot_status(ds: xr.Dataset, key: str) -> dict:
+    try:
+        return json.loads(ds.attrs.get(key, "{}")).get("status", {}) or {}
+    except ValueError:
+        return {}
+
+
+def retardation_waves(ds: xr.Dataset, s: Settings) -> float:
+    if s.retardation_waves is not None:
+        return s.retardation_waves
+    st = _snapshot_status(ds, PEM_SNAPSHOT)
+    for k in ("retardation_target_waves", "retardation_waves"):
+        if st.get(k) is not None:
+            return float(st[k])
+    s.note(f"no PEM snapshot: assuming {RETARDATION_WAVES_DEFAULT} waves")
+    return RETARDATION_WAVES_DEFAULT
+
+
+def fixed_wavelength(ds: xr.Dataset, s: Settings) -> float:
+    """The wavelength of a file with no wavelength axis: --wavelength, the
+    single superk.wavelength_1 the recipe's hooks set, or the PEM snapshot."""
+    if s.wavelength_nm is not None:
+        return s.wavelength_nm
+    found = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if k == "superk.wavelength_1" and isinstance(v, (int, float)):
+                    found.add(float(v))
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    try:
+        r = json.loads(ds.attrs.get("recipe_json", "{}"))
+        walk(r.get("hooks", []))
+        walk(r.get("fixed", {}))
+    except ValueError:
+        pass
+    if len(found) == 1:
+        return found.pop()
+    wl = _snapshot_status(ds, PEM_SNAPSHOT).get("wavelength_nm")
+    if wl is not None:
+        s.note(f"wavelength taken from the PEM snapshot: {wl} nm")
+        return float(wl)
+    s.note("wavelength unknown (pass --wavelength)")
+    return float("nan")
+
+
+def signal_axis_deg(x: np.ndarray, y: np.ndarray) -> float:
+    """Angle (deg) of the field-dependent signal in the lock-in's X-Y plane:
+    the principal axis of the points with each loop's mean removed, folded
+    into (-90, 90] so that the projection keeps the sign of X."""
+    with warnings.catch_warnings():           # loops not yet measured: all NaN
+        warnings.simplefilter("ignore", RuntimeWarning)
+        dx = x - np.nanmean(x, axis=-1, keepdims=True)
+        dy = y - np.nanmean(y, axis=-1, keepdims=True)
+    ok = np.isfinite(dx) & np.isfinite(dy)
+    if ok.sum() < 3:
+        return 0.0
+    _, vec = np.linalg.eigh(np.cov(np.vstack([dx[ok], dy[ok]])))
+    ang = math.degrees(math.atan2(vec[1, -1], vec[0, -1]))
+    while ang <= -90.0:
+        ang += 180.0
+    while ang > 90.0:
+        ang -= 180.0
+    return ang
+
+
+def _project(ds, xname, yname, outer, fdim, override, label, s):
+    """Dark-corrected lock-in signal projected onto its signal axis."""
+    x = ds[xname].transpose(*outer, fdim).values.astype(float) - _dark(ds, xname, s)
+    if yname in ds:
+        y = ds[yname].transpose(*outer, fdim).values.astype(float) - _dark(ds, yname, s)
+    else:
+        y = np.zeros_like(x)
+    phi = override if override is not None else signal_axis_deg(x, y)
+    if abs(phi) > 60.0 and override is None:
+        s.note(f"{label}: the signal is mostly in Y (axis {phi:.1f} deg); its sign "
+               "follows the fold to (-90, 90]. Put it in X with the lock-in phase "
+               "(or fix it with --phase-" + label + ") to keep the sign the same "
+               "across files")
+    r = math.radians(phi)
+    return x * math.cos(r) + y * math.sin(r), phi
+
+
+@dataclass
+class Normalised:
+    """theta_raw / eta_raw in degrees, shape (outer..., field)."""
+    outer: list
+    fdim: str
+    B: np.ndarray
+    B_units: str
+    V_sum: np.ndarray
+    theta: np.ndarray
+    eta: np.ndarray
+    wavelength: np.ndarray          # nm, shape (outer...)
+    temperature: np.ndarray         # K, shape (outer...)
+    attrs: dict
+
+
+def normalise(ds: xr.Dataset, s: Settings) -> Normalised:
+    fdim = field_dim_of(ds, s)
+    dims = list(ds[ROT_X].dims)
+    outer = [d for d in dims if d != fdim]
+    shape_outer = tuple(ds.sizes[d] for d in outer)
+
+    def arr(name):
+        return ds[name].transpose(*outer, fdim).values.astype(float)
+
+    # field: measured, or the swept coordinate
+    if FIELD in ds:
+        B, B_units = arr(FIELD), "mT"
+    else:
+        B = np.broadcast_to(ds[fdim].values.astype(float),
+                            shape_outer + (ds.sizes[fdim],)).copy()
+        B_units = str(ds[fdim].attrs.get("units", "V (Kepco setpoint)"))
+        s.note(f"no {FIELD}: B is the swept axis '{fdim}' in {B_units}")
+
+    v_sum = np.abs(arr(SUM) - _dark(ds, SUM, s))
+    v_sum[v_sum < s.min_sum_v] = np.nan
+
+    v2f, phi_rot = _project(ds, ROT_X, ROT_Y, outer, fdim, s.phase_sr830_deg, "sr830", s)
+    v1f, phi_ell = _project(ds, ELL_X, ELL_Y, outer, fdim, s.phase_signaloc_deg,
+                            "signaloc", s)
+
+    waves = retardation_waves(ds, s)
+    delta0 = 2.0 * math.pi * waves
+    j1, j2 = bessel_j(1, delta0), bessel_j(2, delta0)
+    theta = s.cal_theta * math.sqrt(2.0) * v2f / (4.0 * j2 * v_sum)
+    eta = s.cal_eta * math.sqrt(2.0) * v1f / (4.0 * j1 * v_sum)
+
+    # wavelength and temperature of every loop
+    wdim = _dim_like(outer, "wavelength")
+    if wdim is not None:
+        wl = ds[wdim].values.astype(float)
+        wavelength = np.broadcast_to(
+            wl.reshape([-1 if d == wdim else 1 for d in outer]), shape_outer).copy()
+    else:
+        wavelength = np.full(shape_outer, fixed_wavelength(ds, s))
+    if TEMP in ds:
+        with warnings.catch_warnings():       # loops not yet measured: all NaN
+            warnings.simplefilter("ignore", RuntimeWarning)
+            temperature = np.nanmean(arr(TEMP), axis=-1)
+    else:
+        tdim = _dim_like(outer, "temperature") or _dim_like(outer, "setpoint")
+        if tdim is not None:
+            tv = ds[tdim].values.astype(float)
+            temperature = np.broadcast_to(
+                tv.reshape([-1 if d == tdim else 1 for d in outer]), shape_outer).copy()
+        else:
+            temperature = np.full(shape_outer, np.nan)
+    temperature = np.asarray(temperature, float).reshape(shape_outer)
+
+    attrs = {
+        "pem_retardation_waves": waves, "pem_delta0_rad": delta0,
+        "J1": j1, "J2": j2,
+        "signal_axis_sr830_deg": phi_rot, "signal_axis_signaloc_deg": phi_ell,
+    }
+    for name in (ROT_X, ROT_Y, ELL_X, ELL_Y, SUM):
+        if name + "_dark" in ds:
+            attrs["dark_" + name] = float(np.ravel(ds[name + "_dark"].values)[0])
+    return Normalised(outer, fdim, B, B_units, v_sum,
+                      np.degrees(theta), np.degrees(eta),
+                      wavelength, temperature, attrs)
+
+
+# ---- fits -------------------------------------------------------------------
+
+def saturation_fit(B, y, sat_frac=0.8, fit_slope=False):
+    """Fit y = offset + y_F*sign(B) [+ slope*B] on the saturated points.
+
+    Returns (offset, y_F, slope, n_pos, n_neg); NaN when either side has no
+    saturated point (e.g. a loop that is still being measured)."""
+    B = np.asarray(B, float)
+    y = np.asarray(y, float)
+    ok = np.isfinite(B) & np.isfinite(y)
+    nan = float("nan")
+    if not ok.any():
+        return nan, nan, 0.0, 0, 0
+    cut = sat_frac * np.max(np.abs(B[ok]))
+    hi = ok & (np.abs(B) >= cut) & (B != 0)
+    n_pos, n_neg = int((hi & (B > 0)).sum()), int((hi & (B < 0)).sum())
+    if n_pos == 0 or n_neg == 0:
+        return nan, nan, 0.0, n_pos, n_neg
+    cols = [np.ones(hi.sum()), np.sign(B[hi])]
+    if fit_slope:
+        cols.append(B[hi])
+    A = np.column_stack(cols)
+    if np.linalg.matrix_rank(A) < A.shape[1]:   # one |B| per side: no slope
+        A = A[:, :2]
+    coef = np.linalg.lstsq(A, y[hi], rcond=None)[0]
+    slope = float(coef[2]) if coef.size > 2 else 0.0
+    return float(coef[0]), float(coef[1]), slope, n_pos, n_neg
+
+
+def line_slope(B, y) -> float:
+    """Slope of a straight line through a whole loop (the bare substrate)."""
+    ok = np.isfinite(B) & np.isfinite(y)
+    if ok.sum() < 2 or np.ptp(B[ok]) == 0:
+        return float("nan")
+    return float(np.polyfit(B[ok], y[ok], 1)[0])
+
+
+def _interp_nan(x, xp, fp, tol):
+    """np.interp, but NaN outside [min - tol, max + tol] and NaN-safe."""
+    xp, fp = np.asarray(xp, float), np.asarray(fp, float)
+    good = np.isfinite(xp) & np.isfinite(fp)
+    xp, fp = xp[good], fp[good]
+    if xp.size == 0 or not np.isfinite(x):
+        return float("nan")
+    order = np.argsort(xp)
+    xp, fp = xp[order], fp[order]
+    if x < xp[0] - tol or x > xp[-1] + tol:
+        return float("nan")
+    return float(np.interp(x, xp, fp))
+
+
+@dataclass
+class Substrate:
+    """Slopes (deg/mT) of the bare substrate on a (temperature, wavelength) grid."""
+    temperatures: np.ndarray        # K, sorted
+    wavelengths: np.ndarray         # nm, sorted
+    theta_slope: np.ndarray         # (n_T, n_wl)
+    eta_slope: np.ndarray
+    source: str = ""
+
+    def slopes_at(self, wl, T, s: Settings):
+        """(theta_slope, eta_slope, used) for a loop at wl nm and T K."""
+        def along_wl(table_row):
+            return _interp_nan(wl, self.wavelengths, table_row, s.wavelength_tol_nm)
+
+        if self.temperatures.size > 1:
+            th = [along_wl(self.theta_slope[i]) for i in range(self.temperatures.size)]
+            et = [along_wl(self.eta_slope[i]) for i in range(self.temperatures.size)]
+            th = _interp_nan(T, self.temperatures, th, s.temperature_tol_k)
+            et = _interp_nan(T, self.temperatures, et, s.temperature_tol_k)
+        else:
+            th, et = along_wl(self.theta_slope[0]), along_wl(self.eta_slope[0])
+            T0 = float(self.temperatures[0])
+            if np.isfinite(T0) and np.isfinite(T) and abs(T - T0) > s.temperature_tol_k:
+                if s.substrate_cw_k is None:
+                    return 0.0, 0.0, False
+                # Curie-Weiss: the paramagnetic rotation goes as 1/(T - theta_CW)
+                k = (T0 - s.substrate_cw_k) / (T - s.substrate_cw_k)
+                th, et = th * k, et * k
+        if not (np.isfinite(th) and np.isfinite(et)):
+            return 0.0, 0.0, False
+        return th * s.substrate_scale, et * s.substrate_scale, True
+
+
+def substrate_from(ds: xr.Dataset, s: Settings) -> Substrate:
+    """Normalise a bare-substrate scan and fit a line to every loop."""
+    sub_settings = Settings(**{**s.__dict__, "phase_sr830_deg": None,
+                               "phase_signaloc_deg": None, "field_dim": None,
+                               "wavelength_nm": None, "notes": []})
+    n = normalise(ds, sub_settings)
+    for t in sub_settings.notes:
+        s.note("substrate: " + t)
+    shape = n.theta.shape[:-1]
+    th = np.full(shape, np.nan)
+    et = np.full(shape, np.nan)
+    for idx in np.ndindex(shape):
+        th[idx] = line_slope(n.B[idx], n.theta[idx])
+        et[idx] = line_slope(n.B[idx], n.eta[idx])
+    # collapse to a (temperature, wavelength) grid: round the values so that
+    # loops at the same setpoint share a cell, then average repeats
+    Tr = np.round(n.temperature, 0).ravel()
+    Wr = np.round(n.wavelength, 1).ravel()
+    Ts = np.unique(Tr[np.isfinite(Tr)]) if np.isfinite(Tr).any() else np.array([np.nan])
+    Ws = np.unique(Wr[np.isfinite(Wr)]) if np.isfinite(Wr).any() else np.array([np.nan])
+    gt = np.full((Ts.size, Ws.size), np.nan)
+    ge = np.full((Ts.size, Ws.size), np.nan)
+    for i, T in enumerate(Ts):
+        for j, W in enumerate(Ws):
+            sel = ((Tr == T) | (np.isnan(T) & np.isnan(Tr))) & \
+                  ((Wr == W) | (np.isnan(W) & np.isnan(Wr)))
+            if sel.any():
+                with np.errstate(all="ignore"):
+                    gt[i, j] = np.nanmean(th.ravel()[sel])
+                    ge[i, j] = np.nanmean(et.ravel()[sel])
+    return Substrate(Ts, Ws, gt, ge, source=str(ds.attrs.get("name", "")))
+
+
+# ---- the analysis -----------------------------------------------------------
+
+def analyse(ds: xr.Dataset, s: Settings | None = None,
+            substrate: Substrate | None = None) -> xr.Dataset:
+    s = s or Settings()
+    n = normalise(ds, s)
+    shape = n.theta.shape[:-1]
+    per = {k: np.full(shape, np.nan) for k in (
+        "theta_F_deg", "eta_F_deg", "theta_offset_deg", "eta_offset_deg",
+        "theta_slope_deg_per_unit", "eta_slope_deg_per_unit",
+        "substrate_theta_slope", "substrate_eta_slope")}
+    per["n_sat_pos"] = np.zeros(shape, int)
+    per["n_sat_neg"] = np.zeros(shape, int)
+    per["substrate_used"] = np.zeros(shape, int)
+    theta = np.full_like(n.theta, np.nan)
+    eta = np.full_like(n.eta, np.nan)
+    skipped = []
+
+    for idx in np.ndindex(shape):
+        B = n.B[idx]
+        th_sub = et_sub = 0.0
+        if substrate is not None:
+            th_sub, et_sub, used = substrate.slopes_at(
+                float(n.wavelength[idx]), float(n.temperature[idx]), s)
+            per["substrate_used"][idx] = int(used)
+            if not used and np.isfinite(n.theta[idx]).any():
+                skipped.append((float(n.wavelength[idx]), float(n.temperature[idx])))
+        per["substrate_theta_slope"][idx] = th_sub
+        per["substrate_eta_slope"][idx] = et_sub
+        for name, raw, sub_slope, out in (("theta", n.theta[idx], th_sub, theta),
+                                          ("eta", n.eta[idx], et_sub, eta)):
+            y = raw - sub_slope * B
+            off, yF, slope, npos, nneg = saturation_fit(B, y, s.sat_frac, s.fit_slope)
+            per[f"{name}_F_deg"][idx] = yF
+            per[f"{name}_offset_deg"][idx] = off
+            per[f"{name}_slope_deg_per_unit"][idx] = sub_slope + slope
+            per["n_sat_pos"][idx], per["n_sat_neg"][idx] = npos, nneg
+            out[idx] = y - off - slope * B
+    if skipped:
+        s.note(f"substrate: no slope for {len(skipped)} loop(s) (wavelength or "
+               f"temperature outside the substrate file; the first: "
+               f"{skipped[0][0]:g} nm, {skipped[0][1]:.1f} K). Left uncorrected "
+               "(substrate_used = 0); for one GGG temperature pass --substrate-cw")
+
+    dims = n.outer + [n.fdim]
+    coords = {d: ds[d] for d in n.outer if d in ds.coords}
+    coords[n.fdim] = ds[n.fdim]
+    for c in ds.coords:
+        if c not in coords and set(ds[c].dims) <= set(dims) and ds[c].dims:
+            coords[c] = ds[c]
+    out = xr.Dataset(coords=coords)
+    u = n.B_units
+
+    def put(name, data, d, units, help_):
+        out[name] = (d, data)
+        out[name].attrs.update(units=units, help=help_)
+
+    with np.errstate(all="ignore"):
+        loop_t = theta / per["theta_F_deg"][..., None]
+        loop_e = eta / per["eta_F_deg"][..., None]
+    put("B", n.B, dims, u, "measured field at each point (gm08.field)")
+    put("V_sum", n.V_sum, dims, "V", "detector sum output minus dark (light intensity)")
+    put("theta_raw_deg", n.theta, dims, "deg",
+        "rotation, normalised to the intensity, before offset/background removal")
+    put("eta_raw_deg", n.eta, dims, "deg",
+        "ellipticity, normalised to the intensity, before offset/background removal")
+    put("theta_deg", theta, dims, "deg", "rotation loop: offset and linear background removed")
+    put("eta_deg", eta, dims, "deg", "ellipticity loop: offset and linear background removed")
+    put("theta_loop", loop_t, dims, "1", "rotation loop divided by its saturation value")
+    put("eta_loop", loop_e, dims, "1", "ellipticity loop divided by its saturation value")
+    o = n.outer
+    put("wavelength_nm", n.wavelength, o, "nm", "wavelength of the loop")
+    put("temperature_K", n.temperature, o, "K", "mean measured temperature over the loop")
+    put("theta_F_deg", per["theta_F_deg"], o, "deg",
+        "saturation rotation [theta(+B_sat) - theta(-B_sat)]/2")
+    put("eta_F_deg", per["eta_F_deg"], o, "deg",
+        "saturation ellipticity [eta(+B_sat) - eta(-B_sat)]/2")
+    put("theta_offset_deg", per["theta_offset_deg"], o, "deg", "field-independent rotation offset removed")
+    put("eta_offset_deg", per["eta_offset_deg"], o, "deg", "field-independent ellipticity offset removed")
+    put("theta_slope_deg_per_unit", per["theta_slope_deg_per_unit"], o, f"deg/{u}",
+        "linear background removed from the rotation (substrate + fitted)")
+    put("eta_slope_deg_per_unit", per["eta_slope_deg_per_unit"], o, f"deg/{u}",
+        "linear background removed from the ellipticity (substrate + fitted)")
+    put("substrate_theta_slope", per["substrate_theta_slope"], o, f"deg/{u}",
+        "rotation slope of the bare substrate applied to this loop")
+    put("substrate_eta_slope", per["substrate_eta_slope"], o, f"deg/{u}",
+        "ellipticity slope of the bare substrate applied to this loop")
+    put("substrate_used", per["substrate_used"], o, "1", "1 = a substrate slope was subtracted")
+    put("n_sat_pos", per["n_sat_pos"], o, "1", "saturated points at +B used in the fit")
+    put("n_sat_neg", per["n_sat_neg"], o, "1", "saturated points at -B used in the fit")
+
+    calibrated = not (s.cal_theta == 1.0 and s.cal_eta == 1.0)
+    out.attrs.update(n.attrs)
+    out.attrs.update({
+        "name": f"{ds.attrs.get('name', 'scan')}_faraday",
+        "source_name": str(ds.attrs.get("name", "")),
+        "sample": str(ds.attrs.get("sample", "")),
+        "cal_theta": s.cal_theta, "cal_eta": s.cal_eta,
+        "calibrated": int(calibrated),
+        "sat_frac": s.sat_frac, "fit_slope": int(s.fit_slope),
+        "substrate": substrate.source if substrate is not None else "",
+        "substrate_scale": s.substrate_scale,
+        "substrate_cw_K": s.substrate_cw_k if s.substrate_cw_k is not None else "",
+        "notes": "\n".join(s.notes),
+        "comment": ("theta = sqrt2 V2f/(4 J2 Vsum), eta = sqrt2 V1f/(4 J1 Vsum), times "
+                    "cal_theta / cal_eta" + ("" if calibrated else
+                                             " -- NOT CALIBRATED (cal = 1)")),
+    })
+    return out
+
+
+# ---- output -----------------------------------------------------------------
+
+PER_LOOP = ["wavelength_nm", "temperature_K", "theta_F_deg", "eta_F_deg",
+            "theta_offset_deg", "eta_offset_deg", "theta_slope_deg_per_unit",
+            "eta_slope_deg_per_unit", "substrate_used", "n_sat_pos", "n_sat_neg"]
+
+
+def write_csv(out: xr.Dataset, path: Path) -> None:
+    outer = list(out["theta_F_deg"].dims)
+    shape = out["theta_F_deg"].shape
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(",".join(outer + PER_LOOP) + "\n")
+        for idx in np.ndindex(shape):
+            vals = [str(out[d].values[i]) for d, i in zip(outer, idx)]
+            vals += [f"{float(out[k].values[idx]):.6g}" for k in PER_LOOP]
+            f.write(",".join(vals) + "\n")
+
+
+# the ordinal blue ramp (dataviz reference palette, steps 250..700): one hue,
+# light -> dark, every step clears 2:1 on a white page
+RAMP = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"]
+
+
+def _ramp_colour(i, n):
+    if n <= 1:
+        return RAMP[3]
+    return RAMP[round(i * (len(RAMP) - 1) / (n - 1))]
+
+
+def _broken(B, y, seg):
+    """Insert NaN where the field segment changes, so the line from the end
+    of the coarse loop (-B_max) to the start of the fine loop is not drawn."""
+    if seg is None:
+        return B, y
+    cut = np.nonzero(np.diff(seg) != 0)[0] + 1
+    return np.insert(B.astype(float), cut, np.nan), np.insert(y.astype(float), cut, np.nan)
+
+
+def plot(out: xr.Dataset, path: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    outer = list(out["theta_F_deg"].dims)
+    fdim = [d for d in out["theta_deg"].dims if d not in outer][0]
+    tdim = _dim_like(outer, "temperature")
+    wdim = _dim_like(outer, "wavelength")
+    th = out["theta_deg"].transpose(*outer, fdim).values
+    et = out["eta_deg"].transpose(*outer, fdim).values
+    B = out["B"].transpose(*outer, fdim).values
+    keep = [i for i in np.ndindex(th.shape[:-1]) if np.isfinite(th[i]).any()]
+    if not keep:
+        print("nothing measured yet: no plot")
+        return
+    wls = sorted({i[outer.index(wdim)] for i in keep}) if wdim else [None]
+    ts = sorted({i[outer.index(tdim)] for i in keep}) if tdim else [None]
+    ncol = len(wls)
+    fig, axes = plt.subplots(3, ncol, figsize=(max(6.0, 3.2 * ncol + 1.5), 10.0), squeeze=False)
+    unit = out["B"].attrs.get("units", "")
+    segc = fdim + "_segment"
+    seg = out[segc].values if segc in out.coords else None
+    for c, w in enumerate(wls):
+        for r, (data, lab) in enumerate(((th, "theta (deg)"), (et, "eta (deg)"))):
+            ax = axes[r, c]
+            for i in keep:
+                if wdim and i[outer.index(wdim)] != w:
+                    continue
+                k = ts.index(i[outer.index(tdim)]) if tdim else 0
+                T = float(out["temperature_K"].values[i])
+                ax.plot(*_broken(B[i], data[i], seg), "-", lw=1.5, marker="o", ms=3,
+                        color=_ramp_colour(len(ts) - 1 - k, len(ts)),
+                        label=f"{T:.0f} K" if np.isfinite(T) else "")
+            ax.axhline(0, color="#c8c8c8", lw=0.8, zorder=0)
+            ax.axvline(0, color="#c8c8c8", lw=0.8, zorder=0)
+            ax.grid(color="#eeeeee", lw=0.6)
+            if c == 0:
+                ax.set_ylabel(lab)
+            ax.set_xlabel(f"B ({unit})")
+            if w is not None and r == 0:
+                ax.set_title(f"{float(out[wdim].values[w]):g} nm")
+        axes[0, c].legend(fontsize=7, frameon=False)
+    # bottom row: saturation values vs temperature (one panel per wavelength)
+    for c, w in enumerate(wls):
+        ax = axes[2, c]
+        sel = [i for i in keep if not wdim or i[outer.index(wdim)] == w]
+        T = np.array([out["temperature_K"].values[i] for i in sel])
+        o = np.argsort(T)
+        for key, col, lab in (("theta_F_deg", "#257de0", "theta_F"),
+                              ("eta_F_deg", "#f47230", "eta_F")):
+            v = np.array([out[key].values[i] for i in sel])
+            ax.plot(T[o], v[o], "-o", lw=1.5, ms=4, color=col, label=lab)
+        ax.axhline(0, color="#c8c8c8", lw=0.8, zorder=0)
+        ax.grid(color="#eeeeee", lw=0.6)
+        ax.set_xlabel("T (K)")
+        if c == 0:
+            ax.set_ylabel("saturation value (deg)")
+        ax.legend(fontsize=7, frameon=False)
+    cal = "" if out.attrs.get("calibrated") else "  [NOT CALIBRATED]"
+    fig.suptitle(f"{out.attrs.get('sample', '')}{cal}\n{out.attrs.get('source_name', '')}",
+                 fontsize=10)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("scan", type=Path, help="the MO scan file (.nc)")
+    p.add_argument("--substrate", type=Path, help="bare-substrate (GGG) scan file (.nc)")
+    p.add_argument("--substrate-cw", type=float, default=None, metavar="THETA_CW_K",
+                   help="scale a one-temperature substrate slope by Curie-Weiss "
+                        "(T0 - theta)/(T - theta); GGG ~ -2 K")
+    p.add_argument("--substrate-scale", type=float, default=1.0,
+                   help="sample-substrate thickness / reference thickness (default 1)")
+    p.add_argument("--cal-theta", type=float, default=1.0, help="rotation calibration factor")
+    p.add_argument("--cal-eta", type=float, default=1.0, help="ellipticity calibration factor")
+    p.add_argument("--retardation", type=float, default=None,
+                   help="PEM peak retardation in waves (default: from the file, else 0.383)")
+    p.add_argument("--sat-frac", type=float, default=0.8,
+                   help="saturated = |B| >= this fraction of max|B| (default 0.8)")
+    p.add_argument("--fit-slope", action="store_true",
+                   help="also fit a linear background on the saturated branches")
+    p.add_argument("--min-sum", type=float, default=1e-3,
+                   help="|V_sum| below this (V) counts as no light (default 1 mV)")
+    p.add_argument("--phase-sr830", type=float, default=None,
+                   help="signal axis of the SR830 in deg (default: found from the data)")
+    p.add_argument("--phase-signaloc", type=float, default=None,
+                   help="signal axis of the Signaloc in deg (default: found from the data)")
+    p.add_argument("--field-dim", default=None, help="name of the field sweep dimension")
+    p.add_argument("--wavelength", type=float, default=None,
+                   help="wavelength (nm) of a scan with no wavelength axis")
+    p.add_argument("--out-dir", type=Path, default=None, help="default: next to the scan")
+    p.add_argument("--plot", action="store_true", help="also write a .png")
+    a = p.parse_args(argv)
+
+    s = Settings(cal_theta=a.cal_theta, cal_eta=a.cal_eta, retardation_waves=a.retardation,
+                 sat_frac=a.sat_frac, fit_slope=a.fit_slope, min_sum_v=a.min_sum,
+                 phase_sr830_deg=a.phase_sr830, phase_signaloc_deg=a.phase_signaloc,
+                 field_dim=a.field_dim, wavelength_nm=a.wavelength,
+                 substrate_cw_k=a.substrate_cw, substrate_scale=a.substrate_scale)
+    # load_dataset reads it all and closes the file: the scan may still be
+    # writing to it
+    ds = xr.load_dataset(a.scan)
+    sub = substrate_from(xr.load_dataset(a.substrate), s) if a.substrate else None
+    out = analyse(ds, s, sub)
+
+    folder = a.out_dir or a.scan.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = a.scan.stem + "_faraday"
+    out.to_netcdf(folder / f"{stem}.nc", engine="h5netcdf")
+    write_csv(out, folder / f"{stem}.csv")
+    print(f"J1 = {out.attrs['J1']:.4f}, J2 = {out.attrs['J2']:.4f} "
+          f"(PEM {out.attrs['pem_retardation_waves']} waves)")
+    print(f"signal axis: SR830 {out.attrs['signal_axis_sr830_deg']:.1f} deg, "
+          f"Signaloc {out.attrs['signal_axis_signaloc_deg']:.1f} deg")
+    if sub is not None:
+        print(f"substrate grid: T {sub.temperatures} K, wavelengths {sub.wavelengths} nm")
+    print(f"wrote {folder / (stem + '.nc')} and .csv")
+    if a.plot:
+        plot(out, folder / f"{stem}.png")
+        print(f"wrote {folder / (stem + '.png')}")
+    if not out.attrs["calibrated"]:
+        print("NOT CALIBRATED: --cal-theta / --cal-eta are 1")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
