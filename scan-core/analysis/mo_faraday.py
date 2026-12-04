@@ -456,10 +456,35 @@ def substrate_from(ds: xr.Dataset, s: Settings) -> Substrate:
     return Substrate(Ts, Ws, gt, ge, source=str(ds.attrs.get("name", "")))
 
 
+# ---- calibration (from analysis/mo_calibrate.py) ------------------------------
+
+def apply_calibration(s: Settings, path) -> dict:
+    """Read mo_calibrate.py's file: its cal_theta / cal_eta go into `s` (where
+    the file has them), and the return value is {wavelength_nm: V_sum per W
+    of light on the detector}, for the light in mW."""
+    with open(path, encoding="utf-8") as f:
+        summary = json.load(f).get("summary", {})
+    if summary.get("cal_theta") is not None:
+        s.cal_theta = float(summary["cal_theta"])
+    if summary.get("cal_eta") is not None:
+        s.cal_eta = float(summary["cal_eta"])
+    for text in summary.get("notes", []):
+        s.note("calibration: " + text)
+    return {float(k): float(v) for k, v in summary.get("sum_V_per_W", {}).items()}
+
+
+def sum_v_per_w_at(table: dict, wl: float) -> float:
+    """V_sum per W at `wl`, interpolated between the calibrated wavelengths
+    (the photodiode responsivity is smooth); NaN outside them."""
+    if not table:
+        return float("nan")
+    return _interp_nan(wl, list(table), list(table.values()), 1.0)
+
+
 # ---- the analysis -----------------------------------------------------------
 
 def analyse(ds: xr.Dataset, s: Settings | None = None,
-            substrate: Substrate | None = None) -> xr.Dataset:
+            substrate: Substrate | None = None, sum_v_per_w: dict | None = None) -> xr.Dataset:
     s = s or Settings()
     n = normalise(ds, s)
     shape = n.theta.shape[:-1]
@@ -518,6 +543,11 @@ def analyse(ds: xr.Dataset, s: Settings | None = None,
         loop_e = eta / per["eta_F_deg"][..., None]
     put("B", n.B, dims, u, "measured field at each point (gm08.field)")
     put("V_sum", n.V_sum, dims, "V", "detector sum output minus dark (light intensity)")
+    if sum_v_per_w:
+        vw = np.vectorize(lambda wl: sum_v_per_w_at(sum_v_per_w, wl))(n.wavelength)
+        with np.errstate(all="ignore"):
+            put("P_detector_mW", n.V_sum / vw[..., None] * 1e3, dims, "mW",
+                "light on the two photodiodes together (V_sum / calibrated V per W)")
     put("theta_raw_deg", n.theta, dims, "deg",
         "rotation, normalised to the intensity, before offset/background removal")
     put("eta_raw_deg", n.eta, dims, "deg",
@@ -681,8 +711,13 @@ def main(argv=None) -> int:
                         "(T0 - theta)/(T - theta); GGG ~ -2 K")
     p.add_argument("--substrate-scale", type=float, default=1.0,
                    help="sample-substrate thickness / reference thickness (default 1)")
-    p.add_argument("--cal-theta", type=float, default=1.0, help="rotation calibration factor")
-    p.add_argument("--cal-eta", type=float, default=1.0, help="ellipticity calibration factor")
+    p.add_argument("--calibration", type=Path, default=None,
+                   help="calibration file from analysis/mo_calibrate.py (cal_theta, "
+                        "cal_eta, and V per W for the light in mW)")
+    p.add_argument("--cal-theta", type=float, default=None,
+                   help="rotation calibration factor (overrides the file; default 1)")
+    p.add_argument("--cal-eta", type=float, default=None,
+                   help="ellipticity calibration factor (overrides the file; default 1)")
     p.add_argument("--retardation", type=float, default=None,
                    help="PEM peak retardation in waves (default: from the file, else 0.383)")
     p.add_argument("--sat-frac", type=float, default=0.8,
@@ -702,16 +737,23 @@ def main(argv=None) -> int:
     p.add_argument("--plot", action="store_true", help="also write a .png")
     a = p.parse_args(argv)
 
-    s = Settings(cal_theta=a.cal_theta, cal_eta=a.cal_eta, retardation_waves=a.retardation,
+    s = Settings(retardation_waves=a.retardation,
                  sat_frac=a.sat_frac, fit_slope=a.fit_slope, min_sum_v=a.min_sum,
                  phase_sr830_deg=a.phase_sr830, phase_signaloc_deg=a.phase_signaloc,
                  field_dim=a.field_dim, wavelength_nm=a.wavelength,
                  substrate_cw_k=a.substrate_cw, substrate_scale=a.substrate_scale)
+    sum_vw = apply_calibration(s, a.calibration) if a.calibration else None
+    if a.cal_theta is not None:          # an explicit factor beats the file
+        s.cal_theta = a.cal_theta
+    if a.cal_eta is not None:
+        s.cal_eta = a.cal_eta
     # load_dataset reads it all and closes the file: the scan may still be
     # writing to it
     ds = xr.load_dataset(a.scan)
     sub = substrate_from(xr.load_dataset(a.substrate), s) if a.substrate else None
-    out = analyse(ds, s, sub)
+    out = analyse(ds, s, sub, sum_vw)
+    if a.calibration:
+        out.attrs["calibration_file"] = str(a.calibration)
 
     folder = a.out_dir or a.scan.parent
     folder.mkdir(parents=True, exist_ok=True)
