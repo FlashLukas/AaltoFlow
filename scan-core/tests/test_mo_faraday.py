@@ -147,3 +147,83 @@ def test_command_line_writes_nc_csv_and_png(tmp_path):
     assert lines[0].startswith("temperature,wavelength,wavelength_nm")
     assert len(lines) == 1 + 4
     assert (tmp_path / "scan_faraday.png").stat().st_size > 0
+
+
+# ---- the eta-theta cross-talk (calibration 2026-12-04) -----------------------
+
+def test_the_eta_crosstalk_is_removed_point_by_point():
+    k = 0.095                                # eta_measured = eta_true + k theta
+    ds = _scan(theta_F=[1.5, -1.0], eta_F=[0.4, 0.2])
+    for n in ("signaloc_T.x", "signaloc_T.y"):
+        # what the 1f would also carry: k times the rotation, on its own axis
+        th = ds["sr830_T.x"] - ds["sr830_T.x_dark"]            # 4 J2 Vs theta / sqrt2
+        ax = math.radians(79.0)
+        ds[n] = ds[n] + k * th * (J1 / J2) * (math.cos(ax) if n.endswith(".x")
+                                              else math.sin(ax))
+    plain = mf.analyse(ds, mf.Settings())
+    assert plain["eta_F_deg"].values[0] == pytest.approx(0.4 + k * 1.5, rel=1e-3)
+    out = mf.analyse(ds, mf.Settings(eta_per_theta=k))
+    np.testing.assert_allclose(out["eta_F_deg"].values, [0.4, 0.2], rtol=1e-3)
+    np.testing.assert_allclose(out["theta_F_deg"].values, [1.5, -1.0], rtol=1e-3)
+    assert out.attrs["eta_per_theta_removed"] == k
+
+
+def test_a_raw_crosstalk_changes_sign_with_opposite_calibration_signs():
+    # the MO rig: cal_theta -0.263, cal_eta +0.263, raw cross-talk -0.095
+    s = mf.Settings(cal_theta=-0.263, cal_eta=0.263, crosstalk_raw=-0.095)
+    assert mf.eta_crosstalk(s) == pytest.approx(+0.095)
+    s.eta_per_theta = 0.0                    # --eta-crosstalk 0: off
+    assert mf.eta_crosstalk(s) == 0.0
+    assert mf.eta_crosstalk(mf.Settings()) == 0.0
+
+
+def test_the_calibration_file_carries_the_crosstalk(tmp_path):
+    f = tmp_path / "cal.json"
+    f.write_text(json.dumps({
+        "summary": {"cal_theta": -0.263, "cal_eta": 0.263},
+        "rotation": {"polariser": {"theta_slope": -3.64, "eta_per_theta": -0.0947}}}),
+        encoding="utf-8")
+    s = mf.Settings()
+    mf.apply_calibration(s, f)
+    assert s.crosstalk_raw == pytest.approx(-0.0947)
+    assert mf.eta_crosstalk(s) == pytest.approx(0.0947)
+    # fitted slopes (mo_calibrate's rotation step) take precedence
+    f.write_text(json.dumps({"rotation": {"polariser": {
+        "theta_slope": -4.0, "eta_slope": 0.4, "eta_per_theta": 9.9}}}), encoding="utf-8")
+    s = mf.Settings()
+    mf.apply_calibration(s, f)
+    assert s.crosstalk_raw == pytest.approx(-0.1)
+
+
+# ---- major and minor loops ---------------------------------------------------------
+
+def _scan_with_minor():
+    """A coarse loop +-270 mT (segments 0, 1) and a fine one +-54 mT (2, 3),
+    on a Kepco axis of +-50 V / +-10 V, as the MO recipes sweep them."""
+    major = _scan(theta_F=[0.5, 0.2], eta_F=[0.1, 0.05])
+    minor = _scan(theta_F=[0.5, 0.2], eta_F=[0.1, 0.05])
+    minor["gm08.field"] = minor["gm08.field"] * 0.2
+    ds = xr.concat([major, minor], dim="field", data_vars="minimal",
+                   coords="minimal", compat="override")
+    volts = np.concatenate([np.linspace(-50, 50, 21), np.linspace(50, -50, 21),
+                            np.linspace(-10, 10, 21), np.linspace(10, -10, 21)])
+    ds = ds.assign_coords(field=volts, field_segment=("field", np.repeat([0, 1, 2, 3], 21)))
+    ds["field"].attrs["units"] = "V"
+    return ds
+
+
+def test_loops_are_grouped_by_size_largest_first():
+    out = mf.analyse(_scan_with_minor(), mf.Settings())
+    assert mf.loop_groups(out) == [(50.0, [0, 1]), (10.0, [2, 3])]
+    # the saturation fit uses the major loop's high-field points only
+    np.testing.assert_allclose(out["theta_F_deg"].values, [0.5, 0.2], rtol=1e-3)
+    assert mf.loop_groups(mf.analyse(_scan(theta_F=[0.5], eta_F=[0.1], temps=(5.0,)),
+                                     mf.Settings())) == []
+
+
+def test_the_minor_loop_gets_its_own_figure(tmp_path):
+    src = tmp_path / "scan.nc"
+    _scan_with_minor().to_netcdf(src)
+    assert mf.main([str(src), "--plot"]) == 0
+    assert (tmp_path / "scan_faraday.png").stat().st_size > 0
+    assert (tmp_path / "scan_faraday_minor.png").stat().st_size > 0

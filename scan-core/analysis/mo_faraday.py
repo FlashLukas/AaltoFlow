@@ -59,6 +59,12 @@ THE STEPS
    with --phase-sr830 / --phase-signaloc.
 3. Normalise: divide by V_sum as above (points with |V_sum| < --min-sum,
    i.e. no light, become NaN). This is "theta_raw" / "eta_raw" in degrees.
+3b. Cross-talk: the 1f (eta) also follows a pure rotation, by k (static
+   birefringence, most likely in the PEM; the calibration's polariser
+   rotation measured -0.095 in raw units on 2026-12-04, which is +0.095 in
+   calibrated units because cal_theta and cal_eta have opposite signs). With
+   a calibration file eta - k*theta is taken out point by point here;
+   --eta-crosstalk K sets k directly (0 = off). See eta_crosstalk().
 4. Substrate (optional, --substrate GGG.nc): the GGG substrate is
    paramagnetic, so it adds a rotation linear in B. The bare-GGG file goes
    through steps 1-3, a straight line is fitted to each of its loops, and the
@@ -124,6 +130,12 @@ class Settings:
     wavelength_nm: float | None = None       # for a file with no wavelength axis
     substrate_cw_k: float | None = None      # Curie-Weiss theta to scale the GGG
     substrate_scale: float = 1.0    # GGG reference thickness -> sample substrate
+    # eta-theta CROSS-TALK (see eta_crosstalk): the measured eta follows a pure
+    # rotation by this much. eta_per_theta is in CALIBRATED deg/deg (the
+    # command line's --eta-crosstalk); crosstalk_raw the same in RAW units, as
+    # the calibration file's polariser rotation measures it.
+    eta_per_theta: float | None = None
+    crosstalk_raw: float | None = None
     wavelength_tol_nm: float = 1.0
     temperature_tol_k: float = 3.0
     notes: list = dc_field(default_factory=list)
@@ -303,6 +315,12 @@ def normalise(ds: xr.Dataset, s: Settings) -> Normalised:
     j1, j2 = bessel_j(1, delta0), bessel_j(2, delta0)
     theta = s.cal_theta * math.sqrt(2.0) * v2f / (4.0 * j2 * v_sum)
     eta = s.cal_eta * math.sqrt(2.0) * v1f / (4.0 * j1 * v_sum)
+    # the 1f follows a pure rotation by k (static birefringence, most likely
+    # in the PEM): eta_measured = eta_true + k * theta. Taken out point by
+    # point, before the offset and saturation fit.
+    k = eta_crosstalk(s)
+    if k:
+        eta = eta - k * theta
 
     # wavelength and temperature of every loop
     wdim = _dim_like(outer, "wavelength")
@@ -330,6 +348,7 @@ def normalise(ds: xr.Dataset, s: Settings) -> Normalised:
         "pem_retardation_waves": waves, "pem_delta0_rad": delta0,
         "J1": j1, "J2": j2,
         "signal_axis_sr830_deg": phi_rot, "signal_axis_signaloc_deg": phi_ell,
+        "eta_per_theta_removed": k,
     }
     for name in (ROT_X, ROT_Y, ELL_X, ELL_Y, SUM):
         if name + "_dark" in ds:
@@ -463,14 +482,46 @@ def apply_calibration(s: Settings, path) -> dict:
     the file has them), and the return value is {wavelength_nm: V_sum per W
     of light on the detector}, for the light in mW."""
     with open(path, encoding="utf-8") as f:
-        summary = json.load(f).get("summary", {})
+        cal = json.load(f)
+    summary = cal.get("summary", {})
     if summary.get("cal_theta") is not None:
         s.cal_theta = float(summary["cal_theta"])
     if summary.get("cal_eta") is not None:
         s.cal_eta = float(summary["cal_eta"])
+    raw = crosstalk_raw_of(cal)
+    if raw is not None:
+        s.crosstalk_raw = raw
     for text in summary.get("notes", []):
         s.note("calibration: " + text)
     return {float(k): float(v) for k, v in summary.get("sum_V_per_W", {}).items()}
+
+
+def crosstalk_raw_of(cal: dict) -> float | None:
+    """The eta-theta cross-talk the polariser rotation measured, in RAW units
+    (d eta_raw / d theta_raw): its fitted slopes (mo_calibrate's rotation
+    step), else an `eta_per_theta` entered with hand-read readings. None when
+    the file has neither."""
+    pol = cal.get("rotation", {}).get("polariser", {})
+    if pol.get("eta_slope") is not None and pol.get("theta_slope"):
+        return float(pol["eta_slope"]) / float(pol["theta_slope"])
+    if pol.get("eta_per_theta") is not None:
+        return float(pol["eta_per_theta"])
+    return None
+
+
+def eta_crosstalk(s: Settings) -> float:
+    """k in eta_measured = eta_true + k * theta, in CALIBRATED deg per deg.
+
+    The calibration measures it in raw units. cal_theta and cal_eta then scale
+    the two sides differently -- and on the MO rig (2026-12-04) with OPPOSITE
+    SIGNS (-0.263 / +0.263), so the raw -0.095 is +0.095 in the calibrated
+    angles. Converting here, after any --cal-theta / --cal-eta override, keeps
+    the two consistent."""
+    if s.eta_per_theta is not None:
+        return float(s.eta_per_theta)
+    if s.crosstalk_raw is not None and s.cal_theta:
+        return float(s.crosstalk_raw) * s.cal_eta / s.cal_theta
+    return 0.0
 
 
 def sum_v_per_w_at(table: dict, wl: float) -> float:
@@ -591,8 +642,10 @@ def analyse(ds: xr.Dataset, s: Settings | None = None,
         "substrate_cw_K": s.substrate_cw_k if s.substrate_cw_k is not None else "",
         "notes": "\n".join(s.notes),
         "comment": ("theta = sqrt2 V2f/(4 J2 Vsum), eta = sqrt2 V1f/(4 J1 Vsum), times "
-                    "cal_theta / cal_eta" + ("" if calibrated else
-                                             " -- NOT CALIBRATED (cal = 1)")),
+                    "cal_theta / cal_eta"
+                    + (f"; eta - {n.attrs['eta_per_theta_removed']:.4f} theta (cross-talk)"
+                       if n.attrs["eta_per_theta_removed"] else "")
+                    + ("" if calibrated else " -- NOT CALIBRATED (cal = 1)")),
     })
     return out
 
@@ -635,7 +688,33 @@ def _broken(B, y, seg):
     return np.insert(B.astype(float), cut, np.nan), np.insert(y.astype(float), cut, np.nan)
 
 
-def plot(out: xr.Dataset, path: Path) -> None:
+def loop_groups(out: xr.Dataset) -> list:
+    """The loops of one field sweep, grouped by size: [(amplitude, [segment,
+    ...]), ...], LARGEST first. A recipe with a coarse loop -A..+A..-A and a
+    fine loop -a..+a..-a gives [(A, [0, 1]), (a, [2, 3])]: the major loop and
+    the minor one. The amplitude is that of the swept axis (Kepco volts on
+    the MO rig). One group (or no segment coordinate) = nothing to split."""
+    outer = list(out["theta_F_deg"].dims)
+    fdim = [d for d in out["theta_deg"].dims if d not in outer][0]
+    segc = fdim + "_segment"
+    if segc not in out.coords:
+        return []
+    seg = out[segc].values
+    x = np.abs(out[fdim].values.astype(float))
+    amp = {}
+    for k in np.unique(seg):
+        a = float(np.nanmax(x[seg == k]))
+        # segments of one loop reach the same end value (to the step size)
+        key = next((b for b in amp if abs(b - a) <= 1e-6 * max(1.0, a)), a)
+        amp.setdefault(key, []).append(int(k))
+    return sorted(amp.items(), key=lambda kv: -kv[0])
+
+
+def plot(out: xr.Dataset, path: Path, segments=None, summary: bool = True,
+         title: str = "") -> None:
+    """The loops (theta, eta) per wavelength, coloured by temperature; with
+    `summary` a third row, theta_F / eta_F vs temperature. `segments` = only
+    these field segments (one loop group of loop_groups), None = all."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -644,9 +723,16 @@ def plot(out: xr.Dataset, path: Path) -> None:
     fdim = [d for d in out["theta_deg"].dims if d not in outer][0]
     tdim = _dim_like(outer, "temperature")
     wdim = _dim_like(outer, "wavelength")
-    th = out["theta_deg"].transpose(*outer, fdim).values
-    et = out["eta_deg"].transpose(*outer, fdim).values
+    th = out["theta_deg"].transpose(*outer, fdim).values.copy()
+    et = out["eta_deg"].transpose(*outer, fdim).values.copy()
     B = out["B"].transpose(*outer, fdim).values
+    segc0 = fdim + "_segment"
+    if segments is not None and segc0 in out.coords:
+        # the other loops become gaps (NaN): matplotlib neither draws nor
+        # autoscales on them, so a minor loop gets its own zoomed axes
+        drop = ~np.isin(out[segc0].values, list(segments))
+        th[..., drop] = np.nan
+        et[..., drop] = np.nan
     keep = [i for i in np.ndindex(th.shape[:-1]) if np.isfinite(th[i]).any()]
     if not keep:
         print("nothing measured yet: no plot")
@@ -654,7 +740,9 @@ def plot(out: xr.Dataset, path: Path) -> None:
     wls = sorted({i[outer.index(wdim)] for i in keep}) if wdim else [None]
     ts = sorted({i[outer.index(tdim)] for i in keep}) if tdim else [None]
     ncol = len(wls)
-    fig, axes = plt.subplots(3, ncol, figsize=(max(6.0, 3.2 * ncol + 1.5), 10.0), squeeze=False)
+    nrow = 3 if summary else 2
+    fig, axes = plt.subplots(nrow, ncol, figsize=(max(6.0, 3.2 * ncol + 1.5), 3.4 * nrow),
+                             squeeze=False)
     unit = out["B"].attrs.get("units", "")
     segc = fdim + "_segment"
     seg = out[segc].values if segc in out.coords else None
@@ -679,7 +767,7 @@ def plot(out: xr.Dataset, path: Path) -> None:
                 ax.set_title(f"{float(out[wdim].values[w]):g} nm")
         axes[0, c].legend(fontsize=7, frameon=False)
     # bottom row: saturation values vs temperature (one panel per wavelength)
-    for c, w in enumerate(wls):
+    for c, w in enumerate(wls if summary else []):
         ax = axes[2, c]
         sel = [i for i in keep if not wdim or i[outer.index(wdim)] == w]
         T = np.array([out["temperature_K"].values[i] for i in sel])
@@ -695,7 +783,8 @@ def plot(out: xr.Dataset, path: Path) -> None:
             ax.set_ylabel("saturation value (deg)")
         ax.legend(fontsize=7, frameon=False)
     cal = "" if out.attrs.get("calibrated") else "  [NOT CALIBRATED]"
-    fig.suptitle(f"{out.attrs.get('sample', '')}{cal}\n{out.attrs.get('source_name', '')}",
+    head = f"{out.attrs.get('sample', '')}{cal}" + (f"  --  {title}" if title else "")
+    fig.suptitle(f"{head}\n{out.attrs.get('source_name', '')}",
                  fontsize=10)
     fig.tight_layout()
     fig.savefig(path, dpi=130)
@@ -718,6 +807,9 @@ def main(argv=None) -> int:
                    help="rotation calibration factor (overrides the file; default 1)")
     p.add_argument("--cal-eta", type=float, default=None,
                    help="ellipticity calibration factor (overrides the file; default 1)")
+    p.add_argument("--eta-crosstalk", type=float, default=None, metavar="K",
+                   help="remove eta = eta - K*theta, K in calibrated deg/deg (default: "
+                        "from the calibration file's polariser rotation; 0 = off)")
     p.add_argument("--retardation", type=float, default=None,
                    help="PEM peak retardation in waves (default: from the file, else 0.383)")
     p.add_argument("--sat-frac", type=float, default=0.8,
@@ -747,6 +839,11 @@ def main(argv=None) -> int:
         s.cal_theta = a.cal_theta
     if a.cal_eta is not None:
         s.cal_eta = a.cal_eta
+    if a.eta_crosstalk is not None:
+        s.eta_per_theta = a.eta_crosstalk
+    k = eta_crosstalk(s)
+    if k:
+        s.note(f"eta cross-talk removed: eta - {k:+.4f} x theta (calibrated deg/deg)")
     # load_dataset reads it all and closes the file: the scan may still be
     # writing to it
     ds = xr.load_dataset(a.scan)
@@ -768,8 +865,24 @@ def main(argv=None) -> int:
         print(f"substrate grid: T {sub.temperatures} K, wavelengths {sub.wavelengths} nm")
     print(f"wrote {folder / (stem + '.nc')} and .csv")
     if a.plot:
-        plot(out, folder / f"{stem}.png")
-        print(f"wrote {folder / (stem + '.png')}")
+        groups = loop_groups(out)
+        if len(groups) <= 1:
+            plot(out, folder / f"{stem}.png")
+            print(f"wrote {folder / (stem + '.png')}")
+        else:
+            # the major loop (with theta_F / eta_F vs T) in the usual file, each
+            # smaller loop in a figure of its own, zoomed to its own field range
+            fdim = [d for d in out["theta_deg"].dims if d not in out["theta_F_deg"].dims][0]
+            u = str(out[fdim].attrs.get("units", "")) if fdim in out.coords else ""
+            amp, segs = groups[0]
+            plot(out, folder / f"{stem}.png", segments=segs,
+                 title=f"major loop (+-{amp:g} {u})".replace(" )", ")"))
+            print(f"wrote {folder / (stem + '.png')} (major loop)")
+            for j, (amp, segs) in enumerate(groups[1:], start=1):
+                name = f"{stem}_minor.png" if len(groups) == 2 else f"{stem}_minor{j}.png"
+                plot(out, folder / name, segments=segs, summary=False,
+                     title=f"minor loop (+-{amp:g} {u})".replace(" )", ")"))
+                print(f"wrote {folder / name} (minor loop)")
     if not out.attrs["calibrated"]:
         print("NOT CALIBRATED: --cal-theta / --cal-eta are 1")
     return 0

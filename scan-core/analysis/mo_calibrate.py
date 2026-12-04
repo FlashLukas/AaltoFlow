@@ -256,6 +256,11 @@ def summarise(cal: dict) -> dict:
             s["notes"].append("eta sign not calibrated (no quarter-wave plate rotation)")
     elif qwp.get("eta_slope"):
         s["cal_eta"] = 1.0 / qwp["eta_slope"]
+    # the eta-theta cross-talk, in the CALIBRATED angles mo_faraday gives
+    # (it removes eta - k*theta; the raw ratio changes sign with cal_theta)
+    raw = mf.crosstalk_raw_of(cal)
+    if raw is not None and s.get("cal_theta") and "cal_eta" in s:
+        s["eta_per_theta"] = raw * s["cal_eta"] / s["cal_theta"]
     return s
 
 
