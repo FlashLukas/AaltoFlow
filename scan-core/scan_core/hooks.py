@@ -695,6 +695,16 @@ def _call(ctx, **args):
     otherwise. Parameters the scan has not set yet (the axis at before_scan)
     are left alone; the first point sets them anyway.
 
+    WHEN (2026-12-04): after a POINT (an end-of-sweep routine, after_point)
+    the restore is DEFERRED to the next point in a step scan: what the routine
+    set holds until then, and the next point sets every moved parameter to
+    ITS value before it measures (an axis via ctx["resend"], a condition via
+    ctx["restore_next"]). So "field -> 0 V at the end of each sweep" really
+    rests the magnet at 0 V (through a temperature ramp, say) and the next
+    sweep starts straight from 0 V, instead of 0 V -> back to the last field.
+    Everywhere else (before_point, the axis routines, before_scan, a fly
+    scan, the very last point) the restore runs right here, as described.
+
     Why once, at the end: take [set field 190, run reference, set field 0] at
     before_scan. With the field a CONDITION of 50 mT it runs 190 -> reference
     -> 0 -> back to 50, because 50 is what the scan says it was measured at.
@@ -872,6 +882,27 @@ def _call(ctx, **args):
         skipped = exc
 
     if moment != "after_scan":
+        # DEFERRED RESTORE (2026-12-04). After a point (an end-of-sweep
+        # routine, an after_point routine) nothing is measured until the NEXT
+        # point, so putting things back right now is pointless when that point
+        # sets them anyway -- and it made "field -> 0 V at the end of each
+        # sweep" impossible: the routine set 0 V and its restore drove the
+        # magnet straight back (the GGG scan of 2026-12-04 sat at +50 V through
+        # a whole temperature ramp). So, when there IS a next point and the
+        # engine supports it (ctx["defer_restore"]; step scans, not fly rows):
+        #   * an AXIS parameter: its dim is marked for re-sending
+        #     (ctx["resend"]), so the next point sets it to ITS value even if
+        #     the index did not change -- straight from 0 V to the next field;
+        #   * a CONDITION: put back right before the next point is set
+        #     (ctx["restore_next"], engine._measure_point).
+        # The data stay exactly as safe as before (nothing is ever measured
+        # at the moved value), and the routine's value HOLDS until then.
+        # At before_point / an axis routine the point is measured right after,
+        # so the restore there stays immediate.
+        total = int(math.prod(ctx.get("shape") or ())) if ctx.get("shape") else 0
+        defer = (moment == "after_point" and ctx.get("defer_restore")
+                 and int(ctx.get("flat", 0)) + 1 < total)
+        dim_of = ctx.get("dim_of_param") or {}
         for pid, value in applied.items():
             if pid not in current:
                 continue
@@ -883,6 +914,14 @@ def _call(ctx, **args):
             if same_value(back, value, 1e-12):
                 continue
             p = params[pid]
+            if defer:
+                if pid in dim_of:
+                    ctx.setdefault("resend", set()).add(dim_of[pid])
+                else:
+                    ctx.setdefault("restore_next", {})[pid] = back
+                say(f"{label}: {_fmt(p, value)} holds until the next point "
+                    f"(which sets {pid} again)")
+                continue
             step(f"restore {_fmt(p, back)}", lambda p=p, v=back: p.set(v))
     if skipped is not None:
         raise skipped

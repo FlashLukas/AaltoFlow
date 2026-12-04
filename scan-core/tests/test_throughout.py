@@ -200,6 +200,97 @@ def test_on_error_continue_still_restores():
     assert reads == [(0, 0), (0, 1), (1, 0), (1, 1)]            # never measured at 99
 
 
+# ───────────────── deferred restore after a point (2026-12-04) ────────────────
+#
+# The GGG scan of 2026-12-04: "field -> 0 V at the end of each sweep of the
+# wavelength" set 0 V and its restore drove the magnet straight back to +50 V,
+# where it sat through a whole temperature ramp. After a point, the restore now
+# waits for the NEXT point: the value the routine set HOLDS until then, and the
+# next point sets every moved parameter to its own value before it measures.
+
+def _sets_between_reads(events):
+    """[(sets before read 1), (sets before read 2), ...] as lists of (pid, v)."""
+    out, cur = [], []
+    for e in events:
+        if e[0] == "set":
+            cur.append((e[1], e[2]))
+        elif e[0] == "read":
+            out.append(cur)
+            cur = []
+    return out
+
+
+def test_field_to_zero_at_the_end_of_a_sweep_holds_until_the_next_point():
+    """temperature (p0) x wavelength (p1) x field (p2), field -> 0 at the end of
+    each wavelength sweep: 0 is set once and NOT undone; the next point goes
+    from 0 straight to its own field. Nothing is ever measured at 0."""
+    reg, events = _registry(3)
+    hook = {"when": "each_sweep", "axis": "p1", "edge": "end", "action": "call",
+            "args": {"set": {"p2": -77.0}}}
+    axes = [{"type": "array", "param": "p0", "values": [300.0, 250.0]},
+            {"type": "array", "param": "p1", "values": [500.0, 600.0]},
+            {"type": "array", "param": "p2", "values": [-50.0, 50.0]}]
+    logs = []
+    run(Recipe(axes=axes, detectors=["d"], hooks=[hook]), reg, created_iso="t",
+        on_log=logs.append)
+    reads = [e[1] for e in events if e[0] == "read"]
+    assert all(r[2] in (-50.0, 50.0) for r in reads)            # never at -77
+    assert len(reads) == 8
+    sets = _sets_between_reads(events)
+    # between point 4 (last of T = 300, field +50) and point 5 (first of
+    # T = 250): -77 by the routine, then straight to -50 -- no +50 in between
+    p2_sets = [v for pid, v in sets[4] if pid == "p2"]
+    assert p2_sets == [-77.0, -50.0]
+    flat_p2 = [e[2] for e in events if e[0] == "set" and e[1] == "p2"]
+    i = flat_p2.index(-77.0)
+    assert flat_p2[i + 1] == -50.0                              # straight on
+    assert any("holds until the next point" in m for m in logs)
+    assert not any(m.startswith("end of each sweep of p1: restore") for m in logs)
+
+
+def test_an_axis_the_next_point_does_not_move_is_set_back_before_it():
+    """The danger the restore exists for: a routine moved an axis whose INDEX
+    does not change at the next point (p0 inside its own sweep). The next point
+    must set it back before measuring -- deferred, but still done."""
+    reg, events = _registry(3)
+    hook = {"when": "each_sweep", "axis": "p2", "edge": "end", "action": "call",
+            "args": {"set": {"p0": 99.0}}}
+    run(Recipe(axes=_axes((2, 2, 2)), detectors=["d"], hooks=[hook]), reg,
+        created_iso="t")
+    reads = [e[1] for e in events if e[0] == "read"]
+    assert reads == [(a, b, c) for a in range(2) for b in range(2) for c in range(2)]
+    sets = _sets_between_reads(events)
+    # point 3 (0, 1, 0): p0 was moved to 99 after point 2 and is set back to 0
+    assert ("p0", 0) in sets[2]
+
+
+def test_a_condition_moved_after_a_point_is_put_back_before_the_next():
+    reg, events = _registry(1)
+    hook = {"when": "after_point", "action": "call", "args": {"set": {"c": 1.0}}}
+    run(Recipe(axes=_axes((3,)), fixed={"c": 5.0}, detectors=["d"],
+               hooks=[hook]), reg, created_iso="t")
+    sets = _sets_between_reads(events)
+    # after points 1 and 2: c -> 1 holds, and goes back to 5 before the next
+    # point's own setpoints
+    assert sets[1] == [("c", 1.0), ("c", 5.0), ("p0", 1)]
+    assert sets[2] == [("c", 1.0), ("c", 5.0), ("p0", 2)]
+    c_sets = [e[2] for e in events if e[0] == "set" and e[1] == "c"]
+    # the last point has no next one: that routine's restore is immediate
+    assert c_sets[-2:] == [1.0, 5.0]
+
+
+def test_a_routine_at_the_start_of_a_sweep_still_restores_at_once():
+    """before_point: the point is measured right after the routine, so the
+    restore cannot wait."""
+    reg, events = _registry(2)
+    hook = {"when": "each_sweep", "axis": "p1", "edge": "start", "action": "call",
+            "args": {"set": {"p0": 99.0}}}
+    run(Recipe(axes=_axes((2, 2)), detectors=["d"], hooks=[hook]), reg,
+        created_iso="t")
+    reads = [e[1] for e in events if e[0] == "read"]
+    assert reads == [(0, 0), (0, 1), (1, 0), (1, 1)]
+
+
 def test_abort_is_never_swallowed():
     def abort():
         raise ScanAborted("operator")

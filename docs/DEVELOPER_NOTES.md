@@ -1011,6 +1011,19 @@ A condition has no clock: an unknown id that reads like one (`time`, `t`,
   skipped point. Attrs `skipped_points` (JSON list of grid indices, capped at
   10 000) and `skipped_count`. A `skip_if` inside a routine stops the
   remaining steps but still runs the routine's restore.
+- **The restore after a point is deferred** (2026-12-04, `hooks.call`). A
+  routine puts back what it moved, but after a POINT (end of a sweep,
+  `after_point`) of a step scan, with a next point to come, it does not do
+  so at once: the moved axis's dim goes into `ctx["resend"]` (so `_set_dims`
+  sets it to the next point's value even when its index did not change) and
+  a moved condition into `ctx["restore_next"]` (set back by
+  `engine._restore_conditions` before the next point's setpoints). The
+  routine's value holds until then. Found on the GGG scan: "field -> 0 V at
+  the end of each wavelength sweep" was immediately restored to +50 V, and
+  the magnet stayed at +50 V through the temperature ramp. Nothing is ever
+  measured at the moved value either way. Immediate as before at
+  `before_point`, in the axis routines, at `before_scan`, in a fly scan and
+  after the last point.
 - **on_error** (of the hook) applies to a step's FAILURE (a read that raises,
   an out-of-limits formula, a headless pause with `fail`). A condition coming
   true is not a failure: `abort_if` / `skip_if` act whatever `on_error` says.

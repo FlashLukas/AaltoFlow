@@ -657,6 +657,12 @@ def _run(recipe, registry, on_progress=None, should_abort=None,
     prev = [None] * len(dims)
     ctx["shape"] = shape
     ctx["dim_names"] = [d.name for d in dims]     # each_sweep hooks find their axis here
+    # A routine after a point may leave what it set in place until the NEXT
+    # point sets it again (hooks.call, "DEFERRED RESTORE"): it needs to know
+    # which dim drives each parameter. Step scans only -- a fly row's outer
+    # axes do not look at ctx["resend"], so there the restore stays immediate.
+    ctx["dim_of_param"] = {pid: k for k, d in enumerate(dims) for pid, _ in d.params}
+    ctx["defer_restore"] = not (dims and dims[-1].kind == "fly")
 
     sweeping = False          # True once the points have started
     try:
@@ -1055,6 +1061,7 @@ def _measure_point(registry, compiled, dims, shape, dets, det_axes, data,
     # `prev` is the caller's list and is updated IN PLACE, dim by dim, as each
     # dim's hooks run: if this attempt fails half-way (a settle that raises),
     # the next attempt must neither fire an axis hook twice nor skip one.
+    _restore_conditions(registry, ctx, current)
     if _diagonal_point(ctx, registry, dims, idx, prev, redo):
         _set_together(registry, compiled, dims, idx, prev, ctx, current, redo)
         run_hooks(compiled.hooks, "before_point", ctx)
@@ -1064,6 +1071,21 @@ def _measure_point(registry, compiled, dims, shape, dets, det_axes, data,
     run_hooks(compiled.hooks, "before_point", ctx)
     return _acquire_and_read(registry, dets, det_axes, data, acquire_groups,
                              ctx, idx, current, guard, shape)
+
+
+def _restore_conditions(registry, ctx, current) -> None:
+    """Put back the CONDITIONS a routine after the previous point moved
+    (hooks.call, "DEFERRED RESTORE"), before anything of this point is set.
+    Axis parameters need nothing here: their dims are in ctx["resend"], and
+    _set_dims sets them to this point's values. One entry is removed only once
+    it is set, so a set that fails is tried again when the point is redone."""
+    pending = ctx.get("restore_next") or {}
+    say = ctx.get("log_fn") or (lambda msg: None)
+    for pid in list(pending):
+        value = pending[pid]
+        say(f"restore {pid} = {value} (moved by a routine after the previous point)")
+        current[pid] = registry.get(pid).set(value)
+        pending.pop(pid, None)
 
 
 def _set_dims(registry, compiled, dims, idx, prev, ctx, current, redo,
