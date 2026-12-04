@@ -111,3 +111,31 @@ def write_dataset(ds, path) -> Path:
     # retried: Windows can refuse the rename for a moment (fileio.py)
     replace_retry(tmp, path)
     return path
+
+
+def write_copy(ds, path, own_path=None) -> Path:
+    """'Save data (.nc)...': write `ds` to `path` as a COPY whose run name is
+    the file's name (asked for on the rig, 2026-12-04).
+
+    Why: the Data tab lists a file by the run name stored IN it, so a copy
+    saved as scan.nc kept the scan's name and looked like a third run of the
+    same scan -- the operator could not find "scan.nc" in the list at all.
+
+    The run name changes only in the COPY: `ds` itself is untouched (it is the
+    live scan, which the autosave keeps writing under its own name). Saving
+    onto the scan's own file (`own_path`) is not a copy, so its name stays.
+    """
+    path = Path(path)
+    if own_path is not None and _same_path(path, own_path):
+        return write_dataset(ds, path)
+    out = ds.copy(deep=False)            # shares the arrays, NOT the attrs
+    out.attrs = dict(ds.attrs)
+    out.attrs["name"] = path.stem
+    return write_dataset(out, path)
+
+
+def _same_path(a, b) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))

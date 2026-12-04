@@ -9735,11 +9735,32 @@ class ScanBuilder(QtWidgets.QMainWindow):
     def _save_data_dialog(self):
         if self.dataset is None:
             return
-        fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save data", "scan.nc", "netCDF (*.nc)")
-        if fn:
-            # through write_dataset: a big camera map's frames live in the
-            # scan's file, not in the dataset, and are copied along
-            autosave.write_dataset(self.dataset, fn)
+        # Start beside the scan's own file, as "<its name>_copy.nc": the old
+        # default was a bare "scan.nc", which landed in the program's folder
+        # the first time and overwrote the previous copy every time after.
+        own = self.last_saved
+        start = (str(own.with_name(f"{own.stem}_copy.nc")) if own is not None
+                 else "scan.nc")
+        fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save data", start,
+                                                      "netCDF (*.nc)")
+        if not fn:
+            return
+        try:
+            # write_copy: the COPY's run name becomes its file name, so the
+            # Data tab lists it as "scan", not as another run of the scan
+            # (the live dataset keeps its name). Through write_dataset, so a
+            # big camera map's frames are copied along.
+            path = autosave.write_copy(self.dataset, fn, own_path=own)
+        except Exception as exc:
+            # said, not swallowed: a locked or unwritable file used to look
+            # exactly like a successful save
+            QtWidgets.QMessageBox.warning(self, "Save data",
+                                          f"Could not save to {fn}:\n{exc}")
+            return
+        # until the scan's next checkpoint rewrites this line
+        self._set_save_state(f"saved a copy to {path}", True)
+        if self.on_log is not None:
+            self.on_log(f"saved a copy of the data to {path} (run name '{path.stem}')")
 
 
 def main() -> int:
