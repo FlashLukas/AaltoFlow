@@ -35,6 +35,18 @@ value stay what the meter itself reads, so the two can always be compared.
 A changed factor is logged, saved to the .ini (config_path) and flags an
 acquisition that already counted readings with the old one.
 
+The zero offset (config calibration.offset_rangeN_mT, Lukas 2026-12-04): one
+per range, because the meter's zero differs per range and an auto-ranging
+meter changes range by itself. Each DC reading has the offset of ITS OWN
+range subtracted before the factor:
+
+    field_mT = (meter_field_mT - offset[range]) x field_factor
+
+`acquire_offset()` ("Acquire offset now") averages the next
+`offset_readings` readings with the probe in zero field and stores the mean
+as the offset of the range they were taken on. Nothing is sent to the meter
+for this: its own null / auto-zero keys are setters this module never sends.
+
 Threads and locks (the suite's rules for a polled detector):
 
   * ONE polling thread owns the readings. `status()` only copies what that
@@ -61,6 +73,11 @@ from .config import Config
 
 _NAN = float("nan")
 
+# The modes whose reading has a DC zero to correct. An AC reading is an
+# amplitude: subtracting a DC zero from it would be wrong.
+OFFSET_MODES = ("dc", "dc_peak")
+N_RANGES = 4
+
 
 @dataclass
 class Status:
@@ -77,6 +94,10 @@ class Status:
     field_mT: float = _NAN             # the reading now, in mT (whatever the mode), x field_factor
     meter_field_mT: float = _NAN       # the same reading WITHOUT the factor (what the meter reads)
     field_factor: float = 1.0          # calibration.field_factor in use
+    field_offset_mT: float = 0.0       # the zero offset subtracted from THIS reading (0 outside DC)
+    offsets_mT: list = field(default_factory=lambda: [0.0] * 4)   # per range 0..3
+    offset_busy: bool = False          # "Acquire offset now" is collecting readings
+    offset_progress: float = 0.0
     measured_field_mT: float = _NAN    # DC field only (NaN otherwise) -- for field-source subscribers
     quantity: str = "DC field"         # what field_mT and the acquired sample ARE
     value: float = _NAN                # the number as the meter shows it ...
@@ -130,6 +151,13 @@ class Gaussmeter:
         # brain keeps the last value that passed apply_config's checks
         self._factor = self._valid_factor(self.cfg.calibration.field_factor, 1.0)
         self.cfg.calibration.field_factor = self._factor
+        # the zero offsets IN USE, one per range (same reason as _factor). The
+        # list is REPLACED, never edited, so the poll thread always sees a
+        # whole set.
+        self._offsets = [self._valid_offset(self._cfg_offset(r), 0.0)
+                         for r in range(N_RANGES)]
+        for r, v in enumerate(self._offsets):
+            self._set_cfg_offset(r, v)
         self._hw = threading.RLock()        # serialises EVERY backend call
         self._lock = threading.Lock()       # guards readings + acquisition
 
@@ -153,6 +181,7 @@ class Gaussmeter:
         self._acq_id = 0
         self._acq: dict | None = None
         self._sample: dict = {}
+        self._zero: dict | None = None      # "Acquire offset now" in progress
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -319,6 +348,40 @@ class Gaussmeter:
         with self._lock:
             return dict(self._sample)
 
+    # ---- the zero offset ------------------------------------------------------------
+
+    def acquire_offset(self) -> int:
+        """"Acquire offset now": the probe must be in ZERO field (a zero-gauss
+        chamber, or far from any magnet). Averages the next
+        `calibration.offset_readings` readings and stores the mean as the
+        offset of the range they were taken on. Returns at once with the
+        number of readings; status `offset_busy` goes False when done (the
+        event log says the result). Readings already queued do not count,
+        and if the range changes meanwhile (auto range stepping) the count
+        starts again on the new range."""
+        if not self._connected:
+            raise ValueError("not connected")
+        if self._mode not in OFFSET_MODES:
+            raise ValueError(f"the meter is in {self._mode.upper()} mode: a zero "
+                             "offset is taken in DC mode")
+        lim = self.cfg.limits
+        n = int(_clamp(int(self.cfg.calibration.offset_readings),
+                       lim.readings_min, lim.readings_max)[0])
+        now = self._clock()
+        with self._lock:
+            if self._zero is not None:
+                raise ValueError("already acquiring an offset")
+            # give up if no range holds still long enough: twice the time the
+            # readings need, plus the ~3 s auto range takes to settle
+            self._zero = {"t0": now, "want": n, "vals": [], "range": None,
+                          "deadline": now + 1.0 * n + 10.0}
+        self._emit("info", f"acquiring the zero offset: {n} readings on the meter's "
+                           "current range (the probe must be in zero field)")
+        return n
+
+    def offsets_mT(self) -> list:
+        return list(self._offsets)
+
     # ---- status ------------------------------------------------------------------
 
     def status(self) -> Status:
@@ -340,6 +403,11 @@ class Gaussmeter:
                 field_mT=b,
                 meter_field_mT=r.get("meter_field_mT", _NAN),
                 field_factor=self._factor,
+                field_offset_mT=r.get("field_offset_mT", 0.0),
+                offsets_mT=list(self._offsets),
+                offset_busy=self._zero is not None,
+                offset_progress=(0.0 if self._zero is None
+                                 else len(self._zero["vals"]) / self._zero["want"]),
                 measured_field_mT=b if (self._mode == "dc" and valid) else _NAN,
                 quantity=self.quantity(),
                 value=r.get("value", _NAN), unit=r.get("unit", ""),
@@ -378,6 +446,24 @@ class Gaussmeter:
     def field_factor(self) -> float:
         return self._factor
 
+    def _cfg_offset(self, rng: int):
+        return getattr(self.cfg.calibration, f"offset_range{rng}_mT")
+
+    def _set_cfg_offset(self, rng: int, value: float) -> None:
+        setattr(self.cfg.calibration, f"offset_range{rng}_mT", float(value))
+
+    def _valid_offset(self, value, fallback: float) -> float:
+        """A usable zero offset: finite and within +-limits.offset_max_mT;
+        anything else gives `fallback` (an offset is never clamped: a clamped
+        offset would be a wrong one)."""
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return fallback
+        if not math.isfinite(v) or abs(v) > float(self.cfg.limits.offset_max_mT):
+            return fallback
+        return v
+
     def apply_config(self) -> None:
         """Re-clamp cfg (possibly edited in place over the wire), adopt a new
         field factor and save the .ini. Nothing is sent to the meter: none of
@@ -399,11 +485,35 @@ class Gaussmeter:
             self._emit("warn", f"field factor {asked!r} refused or clamped: "
                                f"kept {new:g} (allowed {lim.field_factor_min:g}"
                                f"..{lim.field_factor_max:g})")
+        new_offsets = list(self._offsets)
+        for rng in range(N_RANGES):
+            asked = self._cfg_offset(rng)
+            v = self._valid_offset(asked, self._offsets[rng])
+            self._set_cfg_offset(rng, v)
+            if v != self._offsets[rng]:
+                self._emit("warn", f"zero offset of range {rng}: "
+                                   f"{fmt_mT(self._offsets[rng])} -> {fmt_mT(v)}")
+                new_offsets[rng] = v
+            elif not (isinstance(asked, (int, float)) and float(asked) == v):
+                self._emit("warn", f"zero offset of range {rng} {asked!r} refused: kept "
+                                   f"{fmt_mT(v)} (allowed +-{lim.offset_max_mT:g} mT)")
+        if new_offsets != self._offsets:
+            self._offsets = new_offsets
+            with self._lock:
+                if self._acq is not None and self._acq["taken"] > 0:
+                    self._acq["flags"].add("settings changed")
+        cal.offset_readings = int(_clamp(int(cal.offset_readings),
+                                         lim.readings_min, lim.readings_max)[0])
         a.readings = int(_clamp(int(a.readings), lim.readings_min, lim.readings_max)[0])
         a.settle_s = float(_clamp(float(a.settle_s), 0.0, lim.settle_max_s)[0])
         hw.poll_hz = float(_clamp(float(hw.poll_hz), 0.1, 50.0)[0])
         hw.sync_s = float(_clamp(float(hw.sync_s), 0.5, 3600.0)[0])
         self._emit("info", "settings applied")
+        self._save()
+
+    def _save(self) -> None:
+        """Write the .ini (if this brain has one), so factor and offsets
+        survive a restart."""
         if self.config_path:
             try:
                 self.cfg.save(self.config_path)
@@ -432,9 +542,14 @@ class Gaussmeter:
                 raw, rng, units = self.backend.read_reading()
                 t_end = self._clock()
             r = decode(raw, rng, units, self._probe_code)
-            # the meter's own reading, then the field at the sample (x factor)
+            # the meter's own reading; minus the zero offset of the range THIS
+            # reading was taken on (DC only); times the factor = at the sample
             r["meter_field_mT"] = r["field_mT"]
-            r["field_mT"] = r["field_mT"] * self._factor
+            k = int(r["range"])
+            off = (self._offsets[k]
+                   if self._mode in OFFSET_MODES and 0 <= k < N_RANGES else 0.0)
+            r["field_offset_mT"] = off
+            r["field_mT"] = (r["field_mT"] - off) * self._factor
         except Exception as exc:          # never let the polling thread die
             self._report_hw_error(exc)
             return
@@ -446,6 +561,13 @@ class Gaussmeter:
             self._read_ms = (t_end - t_start) * 1e3
             self._n_read += 1
             self._advance_acquisition(t_start, r["field_mT"], r["flag"])
+            zero_done = self._advance_offset(t_start, r)
+        if zero_done is not None:
+            # outside the lock: the event goes out and the .ini is written
+            level, msg, stored = zero_done
+            self._emit(level, msg)
+            if stored:
+                self._save()
         if recovered:
             self._emit("info", "hardware reads recovered")
             # a meter that was unplugged may come back with another probe
@@ -500,12 +622,63 @@ class Gaussmeter:
         r = self._reading
         self._sample = {"acq_id": a["id"], "field_mT": mean, "std_mT": std, "n": n,
                         "field_factor": self._factor,
+                        "field_offset_mT": r.get("field_offset_mT", 0.0),
                         "flag": ",".join(sorted(a["flags"])),
                         "mode": self._mode, "quantity": self.quantity(),
                         "unit": r.get("unit", ""), "range": r.get("range", -1),
                         "resolution_mT": r.get("resolution_mT", _NAN),
                         "time": time.time()}
         self._acq = None
+
+    def _advance_offset(self, t_start: float, r: dict):
+        """Called with _lock held. One reading for "Acquire offset now".
+        Returns None while collecting, else (level, message, stored) for the
+        caller to emit outside the lock."""
+        z = self._zero
+        if z is None or t_start < z["t0"]:
+            return None
+
+        def fail(why: str):
+            self._zero = None
+            return ("warn", f"zero offset NOT taken: {why}; offsets unchanged", False)
+
+        if t_start > z["deadline"]:
+            return fail("timed out (the range kept changing?)")
+        if self._mode not in OFFSET_MODES:
+            return fail(f"the meter went to {self._mode.upper()} mode")
+        if r.get("flag"):
+            return fail(f"{r['flag']}: the probe is not in zero field")
+        rng = int(r.get("range", -1))
+        if not 0 <= rng < N_RANGES:
+            return fail("no range in the reading")
+        if rng != z["range"]:
+            # first reading, or auto range stepped: count on THIS range only
+            z["range"], z["vals"] = rng, []
+        v = r.get("meter_field_mT", _NAN)
+        if not math.isfinite(v):
+            return fail("a reading was not a number")
+        z["vals"].append(v)
+        if len(z["vals"]) < z["want"]:
+            return None
+        vals = z["vals"]
+        n = len(vals)
+        mean = sum(vals) / n
+        std = math.sqrt(sum((x - mean) ** 2 for x in vals) / (n - 1)) if n > 1 else 0.0
+        lim = float(self.cfg.limits.offset_max_mT)
+        if abs(mean) > lim:
+            return fail(f"the mean {fmt_mT(mean)} is beyond +-{lim:g} mT: "
+                        "is the probe in zero field?")
+        old = self._offsets[rng]
+        new = list(self._offsets)
+        new[rng] = mean
+        self._offsets = new
+        self._set_cfg_offset(rng, mean)
+        self._zero = None
+        if self._acq is not None and self._acq["taken"] > 0:
+            self._acq["flags"].add("settings changed")
+        return ("info", f"zero offset of range {rng}: {fmt_mT(mean)} (was "
+                        f"{fmt_mT(old)}; mean of {n} readings, std {fmt_mT(std)}); "
+                        "subtracted from every DC reading on that range", True)
 
     def _report_hw_error(self, exc: Exception) -> None:
         msg = f"{type(exc).__name__}: {exc}"
@@ -540,4 +713,4 @@ def fmt_mT(value: float) -> str:
     return f"{v * 1000:.4g} uT"
 
 
-__all__ = ["Gaussmeter", "Status", "FLAG_OK", "fmt_mT"]
+__all__ = ["Gaussmeter", "Status", "FLAG_OK", "OFFSET_MODES", "fmt_mT"]

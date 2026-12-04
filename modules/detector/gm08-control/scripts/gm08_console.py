@@ -16,6 +16,7 @@ Commands (every field in mT)
     readings <n>           readings per acquisition
     settle <s>             wait this long after the trigger before readings count
     range <auto|0..3>      set the meter's range (0 coarsest, 3 finest)
+    offset                 PROBE IN ZERO FIELD: take the current range's zero offset
     probe                  re-read probe and mode from the meter now
     status                 print one status snapshot
     info                   static info (meter, probe)
@@ -151,8 +152,10 @@ class Console:
               f"  {mode.upper()}  meter shows {s.get('value')} {s.get('unit')}"
               f"  range {s.get('range')}{' (auto)' if s.get('auto_range') else ''}"
               f"  1 count = {fmt_mt(s.get('resolution_mT'))}"
-              + (f"  (B = meter x {s.get('field_factor'):g})"
-                 if s.get("field_factor", 1.0) != 1.0 else "")
+              + (f"  (B = (meter - {fmt_mt(s.get('field_offset_mT'))}) x "
+                 f"{s.get('field_factor'):g})"
+                 if s.get("field_factor", 1.0) != 1.0 or s.get("field_offset_mT")
+                 else "")
               + f"  acq#{s.get('acq_id')}{' busy' if s.get('acquiring') else ''}"
               f"{'  ERROR ' + s['hw_error'] if s.get('hw_error') else ''}")
 
@@ -195,6 +198,25 @@ class Console:
             time.sleep(0.05)
         print(f"  acquisition {n} timed out")
 
+    def acquire_offset(self):
+        r = self.send({"cmd": "acquire_offset"})
+        if not r.get("ok"):
+            print(" ", r)
+            return
+        print(f"  averaging {r.get('readings')} readings (the probe must be in zero field) ...")
+        time.sleep(0.5)
+        deadline = time.monotonic() + 1.0 * int(r.get("readings") or 1) + 15
+        while time.monotonic() < deadline:
+            s = self.send({"cmd": "status"}).get("status", {})
+            if not s.get("offset_busy"):
+                offs = s.get("offsets_mT") or []
+                print("  offsets per range 0..3: "
+                      + ", ".join(fmt_mt(v) for v in offs)
+                      + "   (the service's event log says whether it was taken)")
+                return
+            time.sleep(0.2)
+        print("  offset still busy -- see the event log ('watch')")
+
     def run_line(self, line: str) -> bool:
         parts = line.split()
         if not parts:
@@ -218,6 +240,8 @@ class Console:
                 print(self.send({"cmd": "set_acquisition", "settle_s": float(args[0])}))
             elif cmd == "range":
                 print(self.send({"cmd": "set_range", "range": args[0]}))
+            elif cmd == "offset":
+                self.acquire_offset()
             elif cmd == "probe":
                 r = self.send({"cmd": "reread_probe"})
                 if not r.get("ok"):

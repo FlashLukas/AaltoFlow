@@ -133,6 +133,20 @@ def test_field_factor_set_from_a_remote_settings_dialog(service_and_client):
     assert cli.get_config().calibration.field_factor == 2.5
 
 
+def test_acquire_offset_over_the_wire(service_and_client):
+    svc, cli, sim = service_and_client
+    cli.get_config()
+    cli.cfg.calibration.offset_readings = 2
+    cli.apply_config()
+    sim.field_mT = 0.3
+    assert cli.acquire_offset() == 2
+    s = _wait(lambda s: not s.offset_busy and s.offsets_mT[1] != 0.0, cli)
+    assert s.offsets_mT[1] == pytest.approx(0.3, abs=0.05)
+    assert cli.get_config().calibration.offset_range1_mT == pytest.approx(s.offsets_mT[1])
+    s = _wait(lambda s: abs(s.field_mT) < 0.05, cli)
+    assert s.field_offset_mT == pytest.approx(s.offsets_mT[1])
+
+
 def test_set_range_over_the_wire(service_and_client):
     svc, cli, sim = service_and_client
     assert cli.set_range("auto") == "auto"

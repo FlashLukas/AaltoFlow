@@ -12,7 +12,7 @@ from here (front panel "Set range", `set_range`, the `range_set` control in
 `describe`): auto, or 0 (coarsest) .. 3 (finest). Every other setter of the
 meter is refused in the driver before it reaches USB. The other settings are
 this module's own: how many readings an acquisition averages, how long it
-waits first, and the field factor.
+waits first, the zero offsets and the field factor.
 
 Ports 5661 / 5662.
 
@@ -50,10 +50,11 @@ reaches USB -- above all EEPROM write (7) and the simulated "off" key (14).
 
 | key | meaning |
 | --- | --- |
-| `field_mT` | the latest reading in mT, whatever the mode, x the field factor |
+| `field_mT` | the latest reading in mT, whatever the mode: (meter - zero offset) x the field factor |
 | `measured_field_mT` | the same, but only in DC mode and when valid (NaN otherwise) -- the field-source key |
-| `meter_field_mT` | what the meter itself reads, in mT, WITHOUT the field factor |
+| `meter_field_mT` | what the meter itself reads, in mT, WITHOUT offset and factor |
 | `field_factor` | the field factor in use (below) |
+| `field_offset_mT`, `offsets_mT` | the zero offset subtracted from this reading; all four (ranges 0..3) |
 | `value`, `unit` | the number as the meter's display shows it |
 | `raw`, `range`, `resolution_mT` | the count, the range 0..3, what one count is worth |
 | `quantity` | "DC field", "AC field", "DC peak field", "held reading", ... |
@@ -76,8 +77,29 @@ is active, with the meter's own reading next to it. A positive factor from
 factor kept. A factor changed during an acquisition flags that sample
 "settings changed".
 
+## Zero offset (one per range)
+
+    field = (meter reading - offset of the reading's range) x field_factor
+
+The meter's zero can differ per range (readings near zero field on
+2026-12-03: -1, 0.2, 0.06, 0.34 mT on ranges 0..3), and in auto the meter
+changes range by itself, so there are four offsets,
+`calibration.offset_range0_mT` .. `offset_range3_mT`, and each reading gets
+the one of the range it was taken on. To take one: put the probe in the
+zero-field chamber, set the range on the front panel, then **Settings >
+Calibration > Acquire offset now** (or `offset` in the console,
+`acquire_offset` on the wire). It averages `offset_readings` readings (10,
+~3 s) and stores the mean for that range at once -- no Apply needed. If the
+range changes meanwhile (auto stepping), the count starts again on the new
+range; an overload or a mean beyond `limits.offset_max_mT` (50 mT: the
+probe is not in zero field) leaves the offsets unchanged. Repeat for every
+range you use. Only DC and DC-peak readings are corrected (an AC reading has
+no DC zero). This is the module's own correction: the meter's null and
+auto-zero keys are never pressed from here, and its display is not changed.
+
 The service loads `gm08.ini` from this folder (or `--config <file>`) and
-saves it when Settings are applied, so the factor survives a restart. The
+saves it when Settings are applied or an offset is taken, so factor and
+offsets survive a restart. The
 file is this PC's lab setting and is not tracked by git.
 
 ## Range setting, as verified on the meter (2026-12-03)

@@ -327,6 +327,125 @@ def test_factor_from_the_ini_is_used_from_the_start_and_saved_on_apply(tmp_path)
         m.shutdown()
 
 
+# ---- zero offset, one per range (Lukas, 2026-12-04) ----------------------------
+
+def test_offset_of_the_readings_range_is_subtracted_before_the_factor():
+    m, sim, _, _ = _meter(field_mT=2.0, readings=2, range_index=1)
+    m.cfg.calibration.offset_range1_mT = 0.5
+    m.cfg.calibration.offset_range2_mT = 0.25
+    m.cfg.calibration.field_factor = 2.0
+    m.apply_config()
+    m.poll_once()
+    s = m.status()
+    assert s.field_offset_mT == 0.5
+    assert s.field_mT == pytest.approx((2.0 - 0.5) * 2.0)
+    assert s.measured_field_mT == pytest.approx(3.0)
+    assert s.meter_field_mT == pytest.approx(2.0)          # the meter's own, untouched
+    assert s.offsets_mT == [0.0, 0.5, 0.25, 0.0]
+    sim.range_index = 2                                    # another range, its own offset
+    m.poll_once()
+    assert m.status().field_mT == pytest.approx((2.0 - 0.25) * 2.0)
+    m.acquire()
+    m.poll_once(); m.poll_once()
+    assert m.status().sample["field_offset_mT"] == 0.25
+
+
+def test_no_offset_in_ac_mode():
+    m, sim, _, _ = _meter(field_mT=2.0, mode=2)            # AC
+    m.cfg.calibration.offset_range1_mT = 0.5
+    m.apply_config()
+    m.poll_once()
+    assert m.status().field_offset_mT == 0.0
+    assert m.status().field_mT == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="DC mode"):
+        m.acquire_offset()
+
+
+def test_acquire_offset_stores_the_mean_for_the_current_range_and_saves(tmp_path):
+    clock = Clock()
+    path = tmp_path / "gm08.ini"
+    sim = TimedSim(clock, seed=1, field_mT=0.2, noise_mT=0.0, range_index=1)
+    cfg = Config()
+    cfg.calibration.offset_readings = 4
+    cfg.calibration.field_factor = 3.0
+    m = Gaussmeter(sim, cfg, clock=clock, config_path=str(path))
+    events = []
+    m._on_event = lambda lvl, msg: events.append((lvl, msg))
+    m.start(poll=False)
+    assert m.acquire_offset() == 4
+    assert m.status().offset_busy
+    for _ in range(3):
+        m.poll_once()
+    assert m.status().offset_busy and m.status().offset_progress == pytest.approx(0.75)
+    m.poll_once()
+    s = m.status()
+    assert not s.offset_busy
+    assert s.offsets_mT[1] == pytest.approx(0.2) and s.offsets_mT[0] == 0.0
+    assert m.cfg.calibration.offset_range1_mT == pytest.approx(0.2)
+    m.poll_once()
+    assert m.status().field_mT == pytest.approx(0.0, abs=1e-9)   # zeroed
+    assert Config.load(str(path)).calibration.offset_range1_mT == pytest.approx(0.2)
+    assert any("zero offset of range 1" in msg for _, msg in events)
+    assert sim.queries >= 0 and getattr(sim, "range_sets", 0) == 0   # nothing sent
+
+
+def test_acquire_offset_restarts_when_auto_range_steps():
+    m, sim, _, _ = _meter(field_mT=0.1, range_index=0)
+    m.cfg.calibration.offset_readings = 3
+    m.acquire_offset()
+    m.poll_once(); m.poll_once()                 # two on range 0
+    sim.range_index = 3                          # the meter moved on
+    m.poll_once(); m.poll_once()
+    assert m.status().offset_busy                # range 3 has only two so far
+    m.poll_once()
+    s = m.status()
+    assert not s.offset_busy
+    assert s.offsets_mT[3] == pytest.approx(0.1) and s.offsets_mT[0] == 0.0
+
+
+def test_acquire_offset_refuses_a_field_that_is_not_zero_and_overload():
+    m, sim, _, events = _meter(field_mT=80.0, range_index=1)
+    m.cfg.calibration.offset_readings = 2
+    m.acquire_offset()
+    m.poll_once(); m.poll_once()
+    assert not m.status().offset_busy and m.status().offsets_mT == [0.0] * 4
+    assert any("NOT taken" in msg and "zero field" in msg for _, msg in events)
+    sim.field_mT, sim.range_index = 50.0, 3        # 50 mT on the 3 mT range: overload
+    m.acquire_offset()
+    m.poll_once()
+    assert not m.status().offset_busy and m.status().offsets_mT == [0.0] * 4
+    with pytest.raises(ValueError, match="not connected"):
+        m.shutdown(); m.acquire_offset()
+
+
+def test_acquire_offset_twice_at_once_is_refused():
+    m, *_ = _meter()
+    m.acquire_offset()
+    with pytest.raises(ValueError, match="already"):
+        m.acquire_offset()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 1e3, "abc", None])
+def test_a_nonsense_offset_is_refused_and_the_old_one_kept(bad):
+    m, *_ = _meter()
+    m.cfg.calibration.offset_range2_mT = -0.06
+    m.apply_config()
+    m.cfg.calibration.offset_range2_mT = bad
+    m.apply_config()
+    assert m.offsets_mT()[2] == -0.06 and m.cfg.calibration.offset_range2_mT == -0.06
+
+
+def test_a_changed_offset_flags_a_running_acquisition():
+    m, sim, _, events = _meter(readings=3)
+    m.acquire()
+    m.poll_once()
+    m.cfg.calibration.offset_range1_mT = 0.1
+    m.apply_config()
+    m.poll_once(); m.poll_once()
+    assert "settings changed" in m.status().sample["flag"]
+    assert any("zero offset of range 1" in msg for _, msg in events)
+
+
 # ---- the one meter setting: the range (Lukas, 2026-12-03) ---------------------
 
 @pytest.mark.parametrize("ask, want", [("auto", "auto"), (0, "0"), ("3", "3"),

@@ -13,9 +13,9 @@ them all the time and reports them; units and mode are changed on the meter's
 keys, the range also from here (set_range). The range is the meter's own
 state, read back with every reading, so it is not stored in this file.
 
-The one number this module adds to the meter's reading is
-calibration.field_factor (below): every field it reports is the meter's
-reading times that factor, for a probe that cannot sit where the sample is.
+What this module does to the meter's reading is in [calibration] (below):
+it subtracts the zero offset of the range the reading was taken on, then
+multiplies by field_factor, for a probe that cannot sit where the sample is.
 
 Useful numbers: 1 G = 0.1 mT, 1 kG = 100 mT, 1 T = 1000 mT.
 """
@@ -49,7 +49,9 @@ class Acquisition:
 
 @dataclass
 class Calibration:
-    """From the field at the probe to the field at the sample.
+    """From the meter's reading to the field at the sample:
+
+        field = (meter reading - offset of the reading's range) x field_factor
 
     field_factor -- every field this module reports (live, acquired, the
                     field-source key measured_field_mT, the plot) is the
@@ -60,9 +62,25 @@ class Calibration:
                     1.0 = report what the meter reads. The meter's own display
                     and `meter_field_mT` stay the meter's reading. Saved to
                     the .ini when Settings are applied, so it survives a restart.
+    offset_rangeN_mT -- the meter's reading at ZERO field on range N, mT,
+                    subtracted from every DC reading taken on that range. One
+                    per range because readings near zero field differed per
+                    range (2026-12-03: -1, 0.2, 0.06, 0.34 mT on ranges 0..3),
+                    and an auto-ranging meter changes range by itself. Set by
+                    "Acquire offset now" (probe in a zero-field chamber, meter
+                    on the range to zero) or typed in. Only DC and DC-peak
+                    readings are corrected: an AC reading has no DC zero.
+                    This is the module's own correction; the meter's null and
+                    auto-zero keys are never pressed from here.
+    offset_readings -- readings averaged by "Acquire offset now" (~0.27 s each).
     """
 
     field_factor: float = 1.0
+    offset_range0_mT: float = 0.0
+    offset_range1_mT: float = 0.0
+    offset_range2_mT: float = 0.0
+    offset_range3_mT: float = 0.0
+    offset_readings: int = 10
 
 
 @dataclass
@@ -76,6 +94,9 @@ class Limits:
     # flip, which a scan should see as such, not hide in a calibration
     field_factor_min: float = 0.01
     field_factor_max: float = 100.0
+    # a zero offset is a small error, not a field: anything larger is a typo
+    # or a probe that was not in zero field when the offset was taken
+    offset_max_mT: float = 50.0
 
 
 @dataclass

@@ -237,3 +237,55 @@ def test_settings_dialog_has_a_calibration_tab(app):
     dlg.w[("calibration", "field_factor")][0].setText("1.1")
     dlg._apply_and_close()
     assert meter.field_factor() == 1.1
+
+
+def test_acquire_offset_now_from_the_calibration_tab(app):
+    """The button starts it, the dialog follows it, and the offset box shows
+    the new value -- so Apply afterwards keeps it instead of sending 0."""
+    from gm08.apps.settings_dialog import SettingsDialog
+    cfg = Config()
+    cfg.calibration.offset_readings = 2
+    meter, sim = build_sim_system(cfg, realtime=False, noise_mT=0.0, field_mT=0.3)   # 3 counts on range 1
+    meter.start(poll=False)
+    try:
+        dlg = SettingsDialog(meter, cfg, lambda: None)
+        box = dlg.w[("calibration", "offset_range1_mT")][0]
+        assert box.text() == "0"
+        dlg._acquire_offset()
+        assert not dlg.offset_btn.isEnabled()
+        dlg._poll_offset()
+        assert "averaging" in dlg.offset_status.text()
+        meter.poll_once(); meter.poll_once()
+        dlg._poll_offset()
+        assert dlg.offset_btn.isEnabled()
+        assert float(box.text()) == pytest.approx(0.3, rel=1e-3)
+        assert "range 1" in dlg.offset_status.text()
+        dlg._apply_and_close()
+        assert meter.offsets_mT()[1] == pytest.approx(0.3, rel=1e-3)
+    finally:
+        meter.shutdown()
+
+
+def test_acquire_offset_refused_shows_why(app):
+    from gm08.apps.settings_dialog import SettingsDialog
+    cfg = Config()
+    meter, _ = build_sim_system(cfg, realtime=False)       # not started
+    dlg = SettingsDialog(meter, cfg, lambda: None)
+    dlg._acquire_offset()
+    assert "refused" in dlg.offset_status.text() and dlg.offset_btn.isEnabled()
+
+
+def test_the_panel_says_when_an_offset_is_subtracted(app):
+    from gm08.apps.gui import MainWindow
+    cfg = Config()
+    meter, _ = build_sim_system(cfg, realtime=False, noise_mT=0.0)
+    win = MainWindow(meter, cfg)
+    try:
+        cfg.calibration.offset_range1_mT = -0.2
+        meter.apply_config()
+        meter.poll_once()
+        win._refresh()
+        assert win.field_value.text() == "1.2000"
+        assert "(meter + 0.2 mT)" in win.display_label.text()
+    finally:
+        win.close()

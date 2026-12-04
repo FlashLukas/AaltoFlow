@@ -156,8 +156,8 @@ def build_manifest(meter) -> dict:
         _p("meter_field", f"Meter reading ({kind}, live)", "indicator", "float",
            unit="mT", group="Live", order=25, decimals=5,
            read_path=["meter_field_mT"],
-           help="What the meter itself reads at the probe, mT, WITHOUT the field "
-                "factor (the display value converted to mT). LIVE status value, "
+           help="What the meter itself reads at the probe, mT, WITHOUT the zero "
+                "offset and the field factor (the display value converted to mT). LIVE status value, "
                 "for checking the factor against the meter."),
         _p("field_factor", "Field factor", "indicator", "float",
            group="Calibration", order=1, decimals=4, read_path=["field_factor"],
@@ -165,6 +165,15 @@ def build_manifest(meter) -> dict:
                 "this module reports = the meter's reading x this factor (1 = the "
                 "probe's own reading; for a probe off the magnet's centre). This "
                 "module's setting (Settings > Calibration), never the meter's."),
+        _p("field_offset", "Zero offset (this range)", "indicator", "float",
+           unit="mT", group="Calibration", order=2, decimals=5,
+           read_path=["field_offset_mT"],
+           help="The zero offset subtracted from the latest reading, mT: the meter's "
+                "reading at zero field on the range that reading was taken on "
+                "(one offset per range, Settings > Calibration, 'Acquire offset "
+                "now'). Field = (meter reading - this) x the field factor. 0 in AC "
+                "modes. LIVE status value; this module's correction, never the "
+                "meter's own null."),
         _p("measured_field", "DC field (live, valid only)", "indicator", "float",
            unit="mT", group="Live", order=21, decimals=5,
            read_path=["measured_field_mT"],

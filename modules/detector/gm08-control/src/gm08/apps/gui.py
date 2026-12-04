@@ -590,11 +590,18 @@ class MainWindow(QtWidgets.QMainWindow):
         disp = fmt_display(s.value, s.unit, s.resolution_mT, _MT_PER_UNIT.get(s.unit, 0.0))
         shows = f"meter shows {disp}" if disp != "--" else ""
         factor = float(getattr(s, "field_factor", 1.0) or 1.0)
-        if factor != 1.0:
+        offset = float(getattr(s, "field_offset_mT", 0.0) or 0.0)
+        if not math.isfinite(offset):
+            offset = 0.0
+        if factor != 1.0 or offset != 0.0:
             # the big number is NOT what the probe reads: say so, loudly
             at_probe = s.meter_field_mT
+            rule = ("meter" if offset == 0.0 else
+                    f"(meter {'-' if offset > 0 else '+'} {short_mT(abs(offset))})")
+            if factor != 1.0:
+                rule += f" x {factor:g}"
             self.display_label.setText(
-                f"field at sample = meter x {factor:g}   ({shows}"
+                f"{'field at sample' if factor != 1.0 else 'field'} = {rule}   ({shows}"
                 + (f" = {fmt_mT(at_probe)} at the probe" if math.isfinite(at_probe) else "")
                 + ")")
             self.display_label.setStyleSheet(f"color:{COLORS['accent']};")

@@ -7,7 +7,7 @@ and `_on_event` hook. Only the address changes.
 Towards the meter the module only READS, except the range (set_range): there
 is no client call that changes the GM08's units or mode (change those on the
 meter's keys). Besides the range, a client sets how this module averages
-(set_acquisition).
+(set_acquisition) and takes the zero offset (acquire_offset).
 
 It adds `acquire_blocking()` for scripts: trigger, wait for THIS acquisition,
 return its sample.
@@ -61,6 +61,10 @@ class RemoteStatus:
         self.range_setting = d.get("range_setting", "")
         self.acq_readings = d.get("acq_readings", 1)
         self.field_factor = d.get("field_factor", 1.0)
+        self.field_offset_mT = _num(d.get("field_offset_mT", 0.0))
+        self.offsets_mT = [_num(v) for v in (d.get("offsets_mT") or [0.0] * 4)]
+        self.offset_busy = d.get("offset_busy", False)
+        self.offset_progress = d.get("offset_progress", 0.0)
         self.acq_id = d.get("acq_id", 0)
         self.acquiring = d.get("acquiring", False)
         self.acq_progress = d.get("acq_progress", 0.0)
@@ -146,6 +150,15 @@ class Gm08Client(ControlClient):
         if not r.get("ok"):
             raise ValueError(r.get("error", "set_range refused"))
         return r.get("range", str(rng))
+
+    def acquire_offset(self) -> int:
+        """"Acquire offset now" (probe in zero field): average the next
+        readings and store the mean as the current range's zero offset.
+        Returns the number of readings; status offset_busy goes False when done."""
+        r = self._cmd({"cmd": "acquire_offset"})
+        if not r.get("ok"):
+            raise ValueError(r.get("error", "acquire_offset refused"))
+        return int(r.get("readings", 0))
 
     def reread_probe(self):
         """Ask the meter again which probe and mode it has (reads only)."""

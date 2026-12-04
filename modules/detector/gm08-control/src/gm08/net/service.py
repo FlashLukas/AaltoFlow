@@ -236,6 +236,11 @@ class Gm08Service:
                 # sent, the next reading's range byte is the confirmation
                 # (describe: settle echoes range_setting)
                 return {"ok": True, "range": m.set_range(msg["range"])}
+            elif cmd == "acquire_offset":
+                # "Acquire offset now": the reply means started; status
+                # offset_busy goes False when the offset is stored (the event
+                # says the value). Nothing is sent to the meter.
+                return {"ok": True, "readings": m.acquire_offset()}
             elif cmd == "reread_probe":
                 # synchronous: the reply comes after probe and mode were re-read,
                 # so describe's `wait: immediate` is the truth

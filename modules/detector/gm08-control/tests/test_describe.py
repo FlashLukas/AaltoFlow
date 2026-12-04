@@ -132,3 +132,11 @@ def test_field_factor_is_reported_and_described(meter):
     assert "factor" in d["field"]["help"] and "factor" in d["live_field"]["help"]
     st = status_to_dict(meter.status())
     assert st["field_factor"] == 1.0 and isinstance(st["meter_field_mT"], float)
+
+
+def test_zero_offset_is_reported_and_described(meter):
+    d = _by_id(build_manifest(meter))
+    assert d["field_offset"]["kind"] == "indicator" and d["field_offset"]["unit"] == "mT"
+    assert d["field_offset"]["read_path"] == ["field_offset_mT"]
+    st = status_to_dict(meter.status())
+    assert st["field_offset_mT"] == 0.0 and st["offsets_mT"] == [0.0] * 4
