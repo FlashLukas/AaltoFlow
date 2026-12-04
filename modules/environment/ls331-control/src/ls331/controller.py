@@ -53,6 +53,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from .backends.base import (HEATER_FAULTS, RDG_INVALID, RDG_UNITS_OVER, RDG_UNITS_ZERO,
@@ -113,11 +114,17 @@ class Status:
     sensor_b: float = _NAN
     reading_a: str = "unknown"
     reading_b: str = "unknown"
+    # the MEASURED rate of change of each input (a fit over
+    # temperature.slope_window_s; NaN until enough valid readings). Positive =
+    # warming. Per loop below: the same for the loop's control input.
+    slope_a_K_per_min: float = _NAN
+    slope_b_K_per_min: float = _NAN
     # loop 1 (the main heater)
     setpoint_1_K: float = _NAN
     input_1: str = ""
     units_1: str = ""
     control_temperature_1_K: float = _NAN
+    slope_1_K_per_min: float = _NAN
     error_1_K: float = _NAN
     stable_1: bool = False
     mode_1: str = ""
@@ -144,6 +151,7 @@ class Status:
     input_2: str = ""
     units_2: str = ""
     control_temperature_2_K: float = _NAN
+    slope_2_K_per_min: float = _NAN
     error_2_K: float = _NAN
     stable_2: bool = False
     mode_2: str = ""
@@ -193,6 +201,50 @@ class _Band:
         if self.since is None:
             self.since = now
         self.stable = (now - self.since) >= hold_s
+
+
+class _Slope:
+    """The MEASURED rate of change of one input, in K/min: a least-squares
+    straight line through its valid readings of the last `window_s` seconds.
+
+    Why a fit and not (T_now - T_before) / dt: one noisy reading at either
+    end would then swing the number; the fit uses every reading in between.
+    It works the same whether the 331 ramps its setpoint or the loop is just
+    pulling the stage towards a new setpoint (no ramp at all), and it is what
+    a sample really did -- compare it with the ramp rate you asked for.
+
+    An invalid reading (NaN) BREAKS the stretch: the history starts again, so a
+    line is never drawn across a gap of unknown length. Until the readings
+    span a third of the window the slope is NaN ("not known yet")."""
+
+    def __init__(self):
+        self.pts: deque = deque()             # (clock time s, temperature K)
+
+    def reset(self):
+        self.pts.clear()
+
+    def add(self, now: float, temp_K: float, window_s: float) -> None:
+        if not math.isfinite(temp_K):
+            self.pts.clear()
+            return
+        self.pts.append((now, temp_K))
+        while self.pts and now - self.pts[0][0] > window_s:
+            self.pts.popleft()
+
+    def k_per_min(self, window_s: float) -> float:
+        pts = self.pts
+        if len(pts) < 3 or pts[-1][0] - pts[0][0] < window_s / 3.0:
+            return _NAN
+        # times relative to the first point keep the sums well conditioned
+        t0 = pts[0][0]
+        n = len(pts)
+        mt = sum(t - t0 for t, _ in pts) / n
+        my = sum(y for _, y in pts) / n
+        sxx = sum((t - t0 - mt) ** 2 for t, _ in pts)
+        if sxx <= 0.0:
+            return _NAN
+        sxy = sum((t - t0 - mt) * (y - my) for t, y in pts)
+        return 60.0 * sxy / sxx                # K/s -> K/min
 
 
 @dataclass
@@ -327,6 +379,10 @@ class Ls331Controller:
         # True while an input's reading is invalid and that has been announced
         # (one message per bad stretch, see poll_once)
         self._rdg_bad = {i: False for i in INPUTS}
+        # the measured K/min of each input: the fit history is touched by the
+        # poll thread only; the RESULT is stored under _lock for status()
+        self._slope_fit = {i: _Slope() for i in INPUTS}
+        self._slope = {i: _NAN for i in INPUTS}
         self._loops = {n: _LoopState() for n in LOOPS}
         # each loop's zone table as last READ from the 331 (None = not read);
         # _zones_rev counts every change, so a GUI knows when to fetch again
@@ -1138,6 +1194,7 @@ class Ls331Controller:
                 sensor_a=self._units["A"], sensor_b=self._units["B"],
                 reading_a=reading_state(self._rdg["A"]) if self._rdg["A"] >= 0 else "unknown",
                 reading_b=reading_state(self._rdg["B"]) if self._rdg["B"] >= 0 else "unknown",
+                slope_a_K_per_min=self._slope["A"], slope_b_K_per_min=self._slope["B"],
                 heater_range=HEATER_RANGES[self._range] if self._connected else "",
                 heater_on=self._range > 0,
                 heater_fault=HEATER_FAULTS.get(self._fault, "short" if self._fault else "none"),
@@ -1154,6 +1211,7 @@ class Ls331Controller:
                 setattr(st, f"input_{n}", inp)
                 setattr(st, f"units_{n}", _units_name(lp.setup.units) if lp.setup else "")
                 setattr(st, f"control_temperature_{n}_K", t)
+                setattr(st, f"slope_{n}_K_per_min", self._slope.get(inp, _NAN))
                 setattr(st, f"error_{n}_K", t - lp.sp)
                 setattr(st, f"stable_{n}", lp.band.stable)
                 setattr(st, f"mode_{n}", _mode_name(lp.mode))
@@ -1252,6 +1310,8 @@ class Ls331Controller:
                 # the reading's time: the middle of the two reads (wall clock,
                 # so a coordinator on another PC can line it up)
                 tmid = 0.5 * (tw0 + time.time())
+                # the same moment on the brain's clock, for the slope fit
+                tk = 0.5 * (t0 + self._clock())
                 r["rampst"] = {n: bool(self.backend.read_ramp_status(n)) for n in LOOPS}
                 if full:
                     r["rdg"] = {i: int(self.backend.read_reading_status(i)) for i in INPUTS}
@@ -1274,6 +1334,8 @@ class Ls331Controller:
                 for i in INPUTS:
                     self._temp[i] = _NAN
                     self._units[i] = _NAN
+                    self._slope_fit[i].reset()
+                    self._slope[i] = _NAN
                 for lp in self._loops.values():
                     lp.band.reset()
             if new:
@@ -1290,6 +1352,13 @@ class Ls331Controller:
             k = r["K"][i]
             temps[i] = k if (bits == 0 and math.isfinite(k) and k > 0.0) else _NAN
         self.recorder.append(tmid, (temps["A"], temps["B"]))
+        # the measured rate of change: on EVERY poll (fast ones too, so a
+        # sweep's slope follows at ramp_poll_s); the fit runs outside the lock
+        win = max(1.0, float(self.cfg.temperature.slope_window_s))
+        slopes = {}
+        for i in INPUTS:
+            self._slope_fit[i].add(tk, temps[i], win)
+            slopes[i] = self._slope_fit[i].k_per_min(win)
 
         now = self._clock()
         t = self.cfg.temperature
@@ -1298,6 +1367,7 @@ class Ls331Controller:
             recovered = bool(self._hw_error)
             self._hw_error = ""
             self._temp.update(temps)
+            self._slope.update(slopes)
             self._readings += 1
             self._poll_ms = (now - t0) * 1000.0
             for n in LOOPS:

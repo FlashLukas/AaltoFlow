@@ -73,6 +73,16 @@ def _fmt(v, fmt: str) -> str:
         else format(v, fmt)
 
 
+def _slope_text(k_per_min) -> str:
+    """The MEASURED rate of change, for a status line: "  ·  +1.23 K/min"
+    (plus = warming). Shown whenever it is known -- during a ramp, while a
+    loop pulls the stage to a new setpoint, and ~0 once it sits there; empty
+    while the brain has too few readings for the fit (NaN)."""
+    if k_per_min is None or not math.isfinite(k_per_min):
+        return ""
+    return f"  ·  {k_per_min:+.2f} K/min"
+
+
 def _dspin(lo, hi, dec, step, suffix=""):
     w = QtWidgets.QDoubleSpinBox()
     w.setRange(lo, hi); w.setDecimals(dec); w.setSingleStep(step)
@@ -446,6 +456,7 @@ class LoopPanel(QtWidgets.QWidget):
             f"set {_fmt(getattr(s, f'setpoint_{n}_K'), '.3f')} K on input "
             f"{getattr(s, f'input_{n}') or '-'}  ·  now "
             f"{_fmt(getattr(s, f'control_temperature_{n}_K'), '.3f')} K"
+            + _slope_text(getattr(s, f"slope_{n}_K_per_min"))
             + ("  ·  RAMPING" if ramping else "")
             + ("" if getattr(s, f"units_{n}") in ("K", "") else
                f"  ·  units {getattr(s, f'units_{n}')} (not K!)"))
@@ -687,7 +698,8 @@ class MainWindow(QtWidgets.QMainWindow):
             value.setText(_fmt(getattr(s, f"temperature_{k}_K"), ".3f"))
             bad = state not in ("ok", "unknown")
             sub.setText(f"{_fmt(getattr(s, f'sensor_{k}'), '.5f')} sensor units  ·  "
-                        f"reading {state}")
+                        f"reading {state}"
+                        + _slope_text(getattr(s, f"slope_{k}_K_per_min")))
             sub.setStyleSheet(f"color:{COLORS['danger'] if bad else COLORS['muted']}; "
                               f"font-size:11px;" + (" font-weight:700;" if bad else ""))
         for n in (1, 2):

@@ -131,6 +131,14 @@ def _input_params(inp: str) -> list:
            help=f"Raw reading of input {inp} in the sensor's own units (SRDG?): volts "
                 "for a diode, ohms for a resistance thermometer. Live value of the "
                 "last poll; NaN when the units reading is invalid."),
+        _p(f"slope_{k}", f"Slope {inp}", "indicator", "float", unit="K/min",
+           group=g, order=25, decimals=3, plottable=True,
+           read_path=[f"slope_{k}_K_per_min"],
+           help=f"MEASURED rate of change of input {inp} in K/min (positive = warming): "
+                "a straight-line fit through its valid readings of the last "
+                "temperature.slope_window_s seconds. A live status value that lags by "
+                "about half the window; NaN until the readings span a third of it, "
+                "and after an invalid reading."),
         _p(f"reading_{k}", f"Reading {inp}", "indicator", "enum", group=g, order=30,
            options=list(READING_STATES), read_path=[f"reading_{k}"],
            help=f"The 331's reading status of input {inp} (RDGST?): ok, invalid, "
@@ -240,10 +248,16 @@ def _loop_params(ctrl, n: int, cfg) -> list:
            help=f"Loop {n} setpoint ramp rate in K/min (the 331 takes 0.1..100). Keeps "
                 "the ramp on/off as it is."),
         _p(f"control_temperature_{n}", f"Control temperature {n}", "indicator", "float",
-           unit="K", group=g, order=70, decimals=3, plottable=True,
+           unit="K", group=g, order=69, decimals=3, plottable=True,
            read_path=[f"control_temperature_{n}_K"],
            help=f"The temperature of loop {n}'s control input (A or B), in K: the live "
                 "value of the last poll, the one 'reached' is judged on."),
+        _p(f"slope_{n}", f"Slope {n}", "indicator", "float", unit="K/min", group=g,
+           order=70, decimals=3, plottable=True, read_path=[f"slope_{n}_K_per_min"],
+           help=f"MEASURED rate of change of loop {n}'s control input in K/min (positive "
+                "= warming), while it ramps or approaches a setpoint: a fit over the "
+                "last temperature.slope_window_s seconds (live status value, lags by "
+                "about half the window; NaN until known). Compare with the ramp rate."),
         _p(f"error_{n}", f"Error {n}", "indicator", "float", unit="K", group=g,
            order=71, decimals=3, plottable=True, read_path=[f"error_{n}_K"],
            help=f"Loop {n}: control temperature minus setpoint, in K (live)."),

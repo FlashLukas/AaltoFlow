@@ -67,11 +67,18 @@ class Temperature:
                      a scan may wait for one point (describe's `timeout_s`):
                      cooling a stage is passive, through the link to the bath,
                      and slow near the bath temperature.
+    slope_window_s -- the MEASURED rate of change (status `slope_*_K_per_min`,
+                     shown in the GUI while the temperature ramps or follows a
+                     new setpoint) is a straight-line fit through the valid
+                     readings of the last this-many seconds. Longer = smoother
+                     but slower to follow a change of pace (it lags by about
+                     half the window).
     """
 
     tolerance_K: float = 0.1
     stable_time_s: float = 30.0
     slowest_rate_K_per_min: float = 1.0
+    slope_window_s: float = 30.0
 
 
 @dataclass

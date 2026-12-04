@@ -496,3 +496,40 @@ def test_poll_thread_runs_and_stops():
     finally:
         ctrl.shutdown()
     assert ctrl._thread is None and not ctrl.status().connected
+
+
+# ---- the measured slope (K/min) ------------------------------------------------------
+
+def test_slope_is_the_measured_rate_of_change_and_restarts_after_a_bad_reading():
+    """status slope_* = a fit through the readings of the last slope_window_s:
+    NaN until the readings span a third of the window, then the true K/min of
+    each input (here input A warms at exactly 2 K/min, B stands still), and the
+    loop's slope is its control input's. An invalid reading starts it over."""
+    cfg = Config()
+    cfg.temperature.slope_window_s = 30.0
+    ctrl, sim, clock, events = _make(cfg, start_K=50.0, setpoint_1_K=50.0)
+    t_start = clock.t
+    sim.read_kelvin = lambda inp: (50.0 + 2.0 * (clock.t - t_start) / 60.0
+                                   if inp == "A" else 77.0)
+    ctrl.start(poll=False)
+    try:
+        _run(ctrl, clock, 5)
+        s = ctrl.status()
+        assert math.isnan(s.slope_a_K_per_min)          # 5 s < a third of 30 s
+        _run(ctrl, clock, 60)
+        s = ctrl.status()
+        assert s.slope_a_K_per_min == pytest.approx(2.0, abs=1e-6)
+        assert s.slope_b_K_per_min == pytest.approx(0.0, abs=1e-9)
+        ctrl_inp = s.input_1.lower()
+        assert s.slope_1_K_per_min == getattr(s, f"slope_{ctrl_inp}_K_per_min")
+        # an invalid reading (KRDG? 0 K) breaks the stretch: NaN, then known again
+        sim.input_bits["A"] = 16
+        _run(ctrl, clock, 1)
+        assert math.isnan(ctrl.status().slope_a_K_per_min)
+        sim.input_bits["A"] = 0
+        _run(ctrl, clock, 3)
+        assert math.isnan(ctrl.status().slope_a_K_per_min)
+        _run(ctrl, clock, 20)
+        assert ctrl.status().slope_a_K_per_min == pytest.approx(2.0, abs=1e-6)
+    finally:
+        ctrl.shutdown()

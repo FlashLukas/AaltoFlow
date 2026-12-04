@@ -123,6 +123,11 @@ class SettingsDialog(QtWidgets.QDialog):
                           "continuously for the hold time, and no ramp running. This is the "
                           "flag a scan waits on. The slowest rate only sets how long a scan "
                           "may wait for one point: cooling towards the bath is slow."))
+        self._add(form, "temperature", "slope_window_s", "Slope window",
+                  _dspin(t.slope_window_s, 1.0, 600.0, 0, 5.0, "s"))
+        form.addRow(_hint("SLOPE = the measured K/min shown next to each temperature: a "
+                          "straight-line fit through the readings of the last window. "
+                          "Longer is smoother but follows a change of pace later."))
         return page
 
     def _limits_tab(self):
