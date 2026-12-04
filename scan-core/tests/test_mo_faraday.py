@@ -227,3 +227,100 @@ def test_the_minor_loop_gets_its_own_figure(tmp_path):
     assert mf.main([str(src), "--plot"]) == 0
     assert (tmp_path / "scan_faraday.png").stat().st_size > 0
     assert (tmp_path / "scan_faraday_minor.png").stat().st_size > 0
+
+
+# ---- the substrate background as a temperature / wavelength map --------------
+
+def _ggg(temps, wls, slope_of, settle_K=0.0, seed=0):
+    """A bare-GGG scan: no loop, only a slope slope_of(wl, T) (deg/mT). The
+    MEASURED temperature lags the setpoint by settle_K at the first half of
+    the wavelengths of each step, as the stage settles on the rig."""
+    ds = _scan(theta_F=[0.0] * len(temps), eta_F=[0.0] * len(temps), temps=temps,
+               wls=wls, offset_deg=0.0, name="GGG")
+    B = ds["gm08.field"].values
+    th = np.zeros_like(B)
+    for i, T in enumerate(temps):
+        for j, w in enumerate(wls):
+            th[i, j] = slope_of(w, T) * B[i, j]
+    v = 0.2
+    ds["sr830_T.x"].values[:] = 4 * J2 * v * np.radians(th) / math.sqrt(2) + 1e-4
+    r = math.radians(79.0)
+    e = 4 * J1 * v * np.radians(-0.05 * th) / math.sqrt(2)   # a small eta, -0.05 x theta
+    ds["signaloc_T.x"].values[:] = e * math.cos(r) + 1e-4
+    ds["signaloc_T.y"].values[:] = e * math.sin(r) - 2e-5
+    Tm = ds["ls331.temperature_a"].values
+    Tm[:, : len(wls) // 2, :] -= settle_K
+    return ds
+
+
+def _cauchy(w, T):
+    L2 = (w / 1000.0) ** 2
+    return 1e-3 * (0.3 + 0.4 / L2 + (0.01 if T < 75 else 0.0) / L2 ** 2)
+
+
+def test_a_settling_step_stays_one_row_of_the_table():
+    ds = _ggg((50.0, 100.0), [500, 560, 620, 680, 740, 800], _cauchy, settle_K=2.0)
+    sub = mf.substrate_from(ds, mf.Settings())
+    assert sub.temperatures.size == 2                # not 48, 50, 98, 100
+    np.testing.assert_allclose(sub.temperatures, [49.0, 99.0])   # mean measured
+    assert np.isfinite(sub.theta_slope).all()
+
+
+def test_substrate_files_merge_into_one_table():
+    wls = [500, 600, 700, 800]
+    a = mf.substrate_from(_ggg((300.0, 100.0), wls, _cauchy), mf.Settings())
+    b = mf.substrate_from(_ggg((50.0, 5.0), wls, _cauchy), mf.Settings())
+    m = mf.merge_substrates([a, b])
+    np.testing.assert_allclose(m.temperatures, [5, 50, 100, 300])
+    assert len(m.points[0]) == 16 and m.source == "GGG + GGG"
+
+
+def test_the_map_reproduces_the_dispersion_and_fills_unmeasured_wavelengths():
+    wls = [500, 530, 560, 590, 620, 650, 680, 710, 740, 770, 800]
+    sub = mf.merge_substrates([
+        mf.substrate_from(_ggg((300.0, 100.0), wls, _cauchy), mf.Settings()),
+        # the cold step measured only up to 620 nm so far
+        mf.substrate_from(_ggg((5.0,), wls[:5], _cauchy), mf.Settings())])
+    m = mf.fit_substrate_map(sub)
+    for w, T in ((550.0, 300.0), (550.0, 100.0), (800.0, 5.0), (650.0, 200.0)):
+        assert m(w, T)[0] == pytest.approx(_cauchy(w, T if T != 200.0 else 300.0),
+                                           rel=1e-6), (w, T)
+        assert m(w, T)[1] == pytest.approx(-0.05 * m(w, T)[0], rel=1e-6)
+    assert np.isnan(m(550.0, 400.0)[0])              # outside the steps: none
+    s = mf.Settings()
+    sub.model = m
+    th, et, used = sub.slopes_at(550.0, 100.0, s)
+    assert used and th == pytest.approx(_cauchy(550.0, 100.0), rel=1e-6)
+
+
+def test_a_noisy_step_is_left_out_of_the_map():
+    wls = [500, 560, 620, 680, 740, 800]
+    ds = _ggg((50.0, 150.0, 250.0), wls, _cauchy)
+    rng = np.random.default_rng(1)
+    ds["sr830_T.x"].values[1] *= 1 + 0.3 * rng.standard_normal((len(wls), 1))
+    m = mf.fit_substrate_map(mf.substrate_from(ds, mf.Settings()))
+    assert m.dropped == [150.0]
+    # 150 K comes from 50 and 250 K instead (linear in T)
+    expect = 0.5 * (_cauchy(620.0, 50.0) + _cauchy(620.0, 250.0))
+    assert m(620.0, 150.0)[0] == pytest.approx(expect, rel=1e-6)
+
+
+def test_command_line_subtracts_a_map_from_two_substrate_files(tmp_path):
+    wls = [500, 530, 560, 590, 620]
+    sample = _scan(theta_F=[0.4, 0.4], eta_F=[0.1, 0.1], temps=(5.0, 300.0), wls=[550],
+                   slope_deg_per_mT=0.0)
+    # the sample sits on the same substrate: add its background
+    for i, T in enumerate((5.0, 300.0)):
+        B = sample["gm08.field"].values[i, 0]
+        sample["sr830_T.x"].values[i, 0] += (4 * J2 * 0.2 * np.radians(_cauchy(550.0, T) * B)
+                                             / math.sqrt(2))
+    sample.to_netcdf(tmp_path / "s.nc")
+    _ggg((300.0,), wls, _cauchy).to_netcdf(tmp_path / "g1.nc")
+    _ggg((5.0,), wls, _cauchy).to_netcdf(tmp_path / "g2.nc")
+    assert mf.main([str(tmp_path / "s.nc"), "--substrate", str(tmp_path / "g1.nc"),
+                    "--substrate", str(tmp_path / "g2.nc"), "--substrate-map",
+                    "--plot"]) == 0
+    with xr.open_dataset(tmp_path / "s_faraday.nc") as out:
+        np.testing.assert_allclose(out["theta_F_deg"].values.ravel(), [0.4, 0.4], rtol=2e-3)
+        assert json.loads(out.attrs["substrate_map"])["temperatures_K"] == [5.0, 300.0]
+    assert (tmp_path / "s_faraday_substrate_map.png").stat().st_size > 0

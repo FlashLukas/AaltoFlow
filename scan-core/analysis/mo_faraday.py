@@ -75,6 +75,12 @@ THE STEPS
    temperature is only applied elsewhere with --substrate-cw THETA_CW
    (GGG: about -2 K); otherwise those loops are left uncorrected and marked
    substrate_used = 0.
+   Several --substrate files (a temperature series measured in parts) are
+   merged into one table. With --substrate-map the slope is taken from a
+   smooth MAP instead: a dispersion fit k + a/L^2 + c/L^4 per temperature
+   step, linear in T between steps, noisy steps left out (SubstrateMap).
+   The bare-substrate scan goes through the same cryostat windows, so the
+   map removes the window rotation together with the substrate's.
 5. Offset and saturation: on the high-field points
    (|B| >= --sat-frac * max|B|), fit  y = offset + y_F * sign(B)
    (+ slope * B with --fit-slope, for a background with no substrate file).
@@ -417,9 +423,20 @@ class Substrate:
     theta_slope: np.ndarray         # (n_T, n_wl)
     eta_slope: np.ndarray
     source: str = ""
+    #: every fitted loop: (T K measured, wl nm, theta slope, eta slope), flat
+    points: tuple = ()
+    #: a fitted temperature / wavelength map (fit_substrate_map), or None:
+    #: then slopes_at interpolates the measured table
+    model: "SubstrateMap | None" = None
 
     def slopes_at(self, wl, T, s: Settings):
         """(theta_slope, eta_slope, used) for a loop at wl nm and T K."""
+        if self.model is not None:
+            th, et = self.model(wl, T)
+            if not (np.isfinite(th) and np.isfinite(et)):
+                return 0.0, 0.0, False
+            return th * s.substrate_scale, et * s.substrate_scale, True
+
         def along_wl(table_row):
             return _interp_nan(wl, self.wavelengths, table_row, s.wavelength_tol_nm)
 
@@ -456,23 +473,176 @@ def substrate_from(ds: xr.Dataset, s: Settings) -> Substrate:
     for idx in np.ndindex(shape):
         th[idx] = line_slope(n.B[idx], n.theta[idx])
         et[idx] = line_slope(n.B[idx], n.eta[idx])
-    # collapse to a (temperature, wavelength) grid: round the values so that
-    # loops at the same setpoint share a cell, then average repeats
-    Tr = np.round(n.temperature, 0).ravel()
+    # collapse to a (temperature, wavelength) grid. A row = one temperature
+    # STEP of the scan: loops are grouped by the setpoint axis when there is
+    # one. Rounding the MEASURED temperature instead split a step into rows
+    # 97, 98, 99, 100 K (the stage settles during the first wavelengths of a
+    # step, 2026-12-04), each with a few wavelengths only -- and 550 nm was
+    # then interpolated from far-apart neighbours. The row's temperature is
+    # the mean MEASURED one of its loops.
+    T_meas = n.temperature.ravel()
+    tdim = _dim_like(n.outer, "temperature") or _dim_like(n.outer, "setpoint")
+    if tdim is not None:
+        sp = ds[tdim].values.astype(float)
+        key = np.broadcast_to(sp.reshape([-1 if d == tdim else 1 for d in n.outer]),
+                              shape).ravel()
+    else:
+        key = np.round(T_meas, 0)
     Wr = np.round(n.wavelength, 1).ravel()
-    Ts = np.unique(Tr[np.isfinite(Tr)]) if np.isfinite(Tr).any() else np.array([np.nan])
+    measured = np.isfinite(th.ravel()) | np.isfinite(et.ravel())
+    keys = np.unique(key[measured & np.isfinite(key)]) if (measured & np.isfinite(key)).any() \
+        else np.array([np.nan])
     Ws = np.unique(Wr[np.isfinite(Wr)]) if np.isfinite(Wr).any() else np.array([np.nan])
-    gt = np.full((Ts.size, Ws.size), np.nan)
-    ge = np.full((Ts.size, Ws.size), np.nan)
-    for i, T in enumerate(Ts):
-        for j, W in enumerate(Ws):
-            sel = ((Tr == T) | (np.isnan(T) & np.isnan(Tr))) & \
-                  ((Wr == W) | (np.isnan(W) & np.isnan(Wr)))
-            if sel.any():
-                with np.errstate(all="ignore"):
+    Ts = np.full(keys.size, np.nan)
+    gt = np.full((keys.size, Ws.size), np.nan)
+    ge = np.full((keys.size, Ws.size), np.nan)
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for i, K in enumerate(keys):
+            row = ((key == K) | (np.isnan(K) & np.isnan(key))) & measured
+            Ts[i] = np.nanmean(T_meas[row]) if np.isfinite(T_meas[row]).any() else K
+            for j, W in enumerate(Ws):
+                sel = row & ((Wr == W) | (np.isnan(W) & np.isnan(Wr)))
+                if sel.any():
                     gt[i, j] = np.nanmean(th.ravel()[sel])
                     ge[i, j] = np.nanmean(et.ravel()[sel])
-    return Substrate(Ts, Ws, gt, ge, source=str(ds.attrs.get("name", "")))
+    order = np.argsort(Ts)
+    ok = measured & np.isfinite(T_meas) & np.isfinite(Wr)
+    points = (T_meas[ok], Wr[ok], th.ravel()[ok], et.ravel()[ok])
+    return Substrate(Ts[order], Ws, gt[order], ge[order],
+                     source=str(ds.attrs.get("name", "")), points=points)
+
+
+def merge_substrates(subs: list) -> Substrate:
+    """One slope table from several bare-substrate scans -- a temperature
+    series measured in parts (2026-12-04: 300..100 K in one file, 50..5 K in
+    another). Wavelengths are the union; a cell a file did not measure is
+    NaN (slopes_at interpolates across it); a temperature in two files is
+    averaged."""
+    if len(subs) == 1:
+        return subs[0]
+    Ws = np.unique(np.concatenate([s.wavelengths for s in subs]))
+    Ws = Ws[np.isfinite(Ws)] if np.isfinite(Ws).any() else np.array([np.nan])
+    rows = {}
+    for sub in subs:
+        for i, T in enumerate(sub.temperatures):
+            th = np.full(Ws.size, np.nan)
+            et = np.full(Ws.size, np.nan)
+            for j, W in enumerate(Ws):
+                hit = np.nonzero(np.isclose(sub.wavelengths, W)
+                                 | (np.isnan(sub.wavelengths) & np.isnan(W)))[0]
+                if hit.size:
+                    th[j], et[j] = sub.theta_slope[i, hit[0]], sub.eta_slope[i, hit[0]]
+            rows.setdefault(float(T), []).append((th, et))
+    Ts = np.array(sorted(rows))
+    with warnings.catch_warnings():         # a cell NaN in every file stays NaN
+        warnings.simplefilter("ignore", RuntimeWarning)
+        gt = np.array([np.nanmean([r[0] for r in rows[T]], axis=0) for T in Ts])
+        ge = np.array([np.nanmean([r[1] for r in rows[T]], axis=0) for T in Ts])
+    pts = [s.points for s in subs if s.points]
+    points = tuple(np.concatenate([p[k] for p in pts]) for k in range(4)) if pts else ()
+    return Substrate(Ts, Ws, gt, ge, source=" + ".join(s.source for s in subs),
+                     points=points)
+
+
+# ---- the substrate as a smooth temperature / wavelength MAP ------------------
+
+#: fewest wavelengths a temperature step needs for its own dispersion fit
+MAP_MIN_POINTS = 4
+#: a step whose fit residual is this many times the median step's is noisy
+MAP_OUTLIER = 3.0
+
+
+@dataclass
+class SubstrateMap:
+    """The substrate + window Faraday background as a smooth function of
+    wavelength and temperature, from the bare-substrate scans
+    (fit_substrate_map). The substrate response is linear in field, so one
+    slope per loop describes it; this map gives that slope anywhere.
+
+    WAVELENGTH: at every temperature step a dispersion fit
+
+        slope(wl) = k + a / L^2 + c / L^4,    L = wl in um
+
+    (a Cauchy-type expansion: away from absorption lines a Faraday rotation
+    disperses like 1/L^2 with a 1/L^4 correction; k takes up what the
+    two-term form leaves). On the MO rig (2026-12-04) it matches every step
+    to the scatter of the data (~0.01 mdeg/mT), so it fills wavelengths a step
+    did not measure and lies between the grid points.
+
+    TEMPERATURE: the fitted coefficients are interpolated LINEARLY between
+    the steps, no law assumed. A Curie-Weiss form was tried and rejected:
+    the measured slope does not grow as 1/(T + 2) on cooling (5, 20 and 50 K
+    are alike, so are 100-300 K). Below the coldest or above the warmest
+    step the nearest step is used within temperature_tol_k, else NaN.
+    """
+    temperatures: np.ndarray        # K, the steps (mean measured), sorted
+    theta_coef: np.ndarray          # (n_T, 3): k, a, c per step
+    eta_coef: np.ndarray
+    theta_rms: np.ndarray           # residual RMS per step, slope unit
+    eta_rms: np.ndarray
+    n_points: np.ndarray            # wavelengths fitted per step
+    wl_range: tuple                 # nm, of all fitted data
+    tol_k: float = 3.0
+    dropped: list = dc_field(default_factory=list)   # noisy steps left out, K
+
+    @staticmethod
+    def basis(wl) -> np.ndarray:
+        L2 = (np.asarray(wl, float) / 1000.0) ** 2
+        return np.stack(np.broadcast_arrays(np.ones_like(L2), 1 / L2, 1 / L2 ** 2), axis=-1)
+
+    def coef_at(self, T):
+        Ts = self.temperatures
+        if not np.isfinite(T) or T < Ts[0] - self.tol_k or T > Ts[-1] + self.tol_k:
+            return None, None
+        return (np.array([np.interp(T, Ts, self.theta_coef[:, k]) for k in range(3)]),
+                np.array([np.interp(T, Ts, self.eta_coef[:, k]) for k in range(3)]))
+
+    def __call__(self, wl, T):
+        ct, ce = self.coef_at(float(T))
+        if ct is None:
+            nan = np.full(np.shape(wl), np.nan)
+            return nan, nan
+        A = self.basis(wl)
+        return A @ ct, A @ ce
+
+
+def fit_substrate_map(sub: Substrate, tol_k: float = 3.0) -> SubstrateMap:
+    """Fit each temperature step of the slope table in wavelength (see
+    SubstrateMap). A step with fewer than MAP_MIN_POINTS wavelengths is left
+    out (its temperature is then interpolated from its neighbours)."""
+    W = np.asarray(sub.wavelengths, float)
+    keep, ct, ce, rt, re, npt = [], [], [], [], [], []
+    for i, T in enumerate(sub.temperatures):
+        ok = np.isfinite(sub.theta_slope[i]) & np.isfinite(sub.eta_slope[i]) & np.isfinite(W)
+        if ok.sum() < MAP_MIN_POINTS or not np.isfinite(T):
+            continue
+        A = SubstrateMap.basis(W[ok])
+        cth = np.linalg.lstsq(A, sub.theta_slope[i][ok], rcond=None)[0]
+        cet = np.linalg.lstsq(A, sub.eta_slope[i][ok], rcond=None)[0]
+        keep.append(float(T))
+        ct.append(cth)
+        ce.append(cet)
+        rt.append(float(np.sqrt(np.mean((A @ cth - sub.theta_slope[i][ok]) ** 2))))
+        re.append(float(np.sqrt(np.mean((A @ cet - sub.eta_slope[i][ok]) ** 2))))
+        npt.append(int(ok.sum()))
+    if not keep:
+        raise ValueError(f"no temperature step has {MAP_MIN_POINTS} wavelengths: no map")
+    keep, ct, ce, rt, re, npt = map(np.array, (keep, ct, ce, rt, re, npt))
+    # A NOISY STEP is left out: residual > MAP_OUTLIER x the median of the
+    # steps, in theta or eta. Seen 2026-12-04: the 150 K GGG step lost a third
+    # of its light (intensity check); its slopes scatter 5-9x more than the
+    # other steps and bent the whole map around 150 K. Its temperature is
+    # then interpolated from the neighbouring steps instead.
+    dropped = []
+    if keep.size >= 3:
+        bad = (rt > MAP_OUTLIER * np.median(rt)) | (re > MAP_OUTLIER * np.median(re))
+        if bad.any() and not bad.all():
+            dropped = keep[bad].tolist()
+            keep, ct, ce, rt, re, npt = (v[~bad] for v in (keep, ct, ce, rt, re, npt))
+    fin = W[np.isfinite(W)]
+    return SubstrateMap(keep, ct, ce, rt, re, npt, (float(fin.min()), float(fin.max())),
+                        tol_k, dropped)
 
 
 # ---- calibration (from analysis/mo_calibrate.py) ------------------------------
@@ -791,13 +961,63 @@ def plot(out: xr.Dataset, path: Path, segments=None, summary: bool = True,
     plt.close(fig)
 
 
+def plot_substrate_map(sub: Substrate, path: Path) -> None:
+    """The substrate map: top, the measured slope of every temperature step
+    (points) with its dispersion fit (lines) for theta and eta; bottom, the
+    map over wavelength and temperature (colour), steps marked."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    m = sub.model
+    W = np.asarray(sub.wavelengths, float)
+    wl = np.linspace(m.wl_range[0], m.wl_range[1], 200)
+    Tg = np.linspace(m.temperatures[0], m.temperatures[-1], 200)
+    fig, axes = plt.subplots(2, 2, figsize=(11.0, 8.0))
+    n = m.temperatures.size
+    for c, (tab, col, lab) in enumerate(((sub.theta_slope, 0, "theta"),
+                                         (sub.eta_slope, 1, "eta"))):
+        ax = axes[0, c]
+        for i, T in enumerate(m.temperatures):
+            colour = _ramp_colour(n - 1 - i, n)
+            r = int(np.argmin(np.abs(sub.temperatures - T)))
+            ax.plot(W, 1e3 * tab[r], "o", ms=4, color=colour)
+            ax.plot(wl, 1e3 * m(wl, T)[col], "-", lw=1.3, color=colour, label=f"{T:.0f} K")
+        for T in m.dropped:                  # shown, but not part of the map
+            r = int(np.argmin(np.abs(sub.temperatures - T)))
+            ax.plot(W, 1e3 * tab[r], "x", ms=5, color="#9a9a9a",
+                    label=f"{T:.0f} K left out")
+        ax.set_xlabel("wavelength (nm)")
+        ax.set_ylabel(f"{lab} slope (mdeg/mT)")
+        ax.grid(color="#eeeeee", lw=0.6)
+        ax.legend(fontsize=7, frameon=False, ncol=2)
+        ax = axes[1, c]
+        grid = np.array([1e3 * m(wl, T)[col] for T in Tg])
+        im = ax.pcolormesh(wl, Tg, grid, shading="auto", cmap="viridis")
+        fig.colorbar(im, ax=ax, label=f"{lab} slope (mdeg/mT)")
+        for T in m.temperatures:
+            ax.axhline(T, color="white", lw=0.5, alpha=0.6)
+        ax.set_xlabel("wavelength (nm)")
+        ax.set_ylabel("T (K)")
+    fig.suptitle(f"substrate + window background map\n{sub.source}", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("scan", type=Path, help="the MO scan file (.nc)")
-    p.add_argument("--substrate", type=Path, help="bare-substrate (GGG) scan file (.nc)")
+    p.add_argument("--substrate", type=Path, action="append", default=[],
+                   help="bare-substrate (GGG) scan file (.nc); repeat it for a "
+                        "temperature series measured in several files")
     p.add_argument("--substrate-cw", type=float, default=None, metavar="THETA_CW_K",
                    help="scale a one-temperature substrate slope by Curie-Weiss "
                         "(T0 - theta)/(T - theta); GGG ~ -2 K")
+    p.add_argument("--substrate-map", action="store_true",
+                   help="subtract a smooth temperature/wavelength MAP of the substrate "
+                        "slope (a dispersion fit per temperature step, linear in T "
+                        "between steps) instead of interpolating the measured grid")
     p.add_argument("--substrate-scale", type=float, default=1.0,
                    help="sample-substrate thickness / reference thickness (default 1)")
     p.add_argument("--calibration", type=Path, default=None,
@@ -847,10 +1067,24 @@ def main(argv=None) -> int:
     # load_dataset reads it all and closes the file: the scan may still be
     # writing to it
     ds = xr.load_dataset(a.scan)
-    sub = substrate_from(xr.load_dataset(a.substrate), s) if a.substrate else None
+    # load_dataset: a substrate scan may still be running too
+    sub = (merge_substrates([substrate_from(xr.load_dataset(f), s) for f in a.substrate])
+           if a.substrate else None)
+    if sub is not None and a.substrate_map:
+        sub.model = fit_substrate_map(sub, s.temperature_tol_k)
     out = analyse(ds, s, sub, sum_vw)
     if a.calibration:
         out.attrs["calibration_file"] = str(a.calibration)
+    if sub is not None and sub.model is not None:
+        m = sub.model
+        # the map itself, so the subtraction can be checked from the file
+        out.attrs["substrate_map"] = json.dumps({
+            "form": "slope(wl) = k + a/L^2 + c/L^4, L = wl/um; linear in T between steps",
+            "temperatures_K": m.temperatures.round(3).tolist(),
+            "theta_coef_kac": m.theta_coef.tolist(), "eta_coef_kac": m.eta_coef.tolist(),
+            "theta_rms": m.theta_rms.tolist(), "eta_rms": m.eta_rms.tolist(),
+            "n_wavelengths": m.n_points.tolist(), "wl_range_nm": list(m.wl_range),
+            "steps_left_out_K": [round(float(T), 3) for T in m.dropped]})
 
     folder = a.out_dir or a.scan.parent
     folder.mkdir(parents=True, exist_ok=True)
@@ -862,7 +1096,20 @@ def main(argv=None) -> int:
     print(f"signal axis: SR830 {out.attrs['signal_axis_sr830_deg']:.1f} deg, "
           f"Signaloc {out.attrs['signal_axis_signaloc_deg']:.1f} deg")
     if sub is not None:
-        print(f"substrate grid: T {sub.temperatures} K, wavelengths {sub.wavelengths} nm")
+        print(f"substrate grid: T {np.round(sub.temperatures, 1).tolist()} K, "
+              f"wavelengths {sub.wavelengths.tolist()} nm")
+        if sub.model is not None:
+            m = sub.model
+            print("substrate map (per temperature step: wavelengths fitted, residual "
+                  "RMS theta / eta per field unit):")
+            for T, n_, r1, r2 in zip(m.temperatures, m.n_points, m.theta_rms, m.eta_rms):
+                print(f"  {T:6.1f} K: {n_:2d} wl, rms {r1:.2e} / {r2:.2e}")
+            for T in m.dropped:
+                print(f"  {T:6.1f} K: LEFT OUT (residual > {MAP_OUTLIER:g}x the median "
+                      "step: noisy); interpolated from its neighbours")
+            if a.plot:
+                plot_substrate_map(sub, folder / f"{stem}_substrate_map.png")
+                print(f"wrote {folder / (stem + '_substrate_map.png')}")
     print(f"wrote {folder / (stem + '.nc')} and .csv")
     if a.plot:
         groups = loop_groups(out)
