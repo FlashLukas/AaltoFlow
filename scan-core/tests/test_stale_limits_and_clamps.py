@@ -176,3 +176,87 @@ def test_the_scan_tab_keeps_its_ticks_when_detectors_are_added():
     ticked = {it.data(0, QtCore.Qt.UserRole): it.checkState(0) == QtCore.Qt.Checked
               for it in b._det_items()}
     assert set(ticked) == {"vna.s", "vna.s_s21"} and ticked["vna.s"] is True
+
+
+def _ls331_desc():
+    return {"id": "setpoint_1", "min": 0.0, "max": 325.0,
+            "settle": {"policy": "adopt_then_flag", "setpoint_key": "setpoint_1_K",
+                       "flag_key": "stable_1", "tol": 1e-6}}
+
+
+def _ls331():
+    m = {"module": "ls331", "revision": 1,
+         "parameters": [dict(_ls331_desc(), kind="control", type="float")]}
+    inst = _Inst("ls331", m)
+    inst.fresh = m
+    return inst
+
+
+def test_a_steady_rounded_echo_inside_the_limits_stops_the_wait_and_says_why(monkeypatch):
+    """The MO night scan, 2026-12-03: 104.408163 K asked, the 331 stored 104.40
+    and the module reported 104.4 -- inside the limits, so the clamp check
+    found nothing and the scan stood still for the setpoint's 8 h timeout.
+    Now a wrong echo held for STEADY_MISMATCH_S ends the wait, naming both
+    values and the tol that would cover it."""
+    monkeypatch.setattr(M, "CLAMP_CHECK_S", 0.0)
+    monkeypatch.setattr(M, "STEADY_MISMATCH_S", 0.0)
+    target = 4 + 20 * 246 / 49                                   # 104.408163...
+    inst = _ls331()
+    guarded = M._clamp_guard(lambda st: abs(st["setpoint_1_K"] - target) <= 1e-6,
+                             inst, _ls331_desc(), target, "ls331.setpoint_1", False)
+    st = {"setpoint_1_K": 104.4, "stable_1": True}
+    assert guarded(st) is False                       # first sighting: start the clock
+    with pytest.raises(InstrumentError,
+                       match=r"ls331 holds ls331.setpoint_1 at 104.4 for the requested "
+                             r"104.408163.*inside its limits \[0, 325\].*tol.*0.00816"):
+        guarded(st)
+
+
+def test_an_echo_still_on_its_way_is_not_a_steady_mismatch(monkeypatch):
+    """Only ONE value held is suspicious: an echo that keeps changing (a
+    ramped current shown as it goes) restarts the clock every time."""
+    monkeypatch.setattr(M, "CLAMP_CHECK_S", 1e9)
+    monkeypatch.setattr(M, "STEADY_MISMATCH_S", 0.0)
+    inst = _ls331()
+    guarded = M._clamp_guard(lambda st: st["setpoint_1_K"] == 110.0, inst,
+                             _ls331_desc(), 110.0, "ls331.setpoint_1", False)
+    for v in (100.0, 102.0, 104.0, 106.0, 108.0):
+        assert guarded({"setpoint_1_K": v}) is False
+    assert guarded({"setpoint_1_K": 110.0}) is True
+
+
+def test_a_mismatch_is_waited_for_until_steady_mismatch_s(monkeypatch):
+    """Below STEADY_MISMATCH_S nothing changes: a module that is merely slow
+    to show the new setpoint is waited for as before."""
+    monkeypatch.setattr(M, "CLAMP_CHECK_S", 0.0)
+    inst = _ls331()
+    guarded = M._clamp_guard(lambda st: False, inst, _ls331_desc(), 104.408,
+                             "ls331.setpoint_1", False)
+    for _ in range(5):
+        assert guarded({"setpoint_1_K": 104.4}) is False   # default 60 s not reached
+    assert M.STEADY_MISMATCH_S >= 30.0
+
+
+def test_a_scaled_control_is_compared_with_its_limits_in_its_own_unit(monkeypatch):
+    """describe's min/max are in the control's unit (MHz), the wire value in
+    the module's (Hz). An echo that lagged 2 s used to be compared as 2e9 Hz
+    against a max of 6000 (MHz) and reported "clamped" for nothing."""
+    monkeypatch.setattr(M, "CLAMP_CHECK_S", 0.0)
+    m = {"module": "smb", "revision": 1,
+         "parameters": [{"id": "frequency", "kind": "control", "type": "float",
+                         "min": 9e-3, "max": 6000.0, "scale": 1e6}]}
+    inst = _Inst("smb", m)
+    inst.fresh = m
+    desc = dict(m["parameters"][0], settle={"policy": "echoes", "key": "frequency_Hz",
+                                             "tol": 1.0})
+    guarded = M._clamp_guard(lambda st: abs(st["frequency_Hz"] - 2e9) <= 1.0, inst, desc,
+                             2e9, "smb.frequency", False)
+    assert guarded({"frequency_Hz": 1e9}) is False
+    assert guarded({"frequency_Hz": 1e9}) is False        # checked: 2000 MHz is legal
+    assert inst.asked == ["describe"]
+    assert guarded({"frequency_Hz": 2e9}) is True
+    # and a request really above the max still fails fast, in MHz
+    guarded = M._clamp_guard(lambda st: False, inst, desc, 7e9, "smb.frequency", False)
+    guarded({"frequency_Hz": 6e9})
+    with pytest.raises(InstrumentError, match=r"clamped smb.frequency 7000 -> 6000.*6000\]"):
+        guarded({"frequency_Hz": 6e9})

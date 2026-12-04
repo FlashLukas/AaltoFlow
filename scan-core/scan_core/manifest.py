@@ -62,6 +62,14 @@ _POLICIES = {
 #: against the module's CURRENT limits (see _clamp_guard)
 CLAMP_CHECK_S = 2.0
 
+#: an echoed setpoint that sits on ONE other value -- inside the limits --
+#: for this long ends the wait with a message saying why (see _clamp_guard).
+#: An echo is a setpoint, not a measurement: a healthy module shows the new
+#: value within a status frame or two of the command, so a minute of the
+#: same wrong number is a module that rounds or clamps without saying so,
+#: never a slow instrument (its progress is in the FLAG, not the echo).
+STEADY_MISMATCH_S = 60.0
+
 
 def _clamp_guard(predicate, inst, desc: dict, wire, pid: str, is_bool: bool):
     """Fail FAST when the service adopted a DIFFERENT value than asked for.
@@ -75,7 +83,20 @@ def _clamp_guard(predicate, inst, desc: dict, wire, pid: str, is_bool: bool):
     echoes' key): if the echo has stayed on another value for CLAMP_CHECK_S,
     re-read `describe` ONCE; if the request lies outside the module's current
     [min, max], raise at once, naming both values and the limits. Inside the
-    limits it is just slow, and the normal wait goes on.
+    limits it may just be slow, and the normal wait goes on -- but not for
+    ever: an echo that has sat on the SAME other value for STEADY_MISMATCH_S
+    raises too (_steady_mismatch).
+
+    Why the second rule (the MO night scan, 2026-12-03): the ls331 was asked
+    for 104.408163 K, the 331 stored 104.40, and the module reported 104.4.
+    That is inside the limits, so the check above found nothing, and the scan
+    stood still for the setpoint's whole timeout -- 8 h -- with every service
+    answering and nothing on screen saying why. A setpoint echo does not
+    drift towards its target (a ramp or a move reports progress in the FLAG),
+    so one wrong value held for a minute is a module that rounds or clamps
+    without declaring it (or never took the command). Stopping then, naming
+    both values and the fix, turns an 8 h silent hang into a one-minute
+    error with a cause.
     """
     if is_bool:
         return predicate
@@ -105,6 +126,8 @@ def _clamp_guard(predicate, inst, desc: dict, wire, pid: str, is_bool: bool):
         if state["seen"] != got:                       # still moving: restart the clock
             state["seen"], state["since"] = got, now
             return False
+        if now - state["since"] >= STEADY_MISMATCH_S:
+            _steady_mismatch(inst, desc, wire, got, pid, now - state["since"])
         if state["checked"] or now - state["since"] < CLAMP_CHECK_S:
             return False
         state["checked"] = True
@@ -117,16 +140,42 @@ def _clamp_guard(predicate, inst, desc: dict, wire, pid: str, is_bool: bool):
                      if p.get("id") == desc.get("id")), {})
         lo, hi = mine.get("min"), mine.get("max")
         scale = float(desc.get("scale", 1.0)) or 1.0
-        if (lo is not None and wire < lo) or (hi is not None and wire > hi):
+        # describe's min/max are in the control's own unit (MHz), the wire
+        # value in the module's (Hz, x scale): compare like with like. (Until
+        # 2026-12-03 the wire value was compared with min/max directly, so a
+        # scaled control whose echo lagged 2 s was "clamped" for nothing.)
+        asked = wire / scale
+        if (lo is not None and asked < lo) or (hi is not None and asked > hi):
             module = getattr(inst, "alias", None) or fresh.get("module") or inst.name
             raise InstrumentError(
-                f"{module} clamped {pid} {wire / scale:g} -> {got / scale:g}: its limits "
-                f"are now [{(lo if lo is not None else float('-inf')) / scale:g}, "
-                f"{(hi if hi is not None else float('inf')) / scale:g}] -- the module "
+                f"{module} clamped {pid} {asked:g} -> {got / scale:g}: its limits "
+                f"are now [{lo if lo is not None else float('-inf'):g}, "
+                f"{hi if hi is not None else float('inf'):g}] -- the module "
                 f"changed (e.g. a smaller scan array) since the scan was checked")
         return False
 
     return guarded
+
+
+def _steady_mismatch(inst, desc: dict, wire, got, pid: str, held_s: float):
+    """Raise: the echo has held `got` instead of `wire` for `held_s` seconds
+    (see _clamp_guard). Both values are shown in the control's unit, the
+    difference in wire units (the unit of the module's `tol`)."""
+    module = (getattr(inst, "alias", None) or (inst.manifest or {}).get("module")
+              or inst.name)
+    scale = float(desc.get("scale", 1.0)) or 1.0
+    lo, hi = desc.get("min"), desc.get("max")
+    lim = ""                                     # min/max: the control's own unit
+    if lo is not None or hi is not None:
+        lim = (f" (inside its limits [{lo if lo is not None else float('-inf'):g}, "
+               f"{hi if hi is not None else float('inf'):g}])")
+    raise InstrumentError(
+        f"{module} holds {pid} at {got / scale:.10g} for the requested "
+        f"{wire / scale:.10g}{lim} for {held_s:.0f} s: either it did not take "
+        f"the new value, or it rounds or clamps it without saying so. The "
+        f"module must echo the value it was asked for, or declare a settle "
+        f"`tol` of at least {abs(got - wire):.3g} in its describe "
+        f"(docs/DEVELOPER_NOTES.md gotcha #51)")
 
 
 def _state_in(key, states):
