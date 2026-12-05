@@ -260,6 +260,7 @@ scan_core/
   data.py       # re-exports aaltoview.data (read measurements back)
   catalogue.py  # the run catalogue: SQLite index of the data folder + search + CLI
   eln.py        # send a run to eLabFTW (API v2): entry, preview, upload ledger, key store, CLI
+  mcp_server.py # the scan server as tools for an AI assistant (MCP over stdio; scripts/run_mcp.py)
 apps/
   scan_builder.py  # PySide6 cockpit
   suite.py         # the measurement suite (Control / Navigator / Scan / Measurement / Data / Catalogue / Settings)
@@ -1508,6 +1509,12 @@ From a script or a console the same works with
 `get_live`, `abort`, `queue_add`, `queue_remove`, `queue_move`, `download`,
 `get_registry` -> `scan_core.registry_wire.registry_from_wire` to validate a
 recipe against the server's instruments, ...). Details: docs/DEVELOPER_NOTES.md, section 4f.
+
+An AI assistant (Claude) reaches the scan server the same way, through the
+MCP server `scripts/run_mcp.py` (`scan_core/mcp_server.py`): look, check scan
+definitions, save drafts and, if Mission Control > *AI access...* allows it,
+run scans. The main README, "AI access", says how to set it up; the
+developer notes, section 4n, how it is built.
 
 ## Run info, instrument snapshots, and recalling settings
 

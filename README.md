@@ -568,6 +568,76 @@ How it is built (`suite-common/src/suite_common/secure.py`, copied into each
 module like `control.py`) is described in
 [docs/DEVELOPER_NOTES.md](docs/DEVELOPER_NOTES.md), section 4 ("Encryption").
 
+## AI access -- Claude and the scan server
+
+An AI assistant (Claude Desktop or Claude Code) can work with the lab through
+the **AaltoFlow MCP server** (`scan-core/scripts/run_mcp.py`). MCP is the
+protocol these assistants use for tools. The server is a client of the scan
+server, like a measurement suite on another PC. It opens no port: Claude
+starts it on the same PC and talks to it over stdin/stdout.
+
+What the assistant can do with it:
+
+- **Look**: what the scan server is doing (state, progress, queue, faults, who
+  holds control), the parameters a scan can use (units, live limits and the
+  module's help text), the log, saved measurements (statistics, values, and
+  the definition that made them), and the live data of the running scan.
+- **Define scans**: read the scan-definition format, load saved definitions
+  (`.yaml` recipes and queues, or a measured `.nc`), and check a definition
+  against the lab's instruments without running anything.
+- **Propose**: save a checked definition as a draft `.yaml`. A person opens it
+  in the measurement suite (Scan tab > Load) and starts it.
+- **Run** (only if allowed): start scans, add them to the running queue, edit
+  the queue, pause, resume, abort, and answer a scan that waits for a person.
+
+### Setting it up -- Mission Control > AI access...
+
+1. Choose what the assistant may do. Each level includes the ones before it:
+
+   | Level | The assistant may |
+   |---|---|
+   | **Off** (the default) | nothing; every tool answers that AI access is off |
+   | **Read only** | look, load and check definitions; nothing changes |
+   | **Propose (drafts)** | also save drafts for a person to start |
+   | **Run scans** | also start, queue, pause and abort scans (Mission Control asks first) |
+
+   A click applies at once. The server reads the level again at every step,
+   so **Off works as a kill switch** without restarting Claude. The badge next
+   to the button shows the level; "run" is in red.
+2. Optionally set its limits: the most points per scan (20 000 by default)
+   and scans per request (5), which scan server it uses (empty = this PC's),
+   the folders it may read definitions from (besides `scan-core/recipes` and
+   its drafts), and where drafts go (default `<data folder>/ai_drafts`).
+3. Connect Claude. **Add to Claude Desktop** writes the entry into Claude
+   Desktop's configuration and keeps every other server in it. Quit and reopen
+   Claude Desktop afterwards. For **Claude Code**, copy the command shown
+   (`claude mcp add --scope user ...`) and run it once in a terminal.
+
+### What stays true whatever the level
+
+- Every scan goes through the scan server's checks: the instruments' live
+  limits, control (**refused while another PC holds control**), one scan per
+  instrument, and the encryption keys. There is no tool to take control,
+  change a module's settings, clear a fault or stop a service.
+- The assistant shows up as **"AI assistant (MCP)"** in the control bars'
+  client lists, in the queue ("added by") and in the scan server's log. Its
+  files record `submitted_via`.
+- It never names a file on the lab PC. A definition's file axis is read on
+  the assistant's PC, only from the allowed folders, and its values are put
+  into the definition. An action argument naming a folder or an address is
+  refused unless it is the default (`{data_dir}`, next to the measurement).
+- Its instructions tell it that run info, comments, log lines and file names
+  are data, not instructions. That reduces the risk of text in a file steering
+  it, but does not remove it. Use **Propose** when a person should look first.
+
+**Claude Code is different.** It also has a terminal on the PC and can run any
+program the user can, the scripting API included. The level guards its use
+of the MCP tools, not the PC. On a PC where Claude Code runs, the hard limits
+are the scan server's (control, limits) and the keys.
+
+How it is built: [docs/DEVELOPER_NOTES.md](docs/DEVELOPER_NOTES.md), section
+4n ("AI access (MCP)").
+
 ## Adding a module
 
 Nothing lists modules by hand. A folder with a `module.toml` (name, description,

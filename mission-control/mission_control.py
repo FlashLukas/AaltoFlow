@@ -54,6 +54,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from suite_common import get_setting, set_setting, set_setup_name
 from suite_common import hwlock
 from suite_common import secure
+from suite_common import ai_access
 from suite_common import instruments as finder
 from suite_common import (ENDPOINTS_ENV, PRODUCT, add_remote, default_root,
                           discover, endpoints_json, gui_args, probe,
@@ -77,6 +78,8 @@ from suite_common.modules import (CATEGORIES, LOCAL_FILE, MANIFEST, ManifestErro
 # IN PLACE at startup, so every C[...] read follows the active theme.
 from theme import COLORS as C, DARK, set_theme, build_stylesheet, apply_palette  # noqa: E402
 from security_window import SecurityDialog, style_badge  # noqa: E402
+from ai_access_window import AiAccessDialog  # noqa: E402
+from ai_access_window import style_badge as style_ai_badge  # noqa: E402
 from datafile_start import plan_rows, run_helper  # noqa: E402
 from datafile_dialog import DataFileDialog  # noqa: E402
 
@@ -2610,6 +2613,17 @@ class MainWindow(QtWidgets.QMainWindow):
         setup_btn.clicked.connect(lambda: self.edit_setup_name())
         mrow.addWidget(exp); mrow.addWidget(imp); mrow.addWidget(setup_btn)
         mrow.addWidget(sec); mrow.addWidget(self.sec_badge)
+        # AI access (MCP): what an AI assistant may do through the scan server,
+        # and connecting Claude to it (ai_access_window.py). The badge says the
+        # level at a glance -- "run" in red: it can move instruments.
+        ai = QtWidgets.QPushButton("AI access…")
+        ai.setToolTip("What an AI assistant (Claude) may do in this lab: off / read / "
+                      "propose / run scans, its limits, and connecting Claude")
+        ai.clicked.connect(lambda: self.show_ai_access())
+        self.ai_badge = QtWidgets.QLabel()
+        self.ai_badge.setToolTip("What an AI assistant may do on this PC "
+                                 "(AI access… to change it)")
+        mrow.addWidget(ai); mrow.addWidget(self.ai_badge)
         col.addLayout(mrow)
 
         self.problems_lbl = QtWidgets.QLabel(); self.problems_lbl.setWordWrap(True)
@@ -2660,8 +2674,11 @@ class MainWindow(QtWidgets.QMainWindow):
         # The policy file sits in the keyring, often on a network share:
         # read it every SECURITY_BADGE_MS, not on every tick.
         self.refresh_security_badge()
+        self.refresh_ai_badge()
         self.badge_timer = QtCore.QTimer(self)
         self.badge_timer.timeout.connect(self.refresh_security_badge)
+        # the AI level may also be changed by another Mission Control on this PC
+        self.badge_timer.timeout.connect(self.refresh_ai_badge)
         self.badge_timer.start(SECURITY_BADGE_MS)
 
     # ---- discovery --------------------------------------------------------
@@ -2942,6 +2959,24 @@ class MainWindow(QtWidgets.QMainWindow):
             dlg.refresh()
         dlg.show(); dlg.raise_()
         return dlg
+
+    def show_ai_access(self) -> AiAccessDialog:
+        """The AI access window (non-modal: it stays open next to the cards)."""
+        dlg = getattr(self, "_ai_access", None)
+        if dlg is None:
+            dlg = self._ai_access = AiAccessDialog(
+                self, root=ROOT, log=self.log, on_change=self.refresh_ai_badge)
+        else:
+            dlg.refresh()
+        dlg.show(); dlg.raise_()
+        return dlg
+
+    def refresh_ai_badge(self) -> None:
+        try:
+            s = ai_access.load(ROOT)
+        except Exception:                   # a broken settings file must not break the window
+            s = ai_access.AccessSettings()
+        style_ai_badge(self.ai_badge, s)
 
     def refresh_security_badge(self) -> None:
         try:

@@ -86,7 +86,8 @@ import numpy as np
 import zmq
 
 from suite_common import secure
-from suite_common.control import ControlLease, describe_holder, from_other_pc, pc_of
+from suite_common.control import (ADDRESS_ARGS, ARG_SUFFIXES, PATH_ARGS, ControlLease,
+                                  describe_holder, from_other_pc, pc_of)
 
 from . import autosave
 from .engine import run
@@ -355,6 +356,13 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}
 DESIGN_MAX_BYTES = 32 * 2**20
 
 
+#: values of a file / address action argument a definition from another PC
+#: may use: empty (the module's own default) and the placeholders scan-core
+#: fills in itself (manifest.fill_placeholders). "{data_dir}/x" is NOT one:
+#: "{data_dir}/../.." would leave the data folder again.
+REMOTE_OK_VALUES = ("", "{data_dir}")
+
+
 def recipe_file_refs(d) -> list[str]:
     """Every file a scan definition would READ on the PC that runs it: an
     axis's (or a zip member's, a raster side's) `path`, a scout mask's
@@ -362,12 +370,40 @@ def recipe_file_refs(d) -> list[str]:
     (security review 2026-11-26): a `file` axis turns each line of any text
     file on this PC into a setpoint, readable back through the live data and
     the saved .nc. scan_server_client.inline_files puts the values in
-    instead before submitting."""
+    instead before submitting.
+
+    Also every ACTION ARGUMENT that names a file, a folder or another
+    program's address (2026-12-05): the scan server talks to the modules with
+    THIS PC's key, so a module believes such an argument comes from its own
+    PC and accepts it (suite_common.control.path_refusal). Without this check
+    a definition from another PC could pass the scan server a `folder` the
+    module itself would have refused -- camera's save_picture would then
+    create any folder and write into it, a network share included. The
+    names are the modules' own lists (control.PATH_ARGS / ADDRESS_ARGS /
+    ARG_SUFFIXES), so the two checks cannot drift apart. Allowed: an empty
+    value (the module's default) and the placeholders scan-core fills in
+    itself (REMOTE_OK_VALUES, e.g. "{data_dir}" = next to the measurement)."""
     out: list[str] = []
+
+    def check_args(action, args):
+        for k, v in args.items():
+            k = str(k)
+            if not (k in PATH_ARGS or k in ADDRESS_ARGS or k.endswith(ARG_SUFFIXES)):
+                continue
+            if v is None or (isinstance(v, str) and v.strip() in REMOTE_OK_VALUES):
+                continue
+            out.append(f"action {action} {k} {v!r}")
 
     def walk(x, key=""):
         if isinstance(x, dict):
+            act = x.get("action")
+            is_action = (isinstance(act, str) and act != "call"
+                         and isinstance(x.get("args"), dict))
+            if is_action:
+                check_args(act, x["args"])
             for k, v in x.items():
+                if is_action and k == "args":
+                    continue                    # checked just above, by its own rule
                 if k == "path" and isinstance(v, str) and v.strip():
                     out.append(f"{key or 'axis'} path {v!r}")
                 elif k == "from" and key in ("scout", "mask") and v:
@@ -379,6 +415,8 @@ def recipe_file_refs(d) -> list[str]:
                 walk(v, key)
     walk(d)
     return out
+
+
 #: bytes per get_file reply: a big measurement comes in pieces, so no single
 #: request holds the server's command thread (and an Abort) for long
 FILE_CHUNK = 4 * 2**20
@@ -1304,9 +1342,10 @@ class ScanServer:
             if refs:
                 return {"ok": False, "refused": "own_pc",
                         "error": f"entry {k + 1}: a scan definition from another PC may not "
-                                 f"read files on this PC ({', '.join(refs[:3])}): put the "
-                                 f"values into it (the measurement suite does that for "
-                                 f"file axes), or submit it on this PC"}
+                                 f"name files, folders or addresses on this PC "
+                                 f"({', '.join(refs[:3])}): put the values into it (the "
+                                 f"measurement suite does that for file axes), leave an "
+                                 f"action's folder at its default, or submit it on this PC"}
             try:
                 recipe = Recipe.from_dict(item["recipe"])
             except Exception as exc:

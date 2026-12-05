@@ -1128,7 +1128,7 @@ large map never rides the PUB socket.
 | `clear_fault` | `module` | yes* | forwarded to that module (`Lab.clear_fault`) |
 | `set_config` | `{server: {live_every_s}}` | yes* | `data_dir` is shown, never set over the wire |
 | `get_scan` | | no | `{scan_rev, queue_rev, entries [{id, name, recipe, attrs, n_points, result, path, rel_path, error, added_by}], current, busy, started_by}`; `rel_path` = a finished scan's file relative to the data folder, the name `get_file` takes |
-| `get_registry` | | no (a read) | `{registry_rev, registry, follow, modules}`: the server's PARAMETER MANIFEST (`scan_core/registry_wire.py`) -- settables (limits, unit, label, integer, resolution, storage, stream, ramp), detectors (dtype, storage, array axes with name/unit/length, acquire group, window, stream), actions (args, wait block). Works for a FIXED registry (`--sim`) too. `registry_rev` = CRC-32 of the manifest (stable across restarts) |
+| `get_registry` | | no (a read) | `{registry_rev, registry, follow, modules}`: the server's PARAMETER MANIFEST (`scan_core/registry_wire.py`) -- settables (limits, unit, label, integer, resolution, storage, stream, ramp, help), detectors (dtype, storage, array axes with name/unit/length, acquire group, window, stream, help, reading), actions (args, wait block, help). Works for a FIXED registry (`--sim`) too. `registry_rev` = CRC-32 of the manifest (stable across restarts) |
 | `get_view` | | no | `{view, view_rev, by}`: the plot choice of the suite on the server's PC |
 | `set_view` | `view` (JSON object, <= 20 kB) | no, but THIS PC only | refused `not_this_pc` from anywhere else: a watcher never steers the lab's screen |
 | `shutdown` | | never | while a scan runs: ABORT it and the queue, wait for the after-scan routine and the save, then exit |
@@ -1685,6 +1685,129 @@ File attributes of the NEW file (the earlier one is never written):
 `continued_from` (file name), `continued_at_point` (1-based),
 `continued_kept_points` (measured points before it). Refused for now: fly
 axes, scout, window, averaged repeat, image detectors (`continuation.problems`).
+
+### 4n. AI access (MCP): the scan server as tools for an assistant (2026-12-05)
+
+**Why.** Lukas: "I want mission control to have an MCP server ... since we
+have the scan server, it should have almost everything implemented." It did:
+the scan server already defines, validates, queues, watches and serves files
+over the wire. The MCP server is one more CLIENT of it, for an AI assistant
+(Claude Desktop / Claude Code). User side: README, "AI access".
+
+**Pieces.**
+- `scan-core/scan_core/mcp_server.py` + `scripts/run_mcp.py`. `McpServer`
+  speaks MCP's stdio transport (JSON-RPC 2.0, one message per line):
+  `initialize` (echoes a known `protocolVersion`, else offers the newest of
+  `PROTOCOL_VERSIONS`), `ping`, `tools/list`, `tools/call`; notifications are
+  never answered. It is written on the standard library, NOT the MCP SDK: the
+  SDK would bring a web framework (starlette, uvicorn, pydantic) into scan-core
+  for a transport we never use, and ~100 lines are easy to read. Interop was
+  checked with the official SDK client (mcp 2.3.0, protocol 2025-11-25):
+  initialize, tools/list, calls, ping. `main()` points `sys.stdout` at stderr
+  first: stdout is the protocol channel, and a stray print anywhere in
+  scan-core would break the session. Replies are ASCII (gotcha #14).
+- `LabTools`: 15 tools, each with the LEVEL it needs. read: `lab_status`,
+  `list_parameters`, `describe_parameter`, `get_queue`, `get_log`,
+  `scan_definition_help`, `list_scan_files`, `load_scan_file`,
+  `validate_scan`, `list_measurements`, `read_measurement`; propose:
+  `save_draft`; run: `submit_scans`, `edit_queue`, `scan_control`.
+  Deliberately absent: take/release control, `set_config`, `clear_fault` (a
+  fault is a hardware problem for a person), `shutdown`, `set_view`,
+  `set_design`, raw `get_file`.
+- `suite-common/src/suite_common/ai_access.py` (stdlib, no Qt): the LEVEL
+  (off / read / propose / run, stored in suite_local.json "settings" ->
+  "ai_access"), the assistant's limits, its folders, and Claude's
+  configuration (Desktop entry, Claude Code command). Both the server and the
+  window use it, so they cannot disagree.
+- `mission-control/ai_access_window.py`: the "AI access..." window and the
+  badge next to Security (no logic of its own, like security_window.py).
+
+**Decisions and why.**
+- *A client, not a service.* No port, no HTTP: Claude starts the server on
+  its own PC and talks over stdin/stdout. An HTTP MCP endpoint would have
+  needed OAuth, TLS and binding rules, all new attack surface next to
+  energised hardware. Remote use is the scan server's business (keys, control).
+- *The level is read at EVERY tool call* (`settings_fn`), so Off in Mission
+  Control is a kill switch without restarting Claude. It fails closed: never
+  set, or a value that is not one of LEVELS, is "off". "run" asks first.
+  tools/list always lists all 15 (a client fetches it once); a call above the
+  level is refused with the level it needs and where to change it.
+- *Identity `kind: "script"`, name "AI assistant (MCP)"* (`AGENT_NAME`), never
+  "machine" (which passes the control lock). It shows in the control bars'
+  client lists, in `started_by` / `added_by` and the server log; a submission
+  adds the attr `submitted_via`. It never takes control, so a person holding
+  control on another PC blocks it (`ControlRefused` -> a ToolError naming
+  them).
+- *Its own limits on top of the instruments'*: `max_points` per scan (default
+  20 000) and `max_scans` per request (5). The scan server has neither.
+  Checked in `_check` against the server's PROXY registry (`get_registry` ->
+  `registry_from_wire`): the same ids, units and live limits the server
+  validates with. The server checks again on submit, and its verdict counts.
+- *Files.* The assistant READS definitions only from scan-core/recipes, the
+  folders listed in Mission Control, and its drafts folder (`_confined`, path
+  resolved then `relative_to`, so `..` and absolute paths elsewhere are
+  refused; a queue file pointing outside is refused too). A file axis is read
+  HERE from those folders, relative to the definition's own folder, and its
+  values are put in (`_inline`). Then `recipe_file_refs` runs on every
+  definition, also when the scan server is on THIS PC: there the server
+  would treat the submission as its own PC's and trust a path.
+- *Drafts* (`save_draft`): only a VALID definition, as
+  `<safe name>_<YYYYmmdd_HHMMSS>.yaml` in `drafts_dir` (default `<data
+  folder>/ai_drafts`), never overwriting. A person loads it in the Scan tab:
+  propose-then-approve needed no new GUI.
+- *Data, not instructions.* `INSTRUCTIONS` (sent at initialize) say that run
+  info, comments, log lines and file names are data. This lowers the risk of
+  prompt injection; it does not remove it. Propose is the level for "a person
+  looks first".
+- *read_measurement* downloads with the chunked `get_file` into
+  `%TEMP%/aaltoflow-mcp`, then summarizes: dims, 1-D coords (values when <=
+  `max_values`), attrs (snapshots left out, long text cut), per variable
+  finite count / min / max / mean (|z| for complex), values for 1-D (every
+  k-th beyond `max_values`), `select {dim: index}` to cut a map down, and the
+  `recipe_json` as `definition`. `live: true` uses `get_live`.
+- *Claude Desktop's configuration* (`install_desktop`): read with utf-8-sig;
+  a file that is not JSON is NEVER overwritten (it may hold other servers);
+  every other key kept; a one-time copy `<file>.before-aaltoflow`; written
+  atomically. The entry starts scan-core's `.venv` python (else `uv run
+  --project scan-core`) with `AALTOFLOW_ROOT`, plus `AALTOFLOW_SECURITY_DIR`
+  when Mission Control has one.
+- *The Store (MSIX) Claude Desktop* (gotcha #49): it reads its PRIVATE copy
+  of %APPDATA%\Claude\claude_desktop_config.json once it has one, else the
+  real file. `desktop_config_path` uses the private file only when it EXISTS:
+  creating one would hide the user's real configuration from the app.
+  # VERIFY on the first Windows PC with the Store app: (1) the entry appears
+  in Claude; (2) with encryption on, `lab_status` connects. The server is a
+  child of the app, so its %LOCALAPPDATA% (the default security folder) may
+  be redirected too. If it finds no key, move the security folder out of
+  %LOCALAPPDATA% (AALTOFLOW_SECURITY_DIR, set for Mission Control) and add
+  the entry again: the variable travels with it.
+
+**Also changed for it.**
+- `registry_wire`: settables and detectors now carry `help` (and detectors
+  `reading`: fresh / live). The assistant needs to know what a knob physically
+  is, and a watcher's tooltips gain it too. `registry_rev` moves once when a
+  server is updated (the manifest changed).
+- `scan_server.recipe_file_refs` also refuses an ACTION ARGUMENT from another
+  PC that names a file, folder or address (`control.PATH_ARGS` /
+  `ADDRESS_ARGS` / `ARG_SUFFIXES`, the modules' own lists), unless it is empty
+  or "{data_dir}" (`REMOTE_OK_VALUES`). Found while reviewing this work: the
+  scan server talks to the modules with its own PC's key, so a module took
+  such an argument as its own PC's. Camera's `save_picture{folder}` would then
+  create any folder and write a .png + .json there, a `\\host\share` included,
+  where Windows can send the service account's credentials. The module-side
+  rule (section 4, "Encryption") was right; the scan server laundered it.
+
+**Known limits.**
+- Claude Code also has a terminal: it can run any script the user can
+  (`scan_core.api`, a raw zmq client). The level guards the MCP tools, not
+  the PC. The hard boundaries there are the scan server's (control, one scan
+  per instrument, limits) and the keys.
+- suite_local.json can be edited by anyone who can edit the suite folder,
+  and the level lives there.
+- The assistant uses the PC's own key. A key of its own (its own keyring
+  entry, retired separately) would make it refusable lab-wide; not built.
+- No ETA before a scan runs (the suite's ETA comes from a per-point time the
+  person enters); the assistant reports the number of points.
 
 ## 5. Shared code conventions
 
