@@ -409,6 +409,57 @@ def test_add_module_from_the_online_catalog(env, tmp_path):
         httpd.shutdown()
 
 
+def test_add_module_from_this_slim_git_copy(env, tmp_path):
+    """A slim git copy (tools/pick_modules.py) adds a module with git, not by
+    copying a pack into a folder git does not look at."""
+    import shutil
+    import subprocess
+    from suite_common import catalog as K
+    from suite_common import slim
+    from suite_common.modules import discover_local
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    mc, win, root, app = env
+    origin = tmp_path / "origin"
+    for b in slim.BASE:
+        (origin / b).mkdir(parents=True)
+        (origin / b / "x.txt").write_text(b)
+    _module(origin, "modules/other/magnet-control", "magnet", 16500)
+    _module(origin, "modules/other/lockin-control", "lockin", 16502)
+    (origin / K.CATALOG_FILE).write_text(K.catalog_text(discover_local(origin)[0]),
+                                         encoding="utf-8")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q", str(origin)], check=True)
+    subprocess.run([*git, "-C", str(origin), "add", "-A"], check=True)
+    subprocess.run([*git, "-C", str(origin), "commit", "-q", "-m", "s"], check=True)
+    pc = tmp_path / "pc"
+    subprocess.run(["git", "clone", "-q", "--sparse", str(origin), str(pc)], check=True)
+    slim.choose(pc, add=["magnet"])
+
+    plain = win.add_module()                              # the launcher's root: no git
+    try:
+        assert plain.b_git.isHidden()
+    finally:
+        plain.close()
+    dlg = mc.AddModuleDialog(pc)
+    try:
+        assert not dlg.b_git.isHidden()
+        dlg.open_repo()
+        rows = {dlg.tree.topLevelItem(i).data(0, mc.QtCore.Qt.UserRole):
+                dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())}
+        assert rows["magnet"].text(2) == "already here" and rows["magnet"].isDisabled()
+        assert rows["lockin"].text(2) == "new" and dlg.checked_keys() == []   # you pick
+        dlg.set_checked(["lockin"])
+        assert "1 of 2" in dlg.src_lbl.text()
+        dlg.install_checked(build=False)
+        _wait(app, lambda: not dlg.busy and "checked out into" in dlg.logbox.toPlainText())
+        assert (pc / "modules/other/lockin-control/module.toml").is_file()
+        assert slim.present(pc) == {"magnet": True, "lockin": True}
+        assert "2 of 2" in dlg.src_lbl.text()
+    finally:
+        dlg.close()
+
+
 def test_an_unreachable_catalog_is_explained_not_raised(env):
     mc, win, root, app = env
     dlg = win.add_module()
@@ -553,9 +604,16 @@ def test_card_shows_the_address_its_service_holds(env, lockdir):
     from suite_common import hwlock
     lock = hwlock.claim("GPIB0::6::INSTR", "magnet")
     try:
-        win.prober._round()                    # the same path the timer takes
-        _pump(app, 0.1)
         mag, lockin = win.cards["magnet"], win.cards["lockin"]
+        # The same race as on release (below): a round the prober's own timer
+        # started BEFORE the claim can deliver "holds nothing" after ours --
+        # seen 2026-12-06 right after the online-catalog test. Converge.
+        deadline = time.monotonic() + 3.0
+        while True:
+            win.prober._round()                # the same path the timer takes
+            _pump(app, 0.1)
+            if mag.hw.isVisibleTo(mag) or time.monotonic() > deadline:
+                break
         assert mag.hw.isVisibleTo(mag) and mag.hw.text() == "holds GPIB0::6"
         assert "GPIB0::6::INSTR" in mag.hw.toolTip()
         assert not lockin.hw.isVisibleTo(lockin)

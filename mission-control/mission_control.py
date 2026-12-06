@@ -55,6 +55,7 @@ from suite_common import get_setting, set_setting, set_setup_name
 from suite_common import hwlock
 from suite_common import secure
 from suite_common import ai_access
+from suite_common import slim
 from suite_common import instruments as finder
 from suite_common import (ENDPOINTS_ENV, PRODUCT, add_remote, default_root,
                           discover, endpoints_json, gui_args, probe,
@@ -1254,6 +1255,7 @@ class AddModuleDialog(QtWidgets.QDialog):
     _fetched = QtCore.Signal(object, str)        # catalog | None, error text
     _dl_note = QtCore.Signal(str)
     _dl_done = QtCore.Signal(object, object)     # [(key, zip path)], [errors]
+    _git_done = QtCore.Signal(object, str)       # [InstallPlan], error text
 
     ACTION_TEXT = {"new": "new", "update": "update", "conflict": "cannot install",
                    "same": "already here"}
@@ -1275,6 +1277,11 @@ class AddModuleDialog(QtWidgets.QDialog):
         self._fetched.connect(self._on_fetched)
         self._dl_note.connect(self.say)
         self._dl_done.connect(self._on_downloaded)
+        self._git_done.connect(self._on_git_done)
+        # "from this repository": a slim git copy (tools/pick_modules.py) takes
+        # more of the suite's modules with git, so `git pull` keeps updating
+        # them -- a copied pack inside a git copy would be outside git's view
+        self.repo = False
 
         v = QtWidgets.QVBoxLayout(self)
         src_row = QtWidgets.QHBoxLayout()
@@ -1289,6 +1296,13 @@ class AddModuleDialog(QtWidgets.QDialog):
         b_web.setToolTip("The newest published release on GitHub, or a mirror of one")
         b_web.clicked.connect(self._pick_online)
         src_row.addWidget(b_dir); src_row.addWidget(b_zip); src_row.addWidget(b_web)
+        self.b_git = QtWidgets.QPushButton("From this repository (git)…")
+        self.b_git.setToolTip("This PC has a slim git copy of the suite (only some "
+                              "modules): fetch more of them with git, so 'git pull' "
+                              "updates them too (tools/pick_modules.py)")
+        self.b_git.clicked.connect(self.open_repo)
+        self.b_git.setVisible(slim.is_slim(self.root))
+        src_row.addWidget(self.b_git)
         self.src_lbl = QtWidgets.QLabel("Choose where the modules come from.")
         self.src_lbl.setObjectName("meta"); self.src_lbl.setWordWrap(True)
         src_row.addWidget(self.src_lbl, 1)
@@ -1404,6 +1418,7 @@ class AddModuleDialog(QtWidgets.QDialog):
         if self.source is not None:
             self.source.close()
             self.source = None
+        self.repo = False
         self.catalog = doc
         entries = [e for e in doc.get("modules", []) if e.get("downloads")]
         self.plans = self._sorted(plan_install([self._online_spec(e) for e in entries],
@@ -1434,8 +1449,36 @@ class AddModuleDialog(QtWidgets.QDialog):
         dls = self._entry(key)["downloads"]
         return "offline" if self.pkg_box.isChecked() and "offline" in dls else "code"
 
+    def open_repo(self) -> None:
+        """The suite's modules from this git copy's own catalog.json: the ones
+        not checked out can be added (git sparse-checkout), nothing is copied."""
+        if self.source is not None:
+            self.source.close()
+            self.source = None
+        self.catalog, self.repo = None, True
+        self.pkg_box.hide()
+        try:
+            entries = slim.catalog_modules(self.root)
+            here = slim.present(self.root)
+        except slim.SlimError as exc:
+            self.plans = []
+            self.src_lbl.setText("this repository: cannot read its catalog")
+            self.problems.setText(str(exc)); self.problems.show()
+            self._fill()
+            return
+        plans = plan_install([spec_from_entry(e) for e in entries], self.root)
+        for p in plans:
+            if here.get(p.spec.key):
+                p.action, p.reason = "same", "checked out here -- git pull updates it"
+        self.plans = self._sorted(plans)
+        self.src_lbl.setText(f"this git copy  ·  {sum(here.values())} of {len(entries)} "
+                             "modules checked out")
+        self.problems.hide()
+        self._fill()
+
     def open_source(self, path) -> None:
         self.catalog = None
+        self.repo = False
         self.pkg_box.hide()
         if self.source is not None:
             self.source.close()
@@ -1489,8 +1532,11 @@ class AddModuleDialog(QtWidgets.QDialog):
             for c in range(4):
                 it.setToolTip(c, tip)
             if plan.installable:
+                # A pack or a release holds what you came for: its new modules
+                # are pre-ticked. This repository holds EVERY module of the
+                # suite -- nothing is ticked, you pick the ones you need.
                 it.setCheckState(0, QtCore.Qt.Checked if plan.action == "new"
-                                 else QtCore.Qt.Unchecked)
+                                 and not self.repo else QtCore.Qt.Unchecked)
             else:
                 it.setDisabled(True)
                 it.setForeground(2, QtGui.QColor(C["danger"] if plan.action == "conflict"
@@ -1524,6 +1570,11 @@ class AddModuleDialog(QtWidgets.QDialog):
         keys = self.checked_keys()
         self.btn_install.setEnabled(bool(keys) and not self.busy)
         self.btn_close.setEnabled(self._proc is None)   # a download can be cancelled
+        if self.repo:
+            self.build_lbl.setText(
+                "fetched with git from where this copy was cloned; environments: online "
+                "with uv sync -- needs PyPI" if keys else "")
+            return
         if self.catalog is not None and keys:
             size = sum(self._entry(k)["downloads"][self._kind(k)]["size"] for k in keys)
             if self.pkg_box.isChecked():
@@ -1561,6 +1612,9 @@ class AddModuleDialog(QtWidgets.QDialog):
         if not keys or self.busy:
             return
         self._build = self.build_box.isChecked() if build is None else build
+        if self.repo:
+            self._git_add(keys)
+            return
         if self.catalog is not None:
             self._download(keys)
             return
@@ -1625,6 +1679,40 @@ class AddModuleDialog(QtWidgets.QDialog):
                         break
             self._dl_done.emit(got, errors)
         threading.Thread(target=work, daemon=True).start()
+
+    def _git_add(self, keys) -> None:
+        """git sparse-checkout add, in the background: with a partial clone
+        git downloads the module's files now, which can take a while."""
+        plans = [p for p in self.plans if p.spec.key in keys and p.installable]
+        self._busy_net = True
+        self._sync_buttons()
+        self.say(f"git: fetching {', '.join(keys)}…")
+
+        def work():
+            try:
+                slim.choose(self.root, add=keys)
+                self._git_done.emit(plans, "")
+            except slim.SlimError as exc:
+                self._git_done.emit([], str(exc))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_git_done(self, plans, error: str) -> None:
+        self._busy_net = False
+        if error:
+            self.say(f"git: {error}")
+        done = []
+        for p in plans:
+            if not (p.target / MANIFEST).is_file():
+                self.say(f"{p.spec.key}: FAILED -- not in {p.target} after git")
+                continue
+            self.say(f"{p.spec.key}: checked out into "
+                     f"{p.target.relative_to(self.root).as_posix()}")
+            if p.ports:                  # its default ports are taken ON THIS PC
+                set_ports(p.spec.key, p.ports[0], p.ports[1], self.root)
+                self.say(f"{p.spec.key}: ports {p.ports[0]}/{p.ports[1]} on this PC")
+            done.append((p, False))
+        self.open_repo()                 # re-plan against what is now here
+        self._after_copy(done)
 
     def _on_downloaded(self, got, errors) -> None:
         self._busy_net = False

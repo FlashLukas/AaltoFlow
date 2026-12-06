@@ -346,7 +346,7 @@
     {
       "key": "kepco",
       "name": "Bipolar supply",
-      "description": "Kepco BOP 20-10 bipolar supply: current or voltage mode, ramped setpoints, measured V and I (GPIB)",
+      "description": "Kepco BOP bipolar supply (20-10, 50-8, ...): current or voltage mode, ramped setpoints, measured V and I (GPIB or analog)",
       "category": "source",
       "category_label": "Signal sources",
       "tags": [

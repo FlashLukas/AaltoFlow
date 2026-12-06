@@ -2392,6 +2392,14 @@ zpiezo has no GUI.
     for the answer, accept only the line that answers the question, and only
     after a silence send a release query in its own write. agilis-control's
     ag_uc2.py; its test fake models the controller's release rule.
+51. **In a slim git copy the module folders on disk are NOT the suite**
+    (2026-12-06, tools/pick_modules.py). Anything that decides something
+    suite-wide from `discover_local()` alone sees only the modules this PC
+    checked out. Ports are suite-wide (an office PC expects hf2 on 5569 on
+    every lab PC), so `new_module.next_free_ports` also reads catalog.json,
+    and `make_catalog.py` / `new_module.py` refuse in a slim copy (a catalog
+    written there would forget every other module and its ports). Develop in
+    a full copy; `pick_modules.py all` turns a slim one into one.
 
 ---
 
@@ -2631,3 +2639,30 @@ powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
   clMag's `Calibrations\`; then uninstall left only the calibration files.
 
 ---
+
+## 11d. A slim git install: only the modules a PC needs (2026-12-06)
+
+Lukas: "when you install AaltoFlow on a PC it downloads the whole repo with 100
+instruments". Kept as ONE repository -- the shared files (control.py,
+hwlock.py, secure.py) are byte-identical copies that change together, and
+scan-core / suite-common move in step with the modules; per-module
+repositories would turn every such change into dozens of commits and let
+copies drift. Instead a PC checks out PART of it with git's own sparse checkout
+(`suite_common/slim.py`, CLI `tools/pick_modules.py`):
+
+- always the suite (`slim.BASE`: suite-common, scan-core, mission-control,
+  tools, installer) and the top folder's files (catalog.json included);
+- plus the module folders asked for, by key / folder name; `docs`,
+  `front-panels`, `spikes` by name (docs/ holds ~30 MB of videos and flyers).
+- `git clone --filter=blob:none --sparse` (a partial clone) downloads the
+  files of the checked-out folders only. `git pull` works as always.
+- `only` replaces the set, `add` / `remove` change it, `all` = a full copy
+  again. A full copy is never made slim by `add` (only by `only`): that would
+  take every other module's code off a working PC. `remove` leaves untracked
+  files (.ini, calibrations, .venv) where they are -- git never deletes them.
+- Mission Control > Add module shows **From this repository (git)** on a slim
+  copy: the suite's catalog.json, nothing pre-ticked, Install = `git
+  sparse-checkout add` in a thread, then the same environment build as a pack.
+  A pack copied into a git copy would land outside git's view instead.
+- Ports: see gotcha #51. `deploy_lab.ps1` skips its clMag live check when
+  clMag is not on the PC.

@@ -65,6 +65,32 @@ git clone https://github.com/FlashLukas/AaltoFlow.git C:\Users\$env:USERNAME\Doc
 cd C:\Users\$env:USERNAME\Documents\AaltoFlow
 ```
 
+**3b. Or get only the instruments this PC drives** (recommended for a lab PC:
+a few MB instead of every module, the manuals and the videos). Replace the
+`git clone` above with:
+
+```powershell
+git clone --filter=blob:none --sparse https://github.com/FlashLukas/AaltoFlow.git C:\Users\$env:USERNAME\Documents\AaltoFlow
+cd C:\Users\$env:USERNAME\Documents\AaltoFlow
+git sparse-checkout set tools suite-common
+uv run --no-project python tools\pick_modules.py only clMag hf2 kim
+```
+
+The names are the module keys; `uv run --no-project python tools\pick_modules.py`
+lists them all, with their ports. Later:
+
+```powershell
+uv run --no-project python tools\pick_modules.py add vna     # one more instrument
+uv run --no-project python tools\pick_modules.py add docs    # the manuals too
+uv run --no-project python tools\pick_modules.py remove kim  # its .ini and calibrations stay
+uv run --no-project python tools\pick_modules.py all         # every module again
+```
+
+Or in Mission Control: **Add module... > From this repository (git)**. A module
+added later keeps the ports it has on every other PC, so the office still finds
+it where it expects. `git pull` updates exactly the modules that are here.
+Develop new modules in a full copy, not a slim one.
+
 **4. Build and check everything** with one script. It builds one environment
 per module (including the `real` hardware extra where a module has one), runs
 every test, runs a demo scan that writes data files, and runs one live scan

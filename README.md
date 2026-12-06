@@ -966,6 +966,11 @@ Details: [scan-core/README.md](scan-core/README.md), "The scan server".
 **Step-by-step manual -- Setup.exe, git (install and update), and a PC with no
 internet: [docs/INSTALL.md](docs/INSTALL.md).**
 
+A lab PC does not need all the modules: a **slim git copy** holds the suite
+plus only the instruments it drives, and `git pull` keeps exactly those up to
+date (`tools/pick_modules.py`, or Mission Control > Add module > *From this
+repository*; [docs/INSTALL.md](docs/INSTALL.md), step 3b).
+
 The quick start above assumes a developer's machine — git, `uv`, a terminal. For
 a PC that only has to *run* the experiment there is a `Setup.exe`, built from
 [`installer/`](installer/README.md):
