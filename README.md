@@ -275,6 +275,13 @@ is always what the instrument is doing.
   person keeps it afterwards. If nobody holds control, the scan's PC takes it
   for the length of the scan, and it is freed again at the end (also after an
   abort or an error).
+- **Your control counts for your own scans on the scan server.** A scan queued
+  on the lab's scan server from the office (the measurement suite watching
+  it, or Claude through AI access) is claimed *on behalf of* the office: an
+  instrument whose control the office holds -- because you were tweaking it
+  from there -- lets that scan in, and you keep control afterwards. A scan
+  asked for from a third PC is still refused. You do not have to release
+  control first, nor walk to the lab PC to give it back.
 - **One scan at a time per instrument.** While a scan holds the claim, a
   second scan engine is refused (`busy: scan '<label>' from <who> ... since
   hh:mm`), whether it runs on the same PC or on another one. Heartbeats keep

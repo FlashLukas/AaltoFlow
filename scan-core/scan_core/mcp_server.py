@@ -14,7 +14,8 @@ Why this shape (docs/DEVELOPER_NOTES.md, "AI access (MCP)"):
   server like any measurement suite (ScanServerClient, CurveZMQ when the lab
   secures "scanserver"). Every scan still goes through the scan server's own
   checks: the instruments' live limits, control (refused while ANOTHER PC
-  holds control), one scan per instrument, the remote-PC rules. The assistant
+  holds control -- control held on the assistant's own PC counts for its
+  scans), one scan per instrument, the remote-PC rules. The assistant
   never takes control from a person: there is no tool for it.
 * **Mission Control decides what it may do** (suite_common.ai_access): off /
   read / propose / run, read again at EVERY tool call, so "off" there stops

@@ -434,9 +434,14 @@ _ENTRY_IDS = itertools.count(1)
 class _Entry:
     """One scan of what was submitted (a single scan is a queue of one)."""
 
-    def __init__(self, name: str, recipe: Recipe, attrs: dict, added_by: str = ""):
+    def __init__(self, name: str, recipe: Recipe, attrs: dict, added_by: str = "",
+                 by: dict | None = None):
         self.id = next(_ENTRY_IDS)
         self.added_by = added_by             # who queue_add-ed it ("" = submitted)
+        # the client that submitted / added it ({"name", "host"}): its scan
+        # claims are made on its behalf, so control held on ITS PC lets the
+        # scan in (the office tweaks an instrument, then queues a scan here)
+        self.by = by
         self.name = name
         self.recipe = recipe
         self.attrs = attrs
@@ -1328,7 +1333,8 @@ class ScanServer:
         return None
 
     @staticmethod
-    def _parse_entries(raw_entries, common_attrs, added_by: str = "", remote: bool = False):
+    def _parse_entries(raw_entries, common_attrs, added_by: str = "", remote: bool = False,
+                       by: dict | None = None):
         """[_Entry] from the wire, or an error reply. The run info (sample,
         operator, ...) is what the SUBMITTING PC sent: its Run info card."""
         if not isinstance(raw_entries, list) or not raw_entries:
@@ -1352,7 +1358,7 @@ class ScanServer:
                 return {"ok": False, "error": f"entry {k + 1}: not a scan definition ({exc})"}
             name = str(item.get("name") or recipe.name or "scan").strip() or "scan"
             attrs = {**_clean_attrs(common_attrs), **_clean_attrs(item.get("attrs"))}
-            entries.append(_Entry(name, recipe, attrs, added_by))
+            entries.append(_Entry(name, recipe, attrs, added_by, by))
         return entries
 
     def _submit(self, req, raw_entries, common_attrs, allow_unsaved) -> dict:
@@ -1367,7 +1373,7 @@ class ScanServer:
                                  f"wait for it to end, abort it, or add yours to the "
                                  f"running queue (queue_add)"}
         entries = self._parse_entries(raw_entries, common_attrs,
-                                      remote=from_other_pc(req))
+                                      remote=from_other_pc(req), by=self._submitter(req))
         if isinstance(entries, dict):
             return entries
 
@@ -1513,7 +1519,8 @@ class ScanServer:
         if raw_entries is None and isinstance(req.get("recipe"), dict):
             raw_entries = [{"name": req.get("name"), "recipe": req["recipe"]}]
         entries = self._parse_entries(raw_entries, req.get("attrs"),
-                                      added_by=self._who(req), remote=from_other_pc(req))
+                                      added_by=self._who(req), remote=from_other_pc(req),
+                                      by=self._submitter(req))
         if isinstance(entries, dict):
             return entries
         with self._lock:
@@ -1594,6 +1601,16 @@ class ScanServer:
     def _who(self, req) -> str:
         ident = ControlLease._identity(req)
         return describe_holder(ident) if ident else "a client"
+
+    @staticmethod
+    def _submitter(req) -> dict | None:
+        """{"name", "host"} of the client asking for a scan, or None. With
+        encryption on, the guard has already checked that "host" is the PC
+        its key belongs to, so an instrument may trust it (control.py)."""
+        ident = ControlLease._identity(req)
+        if not ident or not ident.get("host"):
+            return None
+        return {"name": ident["name"], "host": ident["host"]}
 
     def _abort_verb(self, req) -> dict:
         with self._lock:
@@ -1781,6 +1798,9 @@ class ScanServer:
         if lab is not None:
             # an Abort must reach an instrument that is mid-settle too
             lab.set_abort(lambda: self._abort)
+            # claim the instruments FOR whoever submitted this scan: control
+            # they hold on their own PC then counts as this scan's
+            lab.claim_for = e.by
         self.log(f"scan '{e.name}' started" +
                  (f", saving to {path}" if path else " -- NOT saved (no writable data folder)"))
         try:
@@ -1828,6 +1848,8 @@ class ScanServer:
             self._last_error = str(exc)
             self.log(f"scan '{e.name}' FAILED: {exc}", "error")
         finally:
+            if lab is not None:
+                lab.claim_for = None
             with self._lock:
                 self._ask = None
                 self._faults = []

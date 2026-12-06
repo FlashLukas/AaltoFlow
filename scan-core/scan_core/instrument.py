@@ -228,7 +228,7 @@ class Instrument:
         self._gui_beat = True
         self._ensure_heartbeat()
 
-    def claim_scan(self, label: str) -> bool:
+    def claim_scan(self, label: str, on_behalf_of: dict | None = None) -> bool:
         """Claim this instrument for ONE scan (suite_common/control.py).
 
         True = claimed; the claim is kept alive by heartbeats until
@@ -237,9 +237,18 @@ class Instrument:
         to say. Raises ScanBusy when another scan holds it, or another PC holds
         control of it (when nobody does, the service gives this scan's PC
         control until release_scan).
+
+        `on_behalf_of`: the client that ASKED for the scan (the scan server
+        passes the submitter). Control held on THAT PC then counts as the
+        scan's own -- the office tweaked an instrument, then submitted a scan
+        to the lab's scan server. Older services ignore the extra field.
         """
+        extra = {}
+        if on_behalf_of:
+            extra["on_behalf_of"] = {"name": str(on_behalf_of.get("name") or ""),
+                                     "host": str(on_behalf_of.get("host") or "")}
         try:
-            self.command("claim_scan", label=label)
+            self.command("claim_scan", label=label, **extra)
         except InstrumentError as exc:
             text = str(exc)
             if "unknown command" in text:

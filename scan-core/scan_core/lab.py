@@ -79,6 +79,10 @@ class Lab:
 
     def __init__(self):
         self.instruments: dict[str, Instrument] = {}
+        # Who asked for the scan now running ({"name", "host"}), or None. The
+        # scan server sets it around each scan so an instrument whose control
+        # is held on the SUBMITTER's PC lets the scan in (control.py).
+        self.claim_for: dict | None = None
 
     def connect(self, name: str, host: str = "localhost",
                 cmd_port: int | None = None, timeout_ms: int = 3000,
@@ -191,7 +195,11 @@ class Lab:
                 inst = self.instruments.get(name)
                 if inst is None or not hasattr(inst, "claim_scan"):
                     continue
-                if inst.claim_scan(label):
+                # claim_for: who asked for the scan (set by the scan server
+                # around one scan), so control held on THEIR PC counts too
+                behalf = getattr(self, "claim_for", None)
+                if (inst.claim_scan(label, on_behalf_of=behalf) if behalf
+                        else inst.claim_scan(label)):
                     claimed.append(inst)
                 else:
                     log(f"{module_prefix(inst)}: this service cannot be claimed for "

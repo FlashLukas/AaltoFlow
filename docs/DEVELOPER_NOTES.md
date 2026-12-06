@@ -363,6 +363,17 @@ still assumes piezo/zpiezo.
     the scan's own PC holds it (the person keeps it afterwards); when nobody
     holds it, the scan's PC takes control for the length of the scan (a GUI
     elsewhere is a viewer meanwhile) and it is freed again at the end.
+  - **...on behalf of the submitter** (Lukas, 2026-12-06: tweak instruments
+    from the office, run the lab's scan server from there). `claim_scan`
+    takes an optional `on_behalf_of: {"name", "host"}`; the claim also passes
+    when the holder is on THAT PC. The scan server stores the submitter's
+    identity on each queue entry (`_Entry.by`, from submit and queue_add) and
+    sets `Lab.claim_for` around the scan; `Instrument.claim_scan` sends it.
+    Honoured only from a `machine` client with the `scan` role: such a client
+    passes the control lock anyway, so nothing new is allowed -- and with
+    encryption on, the guard has checked the submitter's host against its
+    key, and only a keyring "machine" PC can be that client. An older
+    service ignores the field (the old refusal stands).
   - **The measurement suite's Control tab is a PERSON**: its clicks go as a
     "gui" client (`Instrument.gui_command`, one identity per module
     connection, heartbeats from `start_gui_heartbeat`), while the scan engine
