@@ -1060,6 +1060,35 @@ sets the echo to where the axis stopped; a clamped move echoes the clamped
 target; a target rounded to whole steps needs `tol`. Why: developer notes,
 gotcha #40.
 
+**The echo is the REQUEST (2026-12-03).** The status value an `echoes` /
+`adopt_then_flag` settle compares must equal what the module was asked for,
+within its declared `tol` (default 1e-6). An overnight scan stood still for
+8 h at 104.4 K because the ls331 reported the 331's ROUNDED setpoint
+(104.40 for 104.408163 K): every service answered, nothing looked wrong.
+The rules:
+
+- Store the request verbatim and echo THAT. Put the instrument's own
+  read-back in a separate key (`tc_s` next to `tc_set_s`, `*_actual`).
+- A periodic re-read that adopts front-panel changes treats a read-back
+  within the instrument's rounding of the setpoint as OURS. Examples: ls331
+  `_box_rounding`, sr830 `_ours`, chopper `_phase_distance`, which also
+  works on the circle, so 0 and 360 deg are the same.
+- Where the echo really can differ (whole motor steps, a read-back the
+  module cannot avoid), declare `tol` >= the worst case. Alternatively,
+  declare `resolution`, so scan-core snaps the request to the grid itself.
+- Never clamp INSIDE the advertised min/max. Publish the limit the brain
+  really keeps (live min/max, e.g. the AFG amplitude that follows the
+  offset; limits on the step grid), or refuse the value (`ok: false`).
+  scan-core's clamp guard can only fail fast on a request OUTSIDE describe's
+  limits.
+- The simulator rounds, truncates and wraps like the hardware (mark the
+  assumption `# VERIFY`), or no test can see any of this.
+
+`check_modules.py --live` sets every such control to an ugly value and to
+both limits on the simulator, and fails an echo that does not come within
+`tol`. scan-core stops a wait whose echo has held ONE wrong value for 60 s,
+naming both values. Why: developer notes, gotcha #52.
+
 ### Status keys that say "do not trust me" — `hw_error`, `fault`
 
 Every module should publish these two strings in its status (both `""` when all

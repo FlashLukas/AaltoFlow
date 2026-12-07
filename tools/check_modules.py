@@ -59,6 +59,11 @@ Live checks (--live), per module with a .venv:
     over any knob), a short sweep is started on the scratch service: its
     number must show up finished in status, its readback stream must have
     recorded it, and the stop verb must answer
+  * THE ECHO IS THE REQUEST: every numeric control whose settle waits for an
+    echo (`echoes` / `adopt_then_flag`) is set to an ugly value inside its
+    limits and to each limit, and its status echo must come within the
+    declared `tol` -- a module that rounds or clamps without declaring it
+    would hang a scan (gotcha #52). Only as good as the simulator's rounding.
   * a MALFORMED request (bytes that are not JSON, then a JSON array instead of
     an object) is ANSWERED with {"ok": false, ...}, and `describe` still
     answers afterwards on a fresh socket. A REP socket that received a request
@@ -300,6 +305,87 @@ try:
     print(json.dumps(out))
 except zmq.Again:
     print("null")
+"""
+
+# THE ECHO IS THE REQUEST (2026-12-03, the MO night scan: the ls331 echoed the
+# 331's rounded 104.40 for a requested 104.408163 K, and a scan waited 8 h for
+# an exact echo). For ONE numeric control whose settle waits for an echo
+# (`echoes` / `adopt_then_flag`): set an "ugly" value inside its limits and
+# each limit itself, prepared exactly as scan-core prepares a set (x scale,
+# int -> round, `resolution` -> snap), and require the status echo to come
+# within the declared `tol` (default 1e-6, like scan-core). Fails only on a
+# STEADY wrong echo (one value held ~1.5 s), the case that would hang a scan;
+# an echo still moving at the deadline, and a refused set, are reported but
+# not failed. The value the control had is set back at the end. argv: port,
+# JSON descriptor (with the fresh describe's min/max). Prints one JSON line.
+_ECHO = r"""
+import json, sys, time, zmq
+port, d = sys.argv[1], json.loads(sys.argv[2])
+s = zmq.Context.instance().socket(zmq.REQ)
+s.setsockopt(zmq.LINGER, 0); s.setsockopt(zmq.RCVTIMEO, 15000)
+s.connect(f"tcp://127.0.0.1:{port}")
+def ask(**m):
+    s.send_json(m); return s.recv_json()
+st_ = d["settle"]
+key = st_.get("setpoint_key") if st_.get("policy") == "adopt_then_flag" else st_.get("key")
+# a key is a field name or already a PATH (["scene", "tone_Hz"]), as in
+# scan-core's _lookup; an `index` adds one more step (["moving", 0])
+path = (list(key) if isinstance(key, (list, tuple)) else [key]) \
+    + ([int(st_["index"])] if st_.get("index") is not None else [])
+tol = float(st_.get("tol", 1e-6))
+scale = float(d.get("scale") or 1.0) or 1.0
+res = float(d.get("resolution") or 0.0)
+spec = d["set"]
+def at(st):
+    v = st
+    for k in path:                    # None where scan-core's _lookup gives None
+        if isinstance(k, int) and isinstance(v, list):
+            v = v[k] if -len(v) <= k < len(v) else None
+        elif isinstance(v, dict):
+            v = v.get(k)
+        else:
+            return None
+    return v
+def wire_of(x):                       # as scan-core's sender does
+    w = x * scale
+    if d.get("type") == "int":
+        return int(round(w))
+    if res > 0:
+        return round(round(w / res) * res, 9)
+    return w
+def status():
+    return ask(cmd="status").get("status") or {}
+out = {"bad": [], "notes": []}
+lo, hi = float(d["min"]), float(d["max"])
+before = at(status())
+for x in (lo + 0.3183098862 * (hi - lo), lo, hi):
+    w = wire_of(x)
+    rep = ask(cmd=spec["verb"], **{spec["arg"]: w}, **(spec.get("extra") or {}))
+    if not rep.get("ok"):
+        out["notes"].append(f"{x:.10g} refused: {str(rep.get('error'))[:80]}")
+        continue
+    t0 = time.monotonic(); seen, since, ok, got = object(), t0, False, None
+    while time.monotonic() - t0 < 10.0:
+        got = at(status())
+        if isinstance(got, (int, float)) and not isinstance(got, bool) and abs(got - w) <= tol:
+            ok = True; break
+        now = time.monotonic()
+        if got != seen:
+            seen, since = got, now
+        elif now - since >= 1.5 and now - t0 >= 2.0:
+            break                     # steady and wrong: what hangs a scan
+        time.sleep(0.05)
+    if ok:
+        continue
+    steady = time.monotonic() - since >= 1.5
+    msg = (f"sent {w:.10g}, echo {got!r} (tol {tol:g})" + ("" if steady else ", still moving"))
+    (out["bad"] if steady else out["notes"]).append(msg)
+if isinstance(before, (int, float)) and not isinstance(before, bool):
+    try:
+        ask(cmd=spec["verb"], **{spec["arg"]: before}, **(spec.get("extra") or {}))
+    except Exception:
+        pass
+print(json.dumps(out))
 """
 
 # Same, for the `shutdown` verb: prints the reply, or null on no answer.
@@ -947,6 +1033,75 @@ def types_check(rep: Report, m, py: Path, cmd: int, manifest: dict):
             (f" (+{len(problems) - 6} more)" if len(problems) > 6 else ""))
 
 
+def _echo_controls(manifest: dict) -> list[dict]:
+    """The numeric controls whose settle waits for an ECHO of the request,
+    with a finite min and max to probe between."""
+    out = []
+    for d in manifest.get("parameters", []):
+        st = d.get("settle") or {}
+        if (d.get("kind") != "control" or d.get("type") not in ("float", "int")
+                or st.get("policy") not in ("echoes", "adopt_then_flag")
+                or not isinstance(d.get("set"), dict)):
+            continue
+        try:
+            lo, hi = float(d["min"]), float(d["max"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if lo == lo and hi == hi and abs(lo) != float("inf") and abs(hi) != float("inf") \
+                and hi > lo:
+            out.append(d)
+    return out
+
+
+def _fresh_describe(py: Path, cmd: int) -> dict | None:
+    r = subprocess.run([str(py), "-c", _DESCRIBE, str(cmd)], capture_output=True,
+                       text=True, timeout=30)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+
+
+def echo_check(rep: Report, m, py: Path, cmd: int, manifest: dict):
+    """The echo a scan waits for equals what it sent (the rounded-echo rule,
+    developer notes gotcha #52): every numeric echo/adopt control, at an ugly
+    value and at both limits, on the simulator. A module that rounds or clamps
+    inside its advertised limits without a `tol` FAILs here instead of
+    hanging a scan on the rig. Limits are re-read before each control (an
+    earlier probe may have moved them: the AFG's amplitude follows its offset).
+    The simulator must round like the hardware for this to see anything."""
+    name = "live: every echoed control echoes what it was sent"
+    ids = [d.get("id") for d in _echo_controls(manifest)]
+    if not ids:
+        rep.add(m.key, name, "SKIP", "no numeric echo/adopt control with finite limits")
+        return
+    bad, notes = [], []
+    for pid in ids:
+        fresh = _fresh_describe(py, cmd) or manifest
+        d = next((x for x in _echo_controls(fresh) if x.get("id") == pid), None)
+        if d is None:
+            continue                     # gone in this state (a waveform without it)
+        res = subprocess.run([str(py), "-c", _ECHO, str(cmd), json.dumps(d)],
+                             capture_output=True, text=True, timeout=120)
+        try:
+            out = json.loads(res.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            # the LAST line of a traceback is the one that says what went wrong
+            why = ((res.stderr or "").strip().splitlines() or ["no output"])[-1]
+            notes.append(f"{pid}: probe failed ({why[:120]})")
+            continue
+        bad += [f"{pid}: {b}" for b in out.get("bad", [])]
+        notes += [f"{pid}: {n}" for n in out.get("notes", [])]
+    if bad:
+        rep.add(m.key, name, "FAIL", "; ".join(bad[:4]) +
+                (f" (+{len(bad) - 4} more)" if len(bad) > 4 else ""))
+    else:
+        rep.add(m.key, name, "PASS", f"{len(ids)} control(s)")
+    if notes:
+        rep.add(m.key, "live: echo probe notes (refused / still moving)", "WARN",
+                "; ".join(notes[:4]) + (f" (+{len(notes) - 4} more)" if len(notes) > 4 else ""))
+
+
 def help_check(rep: Report, m, manifest: dict):
     """Every variable a module shares must say what it is (2026-11-11, Lukas).
 
@@ -997,6 +1152,7 @@ def live_check(rep: Report, m, py: Path):
         ramp_check(rep, m, py, cmd, manifest)
         binary_check(rep, m, py, cmd, manifest)
         types_check(rep, m, py, cmd, manifest)
+        echo_check(rep, m, py, cmd, manifest)
         if not malformed_check(rep, m, py, cmd):
             rep.add(m.key, "live: stops cleanly on `shutdown`", "SKIP",
                     "command port dead after the malformed request")
