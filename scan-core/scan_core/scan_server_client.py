@@ -359,7 +359,10 @@ class ScanServerClient(ControlClient):
                          _timeout_ms=max(self.timeout_ms, 30000))
         rev = int(r.get("live_rev") or 0)
         if r.get("unchanged") or not r.get("data"):
-            self.live_rev = max(self.live_rev, rev) if r.get("unchanged") else self.live_rev
+            # unchanged, or no data AT this revision (nothing run yet, or a
+            # new scan that has no point yet): either way this revision is
+            # seen -- asking again every poll would get the same answer
+            self.live_rev = max(self.live_rev, rev)
             return None
         ds = dataset_from_text(r["data"])
         self.live_rev = rev

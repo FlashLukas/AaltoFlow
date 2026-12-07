@@ -97,6 +97,11 @@ class LiveImage(QtWidgets.QFrame):
         self.ds = None
         self.setVisible(False)
 
+    def blank(self) -> None:
+        """A new scan has no frame yet: hidden until its first snapshot."""
+        self.ds = None
+        self.setVisible(False)
+
     def set_dataset(self, ds) -> None:
         """Called with every live snapshot (and the final dataset)."""
         self.ds = ds

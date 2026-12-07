@@ -228,6 +228,17 @@ def _is_num(v) -> bool:
             and not isinstance(v, (bool, np.bool_)))
 
 
+def _dataset_id(ds):
+    """Which SCAN a dataset belongs to: (name, created). Every snapshot of
+    one run carries the same two attrs (engine._to_dataset; `created` is the
+    time the run started), so the live maps and the final dataset of a scan
+    share it and the next scan's differ. None when the attrs are missing."""
+    attrs = getattr(ds, "attrs", None) or {}
+    if not attrs.get("created"):
+        return None
+    return (str(attrs.get("name") or ""), str(attrs["created"]))
+
+
 def _where_index(where) -> dict:
     """{dim: grid index} of the engine's where_of(): the live plot finds the
     marked point by its INDEX on an axis that goes up and down (segments),
@@ -7262,6 +7273,12 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self._server_scan: dict = {}
         self._server_tree_key = None
         self._view_published = False      # view_changed -> _publish_view connected
+        # which server scan the pane shows (_server_track_scan): its key, the
+        # dataset identity of the scan BEFORE it (never drawn again), and
+        # whether a live dataset was set aside before the first point
+        self._server_run_key = self._NOT_SEEN
+        self._server_stale_id = None
+        self._server_live_held = False
         return box
 
     def _build_local_queue_box(self) -> QtWidgets.QWidget:
@@ -9158,6 +9175,9 @@ class ScanBuilder(QtWidgets.QMainWindow):
         # phase 2 of watching: the definitions and the lab's view
         self._server_scan = dict(getattr(watch, "scan", {}) or {})
         self._server_tree_key = None
+        self._server_run_key = self._NOT_SEEN
+        self._server_stale_id = None
+        self._server_live_held = False
         watch.scan_info.connect(self._on_server_scan)
         watch.view.connect(self._on_server_view)
         self._sync_server_mode()
@@ -9420,9 +9440,34 @@ class ScanBuilder(QtWidgets.QMainWindow):
             return
         busy = bool(st.get("busy"))
         done, total = int(st.get("done") or 0), int(st.get("total") or 0)
+        self._server_track_scan(st, busy, total)
         if total:
             self.progress.setMaximum(total)
             self.progress.setValue(done)
+            if self.progress.format().startswith(self.SERVER_STARTING):
+                self.progress.setFormat("%p%")
+            if self._server_live_held:
+                # a dataset was set aside while no point was counted: the
+                # scan has points now, so ask for the server's again
+                self._server_live_held = False
+                self.server.refetch_live()
+        elif busy:
+            # The server runs a scan whose engine has not counted its points
+            # yet: a hook before the first point (a 600 s soak, a magnet
+            # ramp). total is 0 then, and the bar used to keep the LAST
+            # scan's 100 % (2026-12-07). It says "starting" and what it does.
+            self.progress.setMaximum(1)
+            self.progress.setValue(0)
+            fmt = self.progress.format()
+            if not fmt.startswith("PAUSED"):
+                # "%p", "%v", "%m" in the hook text would read as format
+                # codes of the bar (Qt has no escape for them): split them
+                now = re.sub(r"%([pvm])", r"% \1", str(st.get("now") or ""))
+                self.progress.setFormat(self.SERVER_STARTING + (
+                    f" -- now: {now}" if now else " ..."))
+        elif self.progress.format().startswith(self.SERVER_STARTING):
+            # ended (aborted in its soak, say) before its first point
+            self.progress.setFormat("%p%")
         # PAUSED on a fault (the server knows which can be cleared)
         faults = [(f.get("module", "?"), f.get("message", "")) for f in st.get("faults") or []]
         if faults != list(self.paused_faults):
@@ -9684,8 +9729,63 @@ class ScanBuilder(QtWidgets.QMainWindow):
         return missing
 
     def show_server_dataset(self, ds) -> None:
-        """A live (or the final) dataset from the server."""
+        """A live (or the final) dataset from the server.
+
+        Not drawn when it cannot be the running scan's (2026-12-07): while the
+        server is busy and has counted no point yet (total 0, e.g. a soak in
+        the first hook) every dataset is an earlier scan's -- a server from
+        before that date still hands out the last map then. It is set aside
+        and fetched again once points are counted (show_server_status), which
+        also covers the first point of a slow scan arriving just after a
+        status frame that still said 0. A dataset of the scan the pane
+        switched away from is never drawn again."""
+        if ds is None or self.server is None:
+            return
+        st = self.server.last or {}
+        if st.get("busy") and not int(st.get("total") or 0):
+            self._server_live_held = True
+            return
+        if self._server_stale_id is not None and _dataset_id(ds) == self._server_stale_id:
+            return
         self._on_partial(ds)
+
+    #: the progress bar's text while a server scan has not counted its points
+    SERVER_STARTING = "starting"
+    _NOT_SEEN = object()                  # no status frame seen since attach_server
+
+    def _server_track_scan(self, st: dict, busy: bool, total: int) -> None:
+        """Notice that the server runs ANOTHER scan than the one shown, and
+        start the pane over for it: bar at 0, an empty plot, no marker.
+
+        Bug of 2026-12-07: S1 finished, S2 started with a 600 s soak in its
+        first hook; the header said RUNNING S2 but the bar stayed at 100 % and
+        the plot showed S1's map, because only a status with points (total > 0)
+        moved the bar and only a new live dataset changed the plot.
+
+        A scan is told apart by (scan_rev, its place in the queue, its name):
+        scan_rev moves at every submission, the place at every scan of a
+        queue. Works against a server that predates this fix too."""
+        q = st.get("queue") or {}
+        key = ((st.get("scan_rev"), int(q.get("pos") or 0), str(st.get("scan") or ""))
+               if busy else None)
+        prev, self._server_run_key = self._server_run_key, key
+        if key is None or key == prev:
+            return
+        # (just attached to a scan that already has points: the plot starts
+        # empty all the same -- this pane's own last scan is not the
+        # server's, and the server's live data is on its way)
+        # the scan the pane showed until now is never drawn again
+        self._server_stale_id = _dataset_id(self.dataset) if self.dataset is not None \
+            else None
+        self._server_live_held = False
+        self.dataset = None
+        self.view.blank()
+        self.live_image.blank()
+        self.view.set_marker(None)
+        self.progress.setMaximum(max(1, total))
+        self.progress.setValue(int(st.get("done") or 0) if total else 0)
+        if self.progress.format().startswith(self.SERVER_STARTING):
+            self.progress.setFormat("%p%")
 
     def autosave_path(self, recipe) -> Path | None:
         """One file per run: <data dir>/<date>/<time>_<name>.nc.

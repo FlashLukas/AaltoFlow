@@ -1252,6 +1252,16 @@ class ScanServer:
             rev = self._live_rev
         self._out.put((TOPIC_LIVE, {"live_rev": rev}))
 
+    def _clear_live(self) -> None:
+        """No live data (a new scan starts): get_live answers data None at a
+        NEW revision, so a watcher sees the change instead of the old map."""
+        with self._lock:
+            self._live_ds = None
+            self._live_rev += 1
+            self._live_blob = None
+            rev = self._live_rev
+        self._out.put((TOPIC_LIVE, {"live_rev": rev}))
+
     def _get_live(self, have_rev) -> dict:
         with self._lock:
             ds, rev, blob = self._live_ds, self._live_rev, self._live_blob
@@ -1675,6 +1685,10 @@ class ScanServer:
                     self._qi = i
                     self._abort = False
                     self._reset_scan_state()
+                # the previous scan's map is not this scan's: a watcher must
+                # not be handed it (2026-12-07: a suite attached during the
+                # 600 s soak before the first point drew the last scan's map)
+                self._clear_live()
                 if n > 1:
                     self.log(f"queue: scan {i + 1} of {n} '{e.name}' started")
                 self._run_one(e, data_dir)
