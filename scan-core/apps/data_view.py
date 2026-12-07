@@ -157,6 +157,11 @@ class DataView(QtWidgets.QWidget):
         self._seg_lines = None             # (segment, info) while drawn as runs
         self._legend = None
         self._marker_index: dict = {}
+        #: LATEST SWEEP: {dim: grid index} of the last point the scan reported,
+        #: kept after the scan ends (so the last sweep stays on screen), and
+        #: the view to go back to when "latest sweep" is unticked
+        self._latest_index: dict = {}
+        self._before_latest: dict | None = None
         self._setting_levels = False
 
         v = QtWidgets.QVBoxLayout(self)
@@ -211,6 +216,21 @@ class DataView(QtWidgets.QWidget):
                                 f"{NONE_TEXT} plots a line against X instead of an image.")
         self.y_combo.currentIndexChanged.connect(self._axes_changed)
         axr.addWidget(self.y_combo)
+        # LATEST SWEEP (Lukas 2026-12-07): a 1-D plot of the innermost sweep
+        # the scan is on now -- e.g. the field loop at the current wavelength
+        # and temperature -- following the scan as it moves on. Without it,
+        # seeing that line meant setting Y to none and dragging every other
+        # row's slider to the current point, again at every new sweep.
+        axr.addSpacing(8)
+        self.latest = QtWidgets.QCheckBox("latest sweep")
+        self.latest.setToolTip(
+            "Plot the INNERMOST sweep the scan is on now as a line (every other\n"
+            "dimension held at the point being measured), and follow the scan\n"
+            "to the next sweep by itself. For a detector that returns a trace\n"
+            "(a VNA, a spectrum) it is the latest trace.\n"
+            "Untick to go back to the view you had before.")
+        self.latest.toggled.connect(self._latest_toggled)
+        axr.addWidget(self.latest)
         axr.addStretch(1)
         # The colour (z) scale. AUTO = 1st..99th percentile of what is shown,
         # recomputed at every redraw. Typing a limit or dragging the colour
@@ -356,7 +376,8 @@ class DataView(QtWidgets.QWidget):
                 "rows": {r.dim: list(r.state()) for r in self._rows},
                 "z": list(self._z_manual) if self._z_manual else None,
                 "drawing": self.reduce_combo.currentData(),
-                "segments": dict(self._seg_choice)}
+                "segments": dict(self._seg_choice),
+                "latest": self.latest.isChecked()}
 
     def apply_view_state(self, st: dict) -> None:
         """Show `st` (from view_state(), possibly another PC's). What does not
@@ -407,6 +428,8 @@ class DataView(QtWidgets.QWidget):
                 self.set_z_range(z[0], z[1])
             else:
                 self.set_z_range(None)
+            if "latest" in st and bool(st["latest"]) != self.latest.isChecked():
+                self.latest.setChecked(bool(st["latest"]))
         finally:
             self._applying = False
 
@@ -458,6 +481,10 @@ class DataView(QtWidgets.QWidget):
             dx, dy = V.default_axes(da)
             x_keep = self.x_combo.currentText() if same_dims else None
             y_keep = self.y_combo.currentText() if same_dims else None
+            if not same_dims:
+                self._latest_index = {}        # another scan: its own points
+            if self.latest.isChecked():
+                x_keep, y_keep = dims[-1], NONE_TEXT
             self._fill(self.x_combo, dims, keep=x_keep or dx)
             self._fill(self.y_combo, [NONE_TEXT] + dims, keep=y_keep or (dy or NONE_TEXT))
 
@@ -533,6 +560,8 @@ class DataView(QtWidgets.QWidget):
             return
         part = {"|z|": "abs", "arg z": "arg", "Re z": "real",
                 "Im z": "imag"}.get(self.part_combo.currentText(), "abs")
+        if self.latest.isChecked():
+            self._hold_latest(da, x)
         slices = {r.dim: r.slice_() for r in self._rows}
         self._rebuild_seg_bar()
         da, self._seg_lines = self._select_segments(da, x, y)
@@ -637,10 +666,73 @@ class DataView(QtWidgets.QWidget):
                         f"(missing points are skipped, not zero)")
         if red.note:
             bits.append(red.note)
+        if self.latest.isChecked() and not red.y:
+            bits.append(f"latest sweep of {red.x}")
         bits += notes
         if self.path:
             bits.append(self.path.name)
         self.status.setText(" · ".join(bits))
+
+    # ---- LATEST SWEEP ---------------------------------------------------------
+    def _latest_toggled(self, on: bool) -> None:
+        if on:
+            # remember the view to come back to (not the detector: whatever
+            # is chosen while following stays chosen)
+            self._before_latest = self.view_state()
+            self._before_latest.pop("detector", None)
+            self._before_latest.pop("part", None)
+            self._before_latest["latest"] = False
+            da = self._current_da()
+            if da is not None:
+                inner = da.dims[-1]
+                for combo, val in ((self.x_combo, inner), (self.y_combo, NONE_TEXT)):
+                    combo.blockSignals(True)
+                    combo.setCurrentText(val)
+                    combo.blockSignals(False)
+                # an up-and-down sweep is shown WHOLE: every run, one line each
+                if segments_of(self.ds, inner) is not None:
+                    self._seg_choice[inner] = "lines"
+                    self._seg_sig = None
+                self._rebuild_controls()
+        # X and Y are decided by "latest sweep" while it is ticked
+        for combo in (self.x_combo, self.y_combo):
+            combo.setEnabled(not on)
+        if not on and self._before_latest is not None:
+            back, self._before_latest = self._before_latest, None
+            self.apply_view_state(back)
+        self.refresh()
+        self._user_changed()
+
+    def _hold_latest(self, da, x: str) -> None:
+        """Hold every row at the point the scan is on (or, with no scan
+        running, the last point measured), so the line is that sweep."""
+        idx = {d: i for d, i in self._latest_index.items()
+               if d in da.dims and 0 <= int(i) < da.sizes[d]}
+        if not idx:
+            idx = self.last_measured_index(da, x)
+        for r in self._rows:
+            i = idx.get(r.dim)
+            if i is None:
+                continue
+            st = r.state()
+            if st[0] != "at" or st[1] != int(i):
+                r.restore(("at", int(i)) + tuple(st[2:]))
+
+    @staticmethod
+    def last_measured_index(da, x: str) -> dict:
+        """{dim: index} of the last point with data, every dim but `x`, in
+        storage order -- what "latest" means for a file nobody is measuring.
+        (Under zig-zag the order visited differs; a running scan reports its
+        point, which is used instead.)"""
+        other = [d for d in da.dims if d != x]
+        if not other:
+            return {}
+        fin = np.isfinite(np.asarray(da.values))
+        m = fin.any(axis=da.dims.index(x)) if x in da.dims else fin
+        flat = np.flatnonzero(m.ravel())
+        if not flat.size:
+            return {}
+        return dict(zip(other, (int(i) for i in np.unravel_index(flat[-1], m.shape))))
 
     # ---- cursor -------------------------------------------------------------
     def _hit(self, scene_pos):
@@ -755,6 +847,15 @@ class DataView(QtWidgets.QWidget):
         #: used for an axis whose values repeat (up and down), where a value
         #: alone could be either run
         self._marker_index = dict(index or {})
+        if self._marker_index:
+            moved = self._latest_index.items() ^ self._marker_index.items()
+            self._latest_index = dict(self._marker_index)
+            if self.latest.isChecked() and any(d != self.x_combo.currentText()
+                                               for d, _ in moved):
+                # the scan moved on to another sweep: show that one now, not
+                # at the next live redraw (which only comes with new data)
+                self.refresh()
+                return
         self._place_marker()
 
     def _place_marker(self):
