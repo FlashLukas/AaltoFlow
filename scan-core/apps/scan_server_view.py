@@ -82,6 +82,9 @@ class ServerWatch(QtCore.QObject):
         self.client = ScanServerClient(host, self.cmd_port, self.pub_port, timeout_ms=4000,
                                        kind="gui", name="measurement suite")
         self._started = False
+        #: fetch the live dataset again at the next poll, even at a revision
+        #: already fetched (refetch_live)
+        self._refetch_live = False
         # the plot choice to publish (set_view), sent from the poll thread so
         # dragging a slider never waits on the network; newest one wins
         self._view_out: dict | None = None
@@ -104,6 +107,12 @@ class ServerWatch(QtCore.QObject):
             return True
         pc = str(self.last.get("pc") or "")
         return bool(pc) and same_pc({"host": f"x@{pc}"}, self.client.identity)
+
+    def refetch_live(self) -> None:
+        """Hand over the server's live dataset once more at the next poll.
+        The run pane asks for it when it set aside a dataset it could not yet
+        tell from the previous scan's (ScanBuilder.show_server_dataset)."""
+        self._refetch_live = True
 
     def close(self) -> None:
         self._stop.set()
@@ -133,9 +142,10 @@ class ServerWatch(QtCore.QObject):
                 self._fetch_log(st)
                 self._fetch_registry(st)
                 self._fetch_scan_and_view(st)
-                if int(st.get("live_rev") or 0) > self._poll.live_rev \
+                refetch, self._refetch_live = self._refetch_live, False
+                if refetch or int(st.get("live_rev") or 0) > self._poll.live_rev \
                         or self._poll.live_notice > self._poll.live_rev:
-                    ds = self._poll.get_live()
+                    ds = self._poll.get_live(force=refetch)
                     if ds is not None:
                         self.live.emit(ds)
             except Exception as exc:          # not answering: say so, keep trying

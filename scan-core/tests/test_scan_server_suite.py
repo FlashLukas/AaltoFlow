@@ -177,6 +177,99 @@ def test_stop_queue_button_and_queue_label(qapp, rig):
     pump(qapp, lambda: "1 not run" in b.queue_lbl.text())
 
 
+def _shows_s1(b) -> bool:
+    return b.dataset is not None and b.dataset.attrs.get("name") == "S1"
+
+
+@pytest.mark.parametrize("old_server", [False, True], ids=["server", "old-server"])
+def test_a_new_scan_starts_the_pane_over_before_its_first_point(qapp, rig, monkeypatch,
+                                                                 old_server):
+    """2026-12-07: S1 finished, S2 started with a long soak in its first hook
+    (no point counted: done 0, total 0). The header said RUNNING S2, but the
+    bar stayed at 100 % and the plot kept S1's map. The pane must start over:
+    bar at 0 saying "starting", an empty plot until S2's first point.
+    `old-server`: a server from before the fix, which still hands out S1's
+    map during the soak (the lab's server keeps running across an update)."""
+    if old_server:
+        monkeypatch.setattr(ScanServer, "_clear_live", lambda self: None)
+    srv, win, c = rig()
+    b = win.builder
+    c.submit(recipe(name="S1", num=5))
+    pump(qapp, lambda: not srv.running and _shows_s1(b)
+         and b.progress.value() == b.progress.maximum() == 5)
+    assert b.view.ds is not None
+    # S2 waits at a pause before its first point -- the soak of the bug
+    c.submit(recipe(name="S2", num=5, hooks_=[pause_step("soaking at 300 K")]))
+    pump(qapp, lambda: "soaking" in b.ask_lbl.text())
+    pump(qapp, lambda: b.dataset is None and b.view.ds is None
+         and b.progress.value() == 0)
+    assert b.progress.format().startswith("starting")
+    assert not b.view.mark_rect.isVisible() and not b.view.mark_vline.isVisible()
+    # a few more polls: S1's map does not come back while S2 soaks
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 1.0:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert b.dataset is None and b.progress.value() == 0
+    # a suite that starts watching DURING the soak does not draw S1 either
+    win.stop_watching(quiet=True)
+    win.watch_server(f"127.0.0.1:{srv.cmd_port}:{srv.pub_port}")
+    pump(qapp, lambda: win.watch.answering and b.progress.format().startswith("starting"))
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 1.0:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert b.dataset is None
+    # Continue: S2's points arrive and are drawn, the bar counts them
+    c.answer_pause(True)
+    pump(qapp, lambda: b.dataset is not None and b.dataset.attrs.get("name") == "S2")
+    pump(qapp, lambda: not srv.running and b.progress.value() == 5)
+    assert b.progress.format() == "%p%"
+
+
+def test_the_next_scan_of_a_queue_starts_the_pane_over(qapp, rig):
+    """The same within ONE queue: scan_rev stays, the queue position moves."""
+    srv, win, c = rig()
+    b = win.builder
+    c.submit_queue([("S1", recipe(name="S1", num=5)),
+                    ("S2", recipe(name="S2", num=5, hooks_=[pause_step("soak")]))])
+    pump(qapp, lambda: "soak" in b.ask_lbl.text())
+    pump(qapp, lambda: b.dataset is None and b.progress.value() == 0
+         and b.progress.format().startswith("starting"))
+    c.answer_pause(True)
+    pump(qapp, lambda: not srv.running and b.dataset is not None
+         and b.dataset.attrs.get("name") == "S2" and b.progress.value() == 5)
+
+
+def test_the_bar_names_the_condition_a_new_scan_waits_on(qapp, rig):
+    """The cool-down to a fixed 5 K setpoint (2026-12-07): the bar says what
+    the scan waits on, the header line too."""
+    from test_scan_server import _settling_registry
+    reg, gate = _settling_registry()
+    srv, win, c = rig(registry=reg)
+    b = win.builder
+    c.submit(Recipe(name="cold", fixed={"rf_power": -10},
+                    axes=[{"type": "linear", "param": "field", "start": 0.0,
+                           "stop": 1.0, "num": 3}], detectors=["slow"]))
+    pump(qapp, lambda: b.progress.format()
+         == "starting -- now: set rf_power = -10 dBm (conditions)")
+    win._tick()
+    assert "now: set rf_power" in win.where_lbl.text()
+    gate.set()
+    pump(qapp, lambda: not srv.running and b.progress.format() == "%p%"
+         and b.progress.value() == 3)
+
+
+def test_a_scan_aborted_before_its_first_point_leaves_no_starting_text(qapp, rig):
+    srv, win, c = rig()
+    b = win.builder
+    c.submit(recipe(name="S2", num=5, hooks_=[pause_step("soak")]))
+    pump(qapp, lambda: b.progress.format().startswith("starting"))
+    c.answer_pause(False)                       # Abort scan, during the soak
+    pump(qapp, lambda: not srv.running and b.progress.format() == "%p%")
+    assert b.progress.value() == 0
+
+
 def test_pause_button_follows_and_drives_the_servers_scan(qapp, rig):
     srv, win, c = rig()
     b = win.builder

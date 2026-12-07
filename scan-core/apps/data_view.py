@@ -361,6 +361,31 @@ class DataView(QtWidgets.QWidget):
             return
         self.refresh()
 
+    def blank(self) -> None:
+        """An empty plot: a new scan has started and has no point yet.
+
+        The operator's choices (detector, X / Y, colour range, drawing) stay,
+        so the next scan's first snapshot is drawn the way the last one was;
+        only the picture and the cursor go. set_dataset(None) keeps the old
+        picture on purpose (nothing else to show) -- this is the explicit
+        "what you see is gone" for a watched scan server (2026-12-07)."""
+        self.ds = None
+        self.path = None
+        self._shown = None
+        self._edges = None
+        self._held = None
+        # "latest sweep" follows the point the scan reports; the old scan's
+        # point must not hold the new scan's first snapshot at the wrong sweep
+        self._latest_index = {}
+        self.img.clear()
+        self.curve.setData([], [])
+        self._clear_seg_lines()
+        for it in (self.vline, self.hline, self.dot, self.mark_rect,
+                   self.mark_vline, self.mark_hline):
+            it.setVisible(False)
+        self.readout.setText(self.HINT)
+        self.status.setText("")
+
     # ---- the view as data (scan server watchers follow it) ----------------
     def _user_changed(self, *_):
         if not self._applying and self.ds is not None:
