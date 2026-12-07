@@ -121,6 +121,85 @@ def _gear_icon() -> QtGui.QIcon:
     return QtGui.QIcon(px)
 
 
+def _trash_icon() -> QtGui.QIcon:
+    """A small trash can, drawn in the theme's muted colour (read at call
+    time, like _gear_icon). Drawn rather than an emoji: the Windows fonts Qt
+    falls back to do not all have one, and a missing glyph is an empty box.
+    Disabled (its section is empty) it is drawn in the border colour: Qt's
+    own greying of an already grey picture is too faint to see."""
+    icon = QtGui.QIcon()
+    icon.addPixmap(_trash_pixmap(C["muted"]), QtGui.QIcon.Normal)
+    icon.addPixmap(_trash_pixmap(C["border"]), QtGui.QIcon.Disabled)
+    return icon
+
+
+def _trash_pixmap(colour: str) -> QtGui.QPixmap:
+    px = QtGui.QPixmap(32, 32)
+    px.fill(QtCore.Qt.transparent)
+    p = QtGui.QPainter(px)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    col = QtGui.QColor(colour)
+    p.setPen(QtCore.Qt.NoPen)
+    p.setBrush(col)
+    p.drawRoundedRect(QtCore.QRectF(12, 3, 8, 4), 1.5, 1.5)    # the handle
+    p.drawRoundedRect(QtCore.QRectF(5, 7, 22, 4), 1.5, 1.5)    # the lid
+    body = QtGui.QPainterPath()                                # tapers downwards
+    body.moveTo(7.5, 13); body.lineTo(24.5, 13)
+    body.lineTo(22.5, 29); body.lineTo(9.5, 29); body.closeSubpath()
+    p.drawPath(body)
+    p.setCompositionMode(QtGui.QPainter.CompositionMode_Clear)
+    for x in (12.5, 16, 19.5):                                 # the slots
+        p.drawRoundedRect(QtCore.QRectF(x - 1, 16, 2, 10), 1, 1)
+    p.end()
+    return px
+
+
+def _trash_button(tip: str) -> QtWidgets.QToolButton:
+    """The small trash can in a section's header: empties that section.
+
+    Flat (no frame, no fill) so it sits quietly next to the section title;
+    the frame turns red under the mouse, so it is clear what a click does."""
+    b = QtWidgets.QToolButton()
+    b.setObjectName("trash")
+    b.setIcon(_trash_icon())
+    b.setIconSize(QtCore.QSize(16, 16))
+    b.setFixedSize(24, 24)
+    b.setAutoRaise(True)
+    b.setCursor(QtCore.Qt.PointingHandCursor)
+    b.setToolTip(tip)
+    b.setStyleSheet(
+        f"QToolButton#trash {{ background:transparent; border:1px solid transparent;"
+        f" border-radius:4px; }}"
+        f"QToolButton#trash:hover {{ border-color:{C['danger']}; background:{C['panel_hi']}; }}")
+    return b
+
+
+#: Set to False by a test (or a headless caller) that must never block on a
+#: dialog: a trash can then empties its section without asking.
+ASK_BEFORE_CLEAR = True
+
+
+def _confirm_clear(parent, question: str) -> bool:
+    """Ask before a trash can empties a section: there is no undo, and an
+    axis stack can be an hour of typing. True = go ahead."""
+    if not ASK_BEFORE_CLEAR:
+        return True
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Question)
+    box.setWindowTitle("Empty this section")
+    box.setText(question)
+    box.setInformativeText("This cannot be undone (a saved .yaml can be loaded again).")
+    go = box.addButton("Remove all", QtWidgets.QMessageBox.DestructiveRole)
+    box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
+    box.setDefaultButton(go)
+    box.exec()
+    return box.clickedButton() is go
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 #: The words of the DEMO badge, everywhere it is shown (run bar, suite
 #: header, Settings): one text, so nobody has to wonder whether two badges
 #: mean two different things.
@@ -3796,6 +3875,11 @@ class RoutineSection(QtWidgets.QFrame):
                                      QtWidgets.QSizePolicy.Preferred)
         head.addWidget(self.empty_lbl, 1)
         head.addStretch(1)
+        # Empties this routine (all its steps); greyed while there are none.
+        self.trash_btn = _trash_button(f"Remove every step of {title.lower()}")
+        self.trash_btn.clicked.connect(self._trash_clicked)
+        self.trash_btn.setEnabled(False)
+        head.addWidget(self.trash_btn)
         v.addLayout(head)
 
         scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True)
@@ -3961,6 +4045,12 @@ class RoutineSection(QtWidgets.QFrame):
         for row in list(self.steps):
             self.remove_step(row)
 
+    def _trash_clicked(self) -> None:
+        if self.steps and _confirm_clear(
+                self, f"Remove {_count(len(self.steps), 'step', 'steps')} "
+                      f"from {self.title_lbl.text().lower()}?"):
+            self.clear()
+
     # ---- actions ----------------------------------------------------------
 
     def set_actions(self, actions) -> None:
@@ -4040,6 +4130,7 @@ class RoutineSection(QtWidgets.QFrame):
             s.up_btn.setEnabled(k > 1)
             s.down_btn.setEnabled(k < len(self.steps))
         self.empty_lbl.setVisible(not self.steps)
+        self.trash_btn.setEnabled(bool(self.steps))
         self.changed.emit()
 
     # ---- recipe --------------------------------------------------------------
@@ -4175,6 +4266,9 @@ class ThroughoutSection(RoutineSection):
         # routine that only runs an action -- autofocus -- is the usual case,
         # and several of them must fit in the card.
         self.title_lbl.hide()
+        # its own ✕ removes the whole routine; the column's trash can empties
+        # all of them, so no third button per routine
+        self.trash_btn.hide()
         self.empty_lbl.setText("")
         self.rows_scroll.setMinimumHeight(0)
 
@@ -6824,6 +6918,9 @@ class ScanBuilder(QtWidgets.QMainWindow):
                        "Keep every repeat, or store only their average.")
         rep.clicked.connect(lambda: self.add_repeat())
         head.addWidget(rep)
+        self.axes_trash = _trash_button("Remove every axis (and repeat row) from the stack")
+        self.axes_trash.clicked.connect(self._trash_axes_clicked)
+        head.addWidget(self.axes_trash)
         v.addLayout(head)
 
         scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True)
@@ -6948,6 +7045,9 @@ class ScanBuilder(QtWidgets.QMainWindow):
                        "The scan waits until it has finished.")
         new.clicked.connect(lambda: self.add_throughout())
         head.addWidget(new)
+        self.throughout_trash = _trash_button("Remove every routine that runs during the scan")
+        self.throughout_trash.clicked.connect(self._trash_throughout_clicked)
+        head.addWidget(self.throughout_trash)
         v.addLayout(head)
         scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
@@ -7070,6 +7170,9 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self.cond_hint = QtWidgets.QLabel("select a parameter, then Add as condition")
         self.cond_hint.setStyleSheet(f"color:{C['muted']};")
         head.addWidget(self.cond_hint)
+        self.cond_trash = _trash_button("Remove every condition")
+        self.cond_trash.clicked.connect(self._trash_conditions_clicked)
+        head.addWidget(self.cond_trash)
         v.addLayout(head)
 
         scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True)
@@ -7882,6 +7985,46 @@ class ScanBuilder(QtWidgets.QMainWindow):
         self.fixed_rows.remove(row); row.setParent(None)
         self._rebuild_summary()
 
+    # ---- the trash cans: empty one section of the definition ---------------
+    # clear_*() just empty it (tests and scripts call them); the *_clicked
+    # handlers are the buttons, and ask first (_confirm_clear).
+    def clear_axes(self) -> None:
+        """Remove every row of the axis stack (axes and repeat rows)."""
+        for r in list(self.rows):
+            self._remove_row(r)
+
+    def clear_conditions(self) -> None:
+        for r in list(self.fixed_rows):
+            self._remove_fixed(r)
+
+    def clear_throughout(self) -> None:
+        for s in list(self.throughout):
+            self.remove_throughout(s)
+
+    def _trash_axes_clicked(self) -> None:
+        if self.rows and _confirm_clear(
+                self, f"Remove {_count(len(self.rows), 'row', 'rows')} from the axis stack?"):
+            self.clear_axes()
+
+    def _trash_conditions_clicked(self) -> None:
+        if self.fixed_rows and _confirm_clear(
+                self, f"Remove {_count(len(self.fixed_rows), 'condition', 'conditions')}?"):
+            self.clear_conditions()
+
+    def _trash_throughout_clicked(self) -> None:
+        if self.throughout and _confirm_clear(
+                self, f"Remove {_count(len(self.throughout), 'routine', 'routines')} "
+                      f"that run during the scan?"):
+            self.clear_throughout()
+
+    def _sync_trash(self) -> None:
+        """Grey a trash can whose section is already empty."""
+        for name, items in (("axes_trash", self.rows), ("cond_trash", self.fixed_rows),
+                            ("throughout_trash", self.throughout)):
+            b = getattr(self, name, None)
+            if b is not None:
+                b.setEnabled(bool(items))
+
     def preview_row(self, row) -> AxisPreviewDialog:
         """Show (or raise) the point list of one axis row; one window per row."""
         dlg = self._previews.get(row)
@@ -8182,6 +8325,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
     def _rebuild_summary(self):
         # THROUGHOUT routines name an axis: give them the current stack FIRST,
         # so the recipe below is built from what they now offer.
+        self._sync_trash()                        # first: also while the pane is not built
         if not hasattr(self, "summary"):          # right pane not built yet
             return
         # every edit of the definition passes here: a scan server's watchers
