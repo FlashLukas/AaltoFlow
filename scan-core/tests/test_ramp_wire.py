@@ -202,12 +202,21 @@ def test_the_manifest_makes_a_ramp_spec():
 
 @pytest.mark.parametrize("readback, port", [("stream", 16550), ("status", 16560)])
 def test_fly_over_a_swept_frequency(readback, port):
+    """The 0.12 bound is ~2 MHz on the line's steepest flank (slope 0.057 per
+    MHz). A STATUS read-back is the generator's last published frame (every
+    20 ms), polled at 20 Hz and stamped when it is READ (ramp.PolledStream:
+    "coarse but honest"), so its stamp is 20-40 ms late: 2-4 MHz at 100 MHz/s,
+    and the test failed ~1 run in 6 (2026-12-07). That is what a polled
+    status IS, not an engine fault, so the status variant flies at 40 MHz/s
+    (2 MHz = 50 ms of lateness) and keeps the same bound; the stream variant,
+    stamped by the generator itself, keeps 100 MHz/s."""
+    speed = 100.0 if readback == "stream" else 40.0
     gen, det, insts, reg = _rig(port, readback)
     try:
         r = Recipe(name="wire", axes=[
             {"type": "array", "param": "gen.power", "values": [0.0, 0.0]},
             {"type": "fly", "param": "gen.freq", "start": 2400, "stop": 2500,
-             "num": 51, "speed": 100.0, "zigzag": True}], detectors=["det.a"])
+             "num": 51, "speed": speed, "zigzag": True}], detectors=["det.a"])
         assert r.validate(reg) == []
         ds = run(r, reg)
         f = ds["gen.freq"].values
@@ -220,7 +229,7 @@ def test_fly_over_a_swept_frequency(readback, port):
             assert abs(f[np.nanargmax(row)] - F0_MHZ) <= 2.0
         # the ramp verbs carried the scale: Hz on the wire
         ramps = [m for m in gen.commands if m["cmd"] == "ramp_frequency"]
-        assert len(ramps) == 2 and {m["rate_Hz_per_s"] for m in ramps} == {100e6}
+        assert len(ramps) == 2 and {m["rate_Hz_per_s"] for m in ramps} == {speed * 1e6}
         assert not gen.walk.running
     finally:
         _close(gen, det, insts)

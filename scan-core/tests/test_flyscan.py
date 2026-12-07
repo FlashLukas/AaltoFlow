@@ -22,6 +22,7 @@ from scan_core.flyscan import (bin_samples, find_speed_param, pixel_grid,
                                row_seconds, validate_fly)
 from scan_core.hooks import firings
 from scan_core.registry import build_sim_registry
+from timed_stream import speed_rig
 
 
 # ─────────────────────────────── the binning ─────────────────────────────────
@@ -102,6 +103,11 @@ def _recipe(axes=None, detectors=("lockin_r",), hooks=(), **kw):
     return Recipe(name="fly", fixed={"field": 40.0, "rf_freq": 890.0},
                   axes=list(axes if axes is not None else [_fly()]),
                   detectors=list(detectors), hooks=list(hooks), **kw)
+
+
+def _timed_recipe(axes):
+    """_recipe() for timed_stream.speed_rig(): no field / rf_freq there."""
+    return Recipe(name="fly", axes=list(axes), detectors=["lockin_r"])
 
 
 @pytest.fixture
@@ -359,61 +365,31 @@ def test_the_first_row_warns_about_smearing(reg):
     assert any("smeared" in m for m in log), log
 
 
-def test_zigzag_rows_do_not_switch_speed_when_already_at_the_run_in(reg):
+def test_zigzag_rows_do_not_switch_speed_when_already_at_the_run_in():
     """From the rig, 2026-09-28: with zig-zag every row starts where the last
     ended, yet the speed went to the approach value and back each time
-    (~0.9 s a row). Count the speed changes: one to the fly speed, one back."""
-    _fast(reg)
-    sets = []
-    p = reg.get("stage_speed")
-    orig = p._set
-    p._set = lambda v: (sets.append(v), orig(v))[1]
-    r = _recipe(axes=[{"type": "array", "param": "pos_z", "values": [0.0, 0.0, 0.0]},
+    (~0.9 s a row). Count the speed changes: one to the fly speed, one back.
+    On a timed rig, not the simulator: see timed_stream.speed_rig for why."""
+    reg, sets = speed_rig()
+    r = _timed_recipe(axes=[{"type": "array", "param": "pos_z", "values": [0.0, 0.0, 0.0]},
                       _fly(start=-4, stop=4, num=9, speed=40, zigzag=True)])
     ds = run(r, reg)
     assert np.all(ds["lockin_r_n"].values >= 2)
     assert sets == [40.0, 0.0], sets
 
 
-def test_the_already_there_check_uses_the_recorded_position_not_a_stale_status(reg):
+def test_the_already_there_check_uses_the_recorded_position_not_a_stale_status():
     """From the rig, 2026-09-28: KIM's status cache is refreshed 8 times a
     second, so just after a row it can still show where the stage was ~0.1 s
     earlier -- 0.25 um back at 2 um/s, outside half a pixel -- and the speed
     round-trip between zig-zag rows came back. Here the position READ lags
-    0.2 s; the check must use the row's own stream, which does not."""
-    import collections
-    import threading
-    _fast(reg)
-    s = reg._state
-    hist = collections.deque(maxlen=2000)
-    stop = threading.Event()
-
-    def record():
-        while not stop.is_set():
-            hist.append((time.monotonic(), s.x_um))
-            time.sleep(0.002)
-
-    th = threading.Thread(target=record, daemon=True)
-    th.start()
-    time.sleep(0.25)
-
-    def lagged():
-        cut = time.monotonic() - 0.2
-        old = [x for t, x in hist if t <= cut]
-        return old[-1] if old else s.x_um
-
-    p = reg.get("pos_x")
-    p._get = lagged
-    sets = []
-    sp = reg.get("stage_speed")
-    orig = sp._set
-    sp._set = lambda v: (sets.append(v), orig(v))[1]
-    try:
-        r = _recipe(axes=[{"type": "array", "param": "pos_z", "values": [0.0, 0.0, 0.0]},
-                          _fly(start=-4, stop=4, num=9, speed=40, zigzag=True)])
-        ds = run(r, reg)
-    finally:
-        stop.set()
+    0.2 s; the check must use the row's own stream, which does not.
+    (The timed rig's Track knows where the stage WAS, so the lagged read is
+    exact -- it used to be a recording thread, itself late under load.)"""
+    reg, sets = speed_rig(read_lag_s=0.2)
+    r = _timed_recipe(axes=[{"type": "array", "param": "pos_z", "values": [0.0, 0.0, 0.0]},
+                            _fly(start=-4, stop=4, num=9, speed=40, zigzag=True)])
+    ds = run(r, reg)
     assert np.all(ds["lockin_r_n"].values >= 2)
     assert sets == [40.0, 0.0], sets
 

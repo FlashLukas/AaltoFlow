@@ -118,6 +118,11 @@ def test_collapse_pools_a_fly_detector_and_averages_a_stepped_one():
 SIGMA = 1.0
 
 
+#: Samples per second of the noisy rig's streams. With the row below (0.1 um
+#: pixels at 20 um/s = 5 ms each) that is 5 samples per pixel per pass.
+RATE_HZ = 1000.0
+
+
 def _noisy_rig(seed=0):
     """A stage (Track) and a detector of pure noise around 5.0 sampled on its own
     clock: the truth of every pixel is 5.0, so what the mean does is visible."""
@@ -139,17 +144,17 @@ def _noisy_rig(seed=0):
     reg.add(Settable("x", "X", "um", (-100, 100), move, lambda: track.pos()))
     reg.add(Settable("speed", "Speed", "um/s", (0.1, 500),
                      lambda v: state.__setitem__("speed", v), lambda: state["speed"]))
-    pos = TimedStream(lambda t: {"x": track.pos(t)}, 500.0)
+    pos = TimedStream(lambda t: {"x": track.pos(t)}, RATE_HZ)
     reg.get("x").stream = StreamSpec("stage", pos.start, pos.read, pos.stop)
     reg.get("x").stream_channel = "x"
-    det = TimedStream(noise, 200.0)
+    det = TimedStream(noise, RATE_HZ)
     g = reg.add(Gettable("d", "Noise", "V", lambda: 5.0))
     g.stream, g.stream_channel = StreamSpec("det", det.start, det.read, det.stop), "d"
     return reg
 
 
-def _row(num_repeats=None, mode="average", zigzag=False):
-    axes = [{"type": "fly", "param": "x", "start": 0.0, "stop": 20.0, "num": 41,
+def _row(num_repeats=None, mode="average", zigzag=False, num=41):
+    axes = [{"type": "fly", "param": "x", "start": 0.0, "stop": 20.0, "num": num,
              "speed": 20.0, "speed_param": "speed", "zigzag": zigzag}]
     if num_repeats:
         axes.insert(0, {"type": "repeat", "num": num_repeats, "mode": mode})
@@ -157,19 +162,29 @@ def _row(num_repeats=None, mode="average", zigzag=False):
 
 
 def test_three_repeats_of_a_noisy_row_converge_like_one_over_sqrt3():
-    one = run(_row(), _noisy_rig(1))
-    three = run(_row(3, zigzag=True), _noisy_rig(2))
+    """A STATISTICAL test, so it needs enough pixels to be one (2026-10-12).
+    With 41 pixels the scatter e is measured from 39 numbers, ~11 % uncertain
+    each, so e3/e1 = 0.577 +- ~0.09: the fixed seeds happened to give 0.78
+    against a bound of 0.8, and under CPU load the samples fell into the
+    pixels a little differently (where a row starts on the stream's time grid
+    depends on when the engine gets the CPU) and it came out 0.84 -- a
+    failure that was luck, not the engine. 201 pixels of 5 samples bring the
+    ratio's uncertainty to ~0.04, so the bounds below are TIGHTER than the
+    old 0.4..0.8 and still > 3.5 standard deviations away."""
+    one = run(_row(num=201), _noisy_rig(1))
+    three = run(_row(3, zigzag=True, num=201), _noisy_rig(2))
     assert "repeat" not in three.dims and three.attrs["repeat_averaged"] == "repeat"
     inner = slice(1, -1)
     n1, n3 = one["d_n"].values[inner], three["d_n"].values[inner]
     # about three times the samples per pixel (every repeat flew the row)
     assert np.median(n3) == pytest.approx(3 * np.median(n1), rel=0.2)
-    # the mean's scatter around the truth shrinks like 1/sqrt(3)
+    # the mean's scatter around the truth shrinks like 1/sqrt(3) = 0.577
     e1 = np.sqrt(np.mean((one["d"].values[inner] - 5.0) ** 2))
     e3 = np.sqrt(np.mean((three["d"].values[inner] - 5.0) ** 2))
-    assert 0.4 < e3 / e1 < 0.8, (e1, e3)
+    assert 0.45 < e3 / e1 < 0.72, (e1, e3)
     # and each is what n samples of sigma 1 promise: std of the mean = sigma/sqrt(n)
-    assert e3 == pytest.approx(SIGMA / np.sqrt(np.median(n3)), rel=0.35)
+    assert e1 == pytest.approx(SIGMA / np.sqrt(np.median(n1)), rel=0.2)
+    assert e3 == pytest.approx(SIGMA / np.sqrt(np.median(n3)), rel=0.2)
     # the pooled spread is the noise itself (no drift between repeats here)
     assert np.median(three["d_std"].values[inner]) == pytest.approx(SIGMA, rel=0.15)
     assert three["d_n"].attrs["fly_stat"] == "count"
@@ -204,31 +219,111 @@ def test_an_aborted_average_keeps_the_repeats_flown_so_far():
     assert np.isfinite(ds["d"].values[1:-1]).all()
 
 
-# ─────────────────────── the simulator: zig-zag, lag, traces ──────────────────
+# ──────────────── zig-zag + lag (a timed rig), traces (the simulator) ─────────────
 
-def test_zigzag_and_lag_corrected_rows_average_on_the_simulator():
-    reg = build_sim_registry()
-    reg._state.lockin_tc_s = 0.01                 # 20 ms group delay, corrected per row
-    r = Recipe(name="avg", fixed={"pos_x": 30.0, "pos_y": 50.0}, detectors=["lockin_r"],
-               axes=[{"type": "repeat", "num": 2, "mode": "average"},
-                     {"type": "fly", "param": "field", "start": 30.0, "stop": 70.0,
-                      "num": 21, "speed": 20.0, "zigzag": True}])
-    assert r.validate(reg) == []
-    ds = run(r, reg)
-    keep = run(Recipe.from_dict({**r.to_dict(),
-                                 "axes": [{"type": "repeat", "num": 2, "mode": "keep"},
-                                          r.axes[1]]}), reg)
-    # the two kept runs (one forward, one backward) put the line in the same
-    # place, and so does their pooled mean
-    f = ds["field"].values
+LINE_X0, LINE_W = 10.0, 1.5        # um: a Lorentzian line in the middle of the row
+TAU_S, ORDER = 0.025, 2            # the lock-in filter: group delay 50 ms
+SUB = 8                            # filter sub-steps per stream sample
+
+
+def _lagging_rig():
+    """A stage (Track) and a LOCK-IN that sees a line at LINE_X0 through an
+    ORDER-stage low-pass of TAU_S, on its own sample clock (TimedStream).
+
+    Why not build_sim_registry() (2026-10-12): there the field is walked by a
+    software-ramp THREAD and the lock-in sampled by another; under CPU load a
+    walk step comes ~100 ms late and the field then JUMPS, so a pixel the
+    field never visited stays empty and the filter sees a step instead of a
+    ramp -- the test then measured the test machine (gotcha #46), not the
+    averaging. Here the filter is integrated on the fixed sample grid, each
+    sub-step from where the stage WAS at that moment, so the record is the
+    same however late the engine comes to read it.
+
+    The delay it declares is the filter's group delay, ORDER * TAU_S (see
+    sim_stream.py for why that is the number that moves a feature)."""
+    track = Track()
+    state = {"speed": 20.0}
+    filt = {"t": None, "st": None}            # time of the last sample, stage values
+    lock = threading.Lock()
+
+    def move(v, timeout_s=None):
+        t1 = track.move(v, state["speed"])
+        while time.time() < t1:
+            time.sleep(0.002)
+
+    def line(t):
+        u = (track.pos(t) - LINE_X0) / LINE_W
+        return 1.0 / (1.0 + u * u)
+
+    def lockin(t):
+        # called in increasing t within one stream run (TimedStream._take)
+        with lock:
+            if filt["st"] is None or filt["t"] is None or t <= filt["t"]:
+                filt["st"] = [line(t)] * ORDER     # start settled
+            else:
+                dt = (t - filt["t"]) / SUB
+                k = 1.0 - np.exp(-dt / TAU_S)
+                st = filt["st"]
+                for m in range(1, SUB + 1):
+                    inp = line(filt["t"] + m * dt)
+                    for i in range(ORDER):
+                        st[i] += (inp - st[i]) * k
+                        inp = st[i]
+            filt["t"] = t
+            return {"r": filt["st"][-1]}
+
+    reg = Registry()
+    reg.add(Settable("x", "X", "um", (-100, 100), move, lambda: track.pos()))
+    reg.add(Settable("speed", "Speed", "um/s", (0.1, 500),
+                     lambda v: state.__setitem__("speed", v), lambda: state["speed"]))
+    pos = TimedStream(lambda t: {"x": track.pos(t)}, 500.0)
+    reg.get("x").stream = StreamSpec("stage", pos.start, pos.read, pos.stop)
+    reg.get("x").stream_channel = "x"
+    det = TimedStream(lockin, 400.0, delay_s={"r": ORDER * TAU_S})
+
+    def det_start():
+        with lock:
+            filt["t"] = filt["st"] = None      # a new stream run starts settled
+        det.start()
+    g = reg.add(Gettable("r", "Lock-in R", "V", lambda: 0.0))
+    g.stream, g.stream_channel = StreamSpec("lockin", det_start, det.read, det.stop), "r"
+    return reg
+
+
+def test_zigzag_and_lag_corrected_rows_average():
+    """Two repeats of a row over a line, the second flown BACKWARDS (zig-zag),
+    through a filter whose 50 ms lag at 20 um/s is 1 um = two pixels. Kept
+    apart, the forward and backward rows put the line in the same place once
+    the lag is corrected -- and 2 um apart when it is not, which proves the
+    agreement is the correction's work and not a lag too small to see. Their
+    pooled average sits with them, from both repeats' samples."""
+    def recipe(mode, lag=True):
+        return Recipe(name="avg", detectors=["r"],
+                      axes=[{"type": "repeat", "num": 2, "mode": mode},
+                            {"type": "fly", "param": "x", "start": 0.0, "stop": 20.0,
+                             "num": 41, "speed": 20.0, "speed_param": "speed",
+                             "zigzag": True, "lag_correction": lag}])
+    reg = _lagging_rig()
+    assert recipe("average").validate(reg) == []
+    ds = run(recipe("average"), reg)
+    keep = run(recipe("keep"), reg)
+    raw = run(recipe("keep", lag=False), reg)
+    x = ds["x"].values
 
     def centroid(y):
+        # the quantity a linear filter shifts by exactly its group delay
         y = np.nan_to_num(y - np.nanmin(y))
-        return float(np.sum(f * y) / np.sum(y))
-    fwd, bwd = keep["lockin_r"].values
-    assert abs(centroid(fwd) - centroid(bwd)) < 0.6
-    assert abs(centroid(ds["lockin_r"].values) - centroid(fwd)) < 0.6
-    assert np.all(ds["lockin_r_n"].values[1:-1] >= 4)
+        return float(np.sum(x * y) / np.sum(y))
+    fwd, bwd = keep["r"].values
+    rfwd, rbwd = raw["r"].values
+    # without the correction: forward late (+1 um), backward late the other way
+    assert abs((centroid(rfwd) - centroid(rbwd)) - 2 * ORDER * TAU_S * 20.0) < 0.3
+    # with it: the two rows agree, with the truth and with their average
+    assert abs(centroid(fwd) - centroid(bwd)) < 0.15
+    assert abs(centroid(fwd) - LINE_X0) < 0.3
+    assert abs(centroid(ds["r"].values) - centroid(fwd)) < 0.15
+    # every inner pixel holds the samples of BOTH repeats (10 per pass)
+    assert np.all(ds["r_n"].values[1:-1] >= 16)
 
 
 def test_vna_traces_are_averaged_over_repeats():

@@ -304,15 +304,11 @@ def test_a_per_axis_fly_zigzag_flies_every_other_row_back():
     """3-D: two outer axes, the fly axis zig-zags on its own. Every row then
     starts where the last one ended -- so the stage speed is switched to the
     fly speed once and back once, never to the approach speed in between
-    (the check test_flyscan uses for a 2-D fly scan)."""
-    from scan_core.registry import build_sim_registry
-    reg = build_sim_registry()
-    reg._state.lockin_tc_s = 0.004
-    sets = []
-    p = reg.get("stage_speed")
-    orig = p._set
-    p._set = lambda v: (sets.append(v), orig(v))[1]
-    r = Recipe(name="fly", fixed={"field": 40.0, "rf_freq": 890.0}, detectors=["lockin_r"],
+    (the check test_flyscan uses for a 2-D fly scan). On a timed rig, not the
+    simulator: see timed_stream.speed_rig for why."""
+    from timed_stream import speed_rig
+    reg, sets = speed_rig()
+    r = Recipe(name="fly", detectors=["lockin_r"],
                axes=[{"type": "array", "param": "pos_z", "values": [0.0, 0.0]},
                      {"type": "array", "param": "pos_y", "values": [0.0, 0.0]},
                      {"type": "fly", "param": "pos_x", "start": -4, "stop": 4, "num": 9,

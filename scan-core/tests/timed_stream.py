@@ -125,3 +125,54 @@ class TimedStream:
             chunk = self._take()
             self._next = None
             return chunk
+
+
+def speed_rig(read_lag_s=0.0, top_speed=400.0):
+    """An XYZ stage whose X flies, with a speed knob that remembers every value
+    it was given, and a lock-in R streamed on its own clock -- the parts of
+    build_sim_registry() the zig-zag speed tests use, without its threads.
+
+    Why (2026-12-07): those tests count the stage-speed changes, but they ran
+    on the simulator, whose lock-in stream is a Python poll thread. Under CPU
+    load it woke late and put its samples in bursts (pixel counts 0, 13, 0, 11
+    ...), so "every pixel has samples" failed in a full suite run 1-2 times in
+    6 -- the test machine again, not the engine (gotcha #46).
+
+    Returns (registry, sets): `sets` lists every value the engine gave
+    "stage_speed". The speed starts at 0, which (as on the simulator) means
+    "no limit": moves then go at `top_speed`. `read_lag_s` makes pos_x's
+    status READ report where the stage was that long ago -- a slowly refreshed
+    status cache (KIM's, 2026-09-28); the stream is never late.
+    """
+    from scan_core.registry import Gettable, Registry, Settable, StreamSpec
+    track = Track()
+    state = {"speed": 0.0, "pos_y": 0.0, "pos_z": 0.0}
+    sets = []
+
+    def move_x(v, timeout_s=None):
+        t1 = track.move(v, state["speed"] or top_speed)
+        while time.time() < t1:
+            time.sleep(0.002)
+
+    def set_speed(v):
+        sets.append(float(v))
+        state["speed"] = float(v)
+
+    def plain(name):
+        return (lambda v, timeout_s=None: state.__setitem__(name, float(v)),
+                lambda: state[name])
+
+    reg = Registry()
+    reg.add(Settable("pos_x", "X", "um", (-100, 100), move_x,
+                     lambda: track.pos(time.time() - read_lag_s)))
+    for name in ("pos_y", "pos_z"):
+        reg.add(Settable(name, name[-1].upper(), "um", (-100, 100), *plain(name)))
+    reg.add(Settable("stage_speed", "Stage speed", "um/s", (0.0, 500.0), set_speed,
+                     lambda: state["speed"]))
+    pos = TimedStream(lambda t: {"x": track.pos(t)}, 500.0)
+    reg.get("pos_x").stream = StreamSpec("stage", pos.start, pos.read, pos.stop)
+    reg.get("pos_x").stream_channel = "x"
+    det = TimedStream(lambda t: {"r": 1.0 + 0.01 * track.pos(t)}, 400.0)
+    g = reg.add(Gettable("lockin_r", "Lock-in R", "V", lambda: 1.0))
+    g.stream, g.stream_channel = StreamSpec("lockin", det.start, det.read, det.stop), "r"
+    return reg, sets

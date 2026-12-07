@@ -2373,7 +2373,22 @@ zpiezo has no GUI.
     gotcha #35 still empties 24 of 25 pixels. To reproduce load: run a few
     dozen busy-loop processes next to pytest. Do NOT reproduce it by running
     the same suite twice in parallel: the fixed test ports then collide, which
-    is a different failure.
+    is a different failure. The same applies to `build_sim_registry()`'s
+    fly-able field: a software-ramp THREAD walks it, and under load a late
+    walk step makes the field JUMP over a pixel (2026-10-12,
+    test_fly_average): a test that needs exact timing belongs on a
+    TimedStream rig. A second trap found there: a statistical test that pins
+    its seeds is NOT deterministic when the samples fall into pixels by
+    timing -- give it enough pixels that the bounds are several standard
+    deviations wide, rather than trusting the lucky seed. (That fix waited
+    in a worktree until 2026-12-07, when the same tests failed again; it went
+    in then, with three more.) The simulator's lock-in stream is such a
+    thread too: the zig-zag speed tests counted samples per pixel on it and
+    failed 11 runs in 12 under load (pixel counts 0, 13, 0, 11) -- they now
+    use `timed_stream.speed_rig()`. And a POLLED status read-back
+    (`ramp.PolledStream`) is stamped when it is read, 20-40 ms after the
+    service published it: a test that bins by it must fly slowly enough that
+    this lateness stays inside its bound (test_ramp_wire, status variant).
 47. **A service picks plain or CurveZMQ when it STARTS; the clients read the
     policy when they CONNECT** (2026-10-03, lab PC). `keys.py policy --mode
     off` while kim and the camera ran encrypted: every new client spoke
