@@ -1087,7 +1087,7 @@ def test_add_an_instance_gives_it_a_card_of_its_own_and_remove_takes_it_away(env
         started = []
         monkeypatch.setattr(mc.ModuleCard, "start_service",
                             lambda self: started.append(self.spec.id))
-        monkeypatch.setattr(mc.ModuleCard, "open_gui", lambda self: None)
+        monkeypatch.setattr(mc.ModuleCard, "open_gui", lambda self, **kw: None)
         win.activate_profile({"name": "Two scopes", "members": ["lockin", "lockin#dwf"]},
                              open_guis=False)
         _pump(app, 1.0)
@@ -1144,7 +1144,7 @@ def test_open_all_guis_skips_a_scan_server_that_is_down(env, monkeypatch):
     real_spec = card.spec
     opened = []
     for c in win.cards.values():
-        monkeypatch.setattr(c, "open_gui", lambda c=c: opened.append(c.spec.key))
+        monkeypatch.setattr(c, "open_gui", lambda c=c, **kw: opened.append(c.spec.key))
     try:
         card.spec = dataclasses.replace(real_spec, key="scanserver")
         assert not card.spec.is_instrument
@@ -1187,3 +1187,93 @@ def test_a_piped_warn_or_error_line_keeps_its_level():
     assert mc.line_level("vna ERROR: lost") == "error"
     assert mc.line_level("vna service up (REAL)") == "info"
     assert mc.line_level("a line with WARN: in the middle") == "info"
+
+
+# ---- GUI already open: bring it to the front, or open another (2026-12-07) ----
+
+def test_gui_button_on_an_open_gui_asks_and_brings_it_to_the_front(env, monkeypatch):
+    """Lukas, 2026-12-07: GUI on a card whose GUI is open asks whether to
+    bring that window to the front or to open another one."""
+    mc, win, root, app = env
+    card = win.cards["lockin"]
+    launched, raised, asked = [], [], []
+    monkeypatch.setattr(card, "_launch_gui", lambda connect: launched.append(connect))
+    monkeypatch.setattr(mc.window_focus, "bring_to_front",
+                        lambda pid: raised.append(pid) or True)
+    proc = _running_proc(app, 6)
+    card.gui_procs = [proc]
+    card.up = True
+    try:
+        monkeypatch.setattr(mc, "_ask_gui_open", lambda p, n: asked.append(n) or "front")
+        card.btn_gui.click()
+        assert asked and raised == [int(proc.processId())] and launched == []
+
+        monkeypatch.setattr(mc, "_ask_gui_open", lambda p, n: "new")
+        card.btn_gui.click()
+        assert launched == [True]                     # a second window
+
+        monkeypatch.setattr(mc, "_ask_gui_open", lambda p, n: None)
+        card.btn_gui.click()                          # Cancel: nothing
+        assert launched == [True] and len(raised) == 1
+    finally:
+        proc.kill(); proc.waitForFinished(3000)
+        card.gui_procs = []
+
+
+def test_open_all_guis_raises_an_open_gui_without_asking(env, monkeypatch):
+    mc, win, root, app = env
+    card = win.cards["lockin"]
+    launched, raised = [], []
+    monkeypatch.setattr(card, "_launch_gui", lambda connect: launched.append(connect))
+    monkeypatch.setattr(mc.window_focus, "bring_to_front",
+                        lambda pid: raised.append(pid) or True)
+    monkeypatch.setattr(mc, "_ask_gui_open",
+                        lambda p, n: pytest.fail("Open all GUIs must not ask"))
+    proc = _running_proc(app, 6)
+    card.gui_procs = [proc]
+    card.up = True
+    try:
+        card.open_gui(if_open="raise")
+        assert raised and launched == []
+    finally:
+        proc.kill(); proc.waitForFinished(3000)
+        card.gui_procs = []
+
+
+def test_a_closed_gui_is_forgotten_and_opens_without_asking(env, monkeypatch):
+    mc, win, root, app = env
+    card = win.cards["lockin"]
+    launched = []
+    monkeypatch.setattr(card, "_launch_gui", lambda connect: launched.append(connect))
+    monkeypatch.setattr(mc, "_ask_gui_open",
+                        lambda p, n: pytest.fail("no GUI is open"))
+    proc = _running_proc(app, 0.1)
+    proc.waitForFinished(5000)
+    card.gui_procs = [proc]
+    card.up = True
+    card.open_gui()
+    assert launched == [True] and card.gui_procs == []
+
+
+def test_process_tree_includes_the_child_that_owns_the_window(tmp_path):
+    """Via `uv run` the window belongs to a CHILD of the process we started."""
+    import subprocess
+    import time as _t
+    sys.path.insert(0, str(HERE))
+    import window_focus
+    parent = subprocess.Popen([sys.executable, "-c",
+                               "import subprocess, sys, time;"
+                               "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']);"
+                               "time.sleep(8)"])
+    try:
+        deadline = _t.monotonic() + 5
+        pids = {parent.pid}
+        while len(pids) < 2 and _t.monotonic() < deadline:
+            pids = window_focus.process_tree(parent.pid)
+            _t.sleep(0.1)
+        assert parent.pid in pids and len(pids) >= 2
+    finally:
+        import psutil
+        for c in psutil.Process(parent.pid).children(recursive=True):
+            c.kill()
+        parent.kill()

@@ -269,7 +269,7 @@ def test_start_ticked_follows_the_start_order_and_opens_no_gui(win_env, monkeypa
     started, guis = [], []
     for mid, card in win.cards.items():
         monkeypatch.setattr(card, "start_service", lambda m=mid: started.append(m))
-        monkeypatch.setattr(card, "open_gui", lambda m=mid: guis.append(m))
+        monkeypatch.setattr(card, "open_gui", lambda m=mid, **kw: guis.append(m))
     # cam is listed (and ticked) first, but it starts after stage (start_after);
     # start_order places everything ready in one pass, so focus comes before cam
     win.apply_file_choice("start", ["cam", "stage", "focus"], "map")

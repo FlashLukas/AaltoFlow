@@ -23,6 +23,10 @@ remembered after the service stops, marked "last seen".
 - **Service / Stop**: start or stop the service. **real** runs it on the
   instrument (`--real`); unticked is the simulator.
 - **GUI**: opens the front panel, connected to the live service when it is up.
+  If that GUI is already open, it asks: **Bring to front** (the default, Enter)
+  or **Open another** window. "Open all GUIs" and the profiles bring an open GUI
+  to the front without asking, and the Measurement suite / Data viewer /
+  Catalogue buttons do the same for their single window.
 - **Ports**: change the module's command/status ports on this PC. The service
   gets them on its next start; scan-core and other modules (the camera finds kim
   this way) follow. Clashes are refused.
