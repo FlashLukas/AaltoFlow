@@ -114,6 +114,16 @@ the DynaCool's ppms): it
 files the field + angle with every trace, and its simulated film sits in that
 field. It never commands the magnet.
 
+AI SIDE DOOR (section 4n):
+  Claude Desktop / Code ── MCP over stdio ──► run_mcp.py (scan_core/mcp_server.py)
+                                                 │ ZeroMQ, an ordinary client
+                                                 ▼
+                                              scan server 5551/5552 ──► the services above
+  The MCP server opens no port and never talks to an instrument: every scan it
+  asks for passes the scan server's limits, control lock and keys. Mission
+  Control > AI access sets the level (off/read/propose/run), re-read at every
+  tool call, so "off" closes the door without restarting Claude.
+
 camera is itself a CLIENT of piezo (XY) and zpiezo (Z) -- or, on the LAB RIG
 (hardware.motion="kim", the default since 2026-09-13), of kim for XY AND Z
 (ch1/ch2/ch3). See the camera-control README. mission-control's start order

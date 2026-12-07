@@ -65,15 +65,32 @@ flowchart TB
         PP["ppms<br/>5579/80"]
     end
     G["GUIs and consoles<br/><i>clients, not owners</i>"]
+    SS["scan server 5551/2<br/><i>scan-core as a service:<br/>runs the queue for any PC</i>"]
+    subgraph AI["AI side door -- off by default"]
+        direction LR
+        CL["Claude Desktop / Claude Code"]
+        MCP["AaltoFlow MCP server<br/><i>run_mcp.py: stdio, opens no port</i>"]
+    end
     SC -- "ZeroMQ" --> SVC
     G -- "ZeroMQ" --> SVC
+    SS -- "ZeroMQ<br/>limits, control, keys" --> SVC
+    CL -- "MCP over stdio" --> MCP
+    MCP -- "ZeroMQ, an ordinary client" --> SS
     C -. "drives XY" .-> P
     C -. "drives Z" .-> Z
     V -. "listens to the field" .-> M2
     V -. "or the DynaCool's" .-> PP
     MC -.->|spawns| SVC
     MC -.->|spawns| G
+    MC -. "AI access level<br/>off / read / propose / run" .-> MCP
 ```
+
+The dashed box is the AI side door: an assistant reaches the lab only through
+the MCP server, which is one more client of the scan server. It never talks to
+an instrument directly, so every scan it asks for passes the same limits,
+control lock and keys as a person's, and Mission Control's AI access level
+(read again at every tool call) closes it at once. See
+[AI access](#ai-access----claude-and-the-scan-server).
 
 **1. Instrument services.** One process per instrument, and that process is the
 single source of truth for it. Each speaks the same wire contract: ZeroMQ,
