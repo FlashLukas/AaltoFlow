@@ -79,6 +79,7 @@ from theme import COLORS as C, DARK, set_theme, build_stylesheet, apply_palette 
 from security_window import SecurityDialog, style_badge  # noqa: E402
 from datafile_start import plan_rows, run_helper  # noqa: E402
 from datafile_dialog import DataFileDialog  # noqa: E402
+import window_focus  # noqa: E402
 
 DEFAULT_THEME = "dark"
 
@@ -1792,6 +1793,25 @@ def short_address(address: str) -> str:
     return short if len(short) <= 18 else short[:8] + "…" + short[-6:]
 
 
+def _ask_gui_open(parent, name: str) -> str | None:
+    """The GUI button pressed while that GUI is already open: "front" (bring
+    the open window to the front -- the default, Enter), "new" (open another
+    window) or None (Cancel / Esc). A function of its own so tests replace it."""
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Question)
+    box.setWindowTitle("GUI already open")
+    box.setText(f"The GUI of {name} is already open.")
+    box.setInformativeText("Bring it to the front, or open another window? "
+                           "A second window talks to the same service.")
+    front = box.addButton("Bring to front", QtWidgets.QMessageBox.AcceptRole)
+    new = box.addButton("Open another", QtWidgets.QMessageBox.ActionRole)
+    box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
+    box.setDefaultButton(front)
+    box.exec()
+    clicked = box.clickedButton()
+    return "front" if clicked is front else "new" if clicked is new else None
+
+
 class ModuleCard(QtWidgets.QFrame):
     """One module: identity, live status, actions, and its variables."""
 
@@ -1886,7 +1906,8 @@ class ModuleCard(QtWidgets.QFrame):
         self.btn_restart.clicked.connect(self.restart_service)
         self.btn_gui = QtWidgets.QPushButton("  GUI")
         self.btn_gui.setIcon(st.standardIcon(QtWidgets.QStyle.SP_ComputerIcon))
-        self.btn_gui.clicked.connect(self.open_gui)
+        # a lambda: `clicked` passes a bool, which must not become `if_open`
+        self.btn_gui.clicked.connect(lambda: self.open_gui())
         for b in (self.btn_service, self.btn_stop, self.btn_restart, self.btn_gui):
             b.setFixedWidth(92)
             row.addWidget(b)
@@ -2180,9 +2201,34 @@ class ModuleCard(QtWidgets.QFrame):
                          f"(if it is up, it was started elsewhere -- close it in its own window).", "warn")
         return False
 
-    def open_gui(self):
+    def running_guis(self) -> list[QtCore.QProcess]:
+        """The GUIs this card opened that are still open (closed ones are
+        forgotten here)."""
+        self.gui_procs = [p for p in self.gui_procs
+                          if p.state() != QtCore.QProcess.NotRunning]
+        return self.gui_procs
+
+    def open_gui(self, if_open: str = "ask"):
+        """Open this module's GUI.
+
+        If a GUI opened from here is still open, a second click usually means
+        "where is it?", not "I want two" (Lukas, 2026-12-07). `if_open`:
+          "ask"   -- the GUI button: ask whether to bring the open one to the
+                     front or to open another window;
+          "raise" -- "Open all GUIs" and the profiles: bring it to the front,
+                     never a duplicate and never a dialog per module;
+          "new"   -- open another window without asking.
+        """
         if not self.spec.has_gui:
             return
+        running = self.running_guis()
+        if running and if_open != "new":
+            choice = "front" if if_open == "raise" else _ask_gui_open(self, self.spec.name)
+            if choice is None:
+                return
+            if choice == "front":
+                self.raise_gui()
+                return
         if self.spec.remote and not self.up:
             self.win.log(f"[{self.spec.id}] {self.spec.host}:{self.spec.cmd} is not reachable; "
                          f"not opening a GUI (it would silently run a local simulator).", "warn")
@@ -2229,6 +2275,18 @@ class ModuleCard(QtWidgets.QFrame):
         self.win.log(f"[{self.spec.id}] opening GUI ({mode})…")
         self.gui_procs.append(self._spawn(self.spec.gui, gui_args(self.spec, connect=connect),
                                           gui=True, label="gui"))
+
+    def raise_gui(self) -> bool:
+        """Bring the most recently opened, still open GUI to the front."""
+        running = self.running_guis()
+        if not running:
+            return False
+        if window_focus.bring_to_front(int(running[-1].processId() or 0)):
+            self.win.log(f"[{self.spec.id}] GUI brought to the front.")
+            return True
+        self.win.log(f"[{self.spec.id}] the GUI is running, but its window was not "
+                     f"found (still starting?). Look for it on the taskbar.", "warn")
+        return False
 
     # ---- settings ---------------------------------------------------------
 
@@ -3206,7 +3264,8 @@ class MainWindow(QtWidgets.QMainWindow):
             n_local = sum(c.spec.can_start for c in members)
             base = n_local * 500 + 800           # let services bind before GUIs connect
             for j, c in enumerate([c for c in members if c.spec.has_gui]):
-                QtCore.QTimer.singleShot(base + j * 400, c.open_gui)
+                QtCore.QTimer.singleShot(base + j * 400,
+                                         lambda c=c: c.open_gui(if_open="raise"))
 
     def _start_cards(self, cards: list[ModuleCard]):
         """Start services in dependency order (start_after), staggered."""
@@ -3384,7 +3443,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for i, card in enumerate([c for c in self.cards.values()
                                   if c.spec.has_gui and self.in_use(c)
                                   and self._gui_worth_opening_alone(c)]):
-            QtCore.QTimer.singleShot(i * 400, card.open_gui)
+            # an open GUI is brought to the front, not opened twice
+            QtCore.QTimer.singleShot(i * 400, lambda c=card: c.open_gui(if_open="raise"))
 
     @staticmethod
     def _gui_worth_opening_alone(card) -> bool:
@@ -3441,7 +3501,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.log(f"no {what} at {project / script}", "error")
             return running
         if running is not None and running.state() != QtCore.QProcess.NotRunning:
-            self.log(f"the {what} is already open.")
+            # one instance only: a second click brings the open one to the front
+            if window_focus.bring_to_front(int(running.processId() or 0)):
+                self.log(f"the {what} is already open: brought to the front.")
+            else:
+                self.log(f"the {what} is already open.")
             return running
         prog, args = build_command(project, script, list(extra_args or []), gui=True,
                                    prefer_venv=False)
