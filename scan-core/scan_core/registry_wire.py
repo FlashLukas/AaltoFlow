@@ -97,7 +97,11 @@ def _settable(p) -> dict:
             "stream": _stream(p),
             "ramp": _ramp(getattr(p, "ramp", None)),
             "role": getattr(p, "role", None),
-            "speed_param": getattr(p, "speed_param", None)}
+            "speed_param": getattr(p, "speed_param", None),
+            # the module's own words for it (describe `help`): a watcher's
+            # tooltip and the AI assistant (mcp_server.py) read what the knob
+            # physically is from here (2026-12-05)
+            "help": getattr(p, "help", "") or ""}
 
 
 def _gettable(p) -> dict:
@@ -115,7 +119,10 @@ def _gettable(p) -> dict:
             "window": _plain(getattr(p, "window", None)),
             "stream": _stream(p),
             "role": getattr(p, "role", None),
-            "focus_sensitive": bool(getattr(p, "focus_sensitive", False))}
+            "focus_sensitive": bool(getattr(p, "focus_sensitive", False)),
+            "help": getattr(p, "help", "") or "",
+            # "fresh" (measured for every point) / "live" (the status stream)
+            "reading": getattr(p, "reading", None)}
 
 
 def _action(a) -> dict:
@@ -276,6 +283,7 @@ def registry_from_wire(wire: dict, read_from=None) -> Registry:
         p.ramp = _ramp_from(d.get("ramp"))
         p.role = d.get("role") if isinstance(d.get("role"), str) else None
         p.speed_param = d.get("speed_param") if isinstance(d.get("speed_param"), str) else None
+        p.help = d.get("help") if isinstance(d.get("help"), str) else ""
         _attach_stream(p, d, streams)
         reg.add(p)
     for d in wire.get("gettables") or []:
@@ -294,6 +302,8 @@ def registry_from_wire(wire: dict, read_from=None) -> Registry:
                      storage=_storage_from(d.get("storage")))
         g.role = d.get("role") if isinstance(d.get("role"), str) else None
         g.focus_sensitive = d.get("focus_sensitive") is True
+        g.help = d.get("help") if isinstance(d.get("help"), str) else ""
+        g.reading = d.get("reading") if d.get("reading") in ("fresh", "live") else None
         _attach_stream(g, d, streams)
         reg.add(g)
     for d in wire.get("actions") or []:

@@ -34,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "suite-common" / "src"))
+from suite_common import slim  # noqa: E402
 from suite_common.modules import (CATEGORIES, MANIFEST, discover_local,  # noqa: E402
                                   module_home)
 
@@ -53,10 +54,22 @@ ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40"
 
 
 def next_free_ports(root: Path) -> tuple[int, int]:
-    """The first pair 5555 + 2n that no module.toml uses (cmd or pub)."""
+    """The first pair 5555 + 2n that no module uses (cmd or pub).
+
+    Every module.toml on disk, AND every module in catalog.json: a slim copy
+    (tools/pick_modules.py) has only some module folders, and a new module
+    must not take the ports of one that merely is not checked out here --
+    the ports are suite-wide, an office PC expects hf2 on 5569 everywhere.
+    """
     used = set()
     for m in discover_local(root)[0]:
         used.update((m.cmd, m.pub))
+    try:
+        for e in slim.catalog_modules(root):
+            ports = e.get("ports") or {}
+            used.update(int(ports[k]) for k in ("cmd", "pub") if k in ports)
+    except slim.SlimError:
+        pass                     # no catalog (a bare test root): the folders decide
     n = 0
     while True:
         cmd = 5555 + 2 * n
@@ -81,6 +94,12 @@ def main(argv=None) -> int:
 
     root: Path = args.root
     key = args.key
+    if slim.is_slim(root):
+        # git would not track a folder outside the slim copy's checkout, and
+        # the catalog (the suite-wide port list) cannot be rewritten here
+        print("this is a slim copy (tools/pick_modules.py): make new modules in a full "
+              "copy -- 'python tools/pick_modules.py all' turns this one into one")
+        return 2
     if not re.fullmatch(r"[a-z][a-z0-9_]*", key):
         print(f"key {key!r}: use lowercase letters, digits and _ (it becomes a Python package)")
         return 2

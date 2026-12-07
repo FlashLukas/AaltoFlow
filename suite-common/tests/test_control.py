@@ -207,6 +207,47 @@ def test_a_scan_needs_control():
     assert l.status()["holder"] is None
 
 
+def test_control_held_on_the_submitting_pc_counts_for_its_scan():
+    """Lukas, 2026-12-06: the office tweaks an instrument (holds control),
+    then submits a scan to the lab's scan server. The scan server claims ON
+    BEHALF of the office, and the office's control lets the scan in."""
+    l, _, events = lease()
+    office_gui = ident("kim GUI", host="me@office")
+    trainee = ident("kim GUI", host="student@pc7")
+    lab_scan = _scan_engine(host="lab@lab-pc")
+    l.handle(req("take_control", office_gui))
+
+    # for the trainee's PC: still refused, and the refusal says what to do
+    r = l.handle(req("claim_scan", lab_scan, label="map",
+                     on_behalf_of={"name": "suite", "host": "student@pc7"}))
+    assert r["refused"] == "control" and "submit the scan from their PC" in r["error"]
+
+    # for the office: granted, the office keeps control afterwards
+    r = l.handle(req("claim_scan", lab_scan, label="map",
+                     on_behalf_of={"name": "AI assistant (MCP)", "host": "me@office"}))
+    assert r["granted"]
+    assert any("for AI assistant (MCP)" in m for _, m in events)
+    l.handle(req("release_scan", lab_scan))
+    assert l.status()["holder"]["id"] == office_gui["id"]
+
+
+def test_only_a_scan_engine_may_claim_on_behalf_of_someone():
+    # a GUI or script cannot borrow the holder's PC by naming it
+    l, _, _ = lease()
+    l.handle(req("take_control", ident("kim GUI", host="me@office")))
+    behalf = {"name": "x", "host": "me@office"}
+    for who in (ident("script", kind="script", host="lab@lab-pc"),
+                ident("kim GUI", host="lab@lab-pc"),
+                C.make_identity("machine", "not a scan")):
+        r = l.handle(req("claim_scan", who, label="map", on_behalf_of=behalf))
+        assert r["ok"] is False and r["refused"] == "control", who
+    # nor does a malformed claim help
+    for bad in ("me@office", {"host": "office"}, {"name": "x"}, None):
+        r = l.handle(req("claim_scan", _scan_engine(host="lab@lab-pc"), label="map",
+                         on_behalf_of=bad))
+        assert r["refused"] == "control", bad
+
+
 def test_a_crashed_scan_frees_the_instrument():
     l, clock, events = lease(lease_s=10)
     s1, s2 = _scan_engine(), _scan_engine()

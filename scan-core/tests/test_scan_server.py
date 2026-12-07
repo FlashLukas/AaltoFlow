@@ -562,3 +562,43 @@ def test_identity_accepts_the_key_and_its_discovery_slugs():
     _check_identity("clMag", {"module": "fake"})    # unknown to the suite: allowed
     with pytest.raises(RuntimeError):
         _check_identity("clMag", {"module": "scanserver"})
+
+
+def test_control_held_on_the_submitting_pc_lets_its_scan_in(tmp_path, client):
+    """Lukas, 2026-12-06: the office tweaks an instrument (and so holds its
+    control), then queues a scan on the LAB's scan server. The server claims
+    the instrument on behalf of the office: the office's control counts as
+    the scan's own. A scan asked for from a third PC is still refused."""
+    from conftest import CONTROLLED_MANIFEST, ControlledFake
+    from suite_common.control import make_identity
+    cmd, _pub = free_ports()
+    svc = ControlledFake(cmd, manifest=CONTROLLED_MANIFEST).start()
+    _module(tmp_path, "modules/field/magnet-control", "magnet", svc.cmd_port)
+    s_cmd, s_pub = free_ports()
+    srv = ScanServer(host="127.0.0.1", cmd_port=s_cmd, pub_port=s_pub, root=tmp_path,
+                     data_dir=tmp_path / "data", echo=False, follow_every_s=0.2)
+    srv.start()
+    try:
+        wait_for(lambda: srv.connected == ["magnet"])
+        power = next(p.id for p in srv.registry.settables() if p.id.endswith("rf_power"))
+        office_gui = make_identity("gui", "magnet GUI")
+        office_gui["host"] = "me@office-pc"
+        svc.lease.handle({"cmd": "take_control", "client": office_gui})
+        d = Recipe(name="from the office", axes=[{"type": "linear", "param": power,
+                                                  "start": -20, "stop": -10, "num": 3}])
+
+        def submit_as(host):
+            c = client(srv, kind="script", name="AI assistant (MCP)")
+            c.identity["host"] = host
+            c.submit(d)
+            wait_for(lambda: not srv.running and srv._entries[0].result is not None)
+            return srv._entries[0]
+
+        e = submit_as("me@office-pc")
+        assert e.result == "done", e.error
+        assert svc.lease.status()["holder"]["id"] == office_gui["id"]   # still the office's
+        e = submit_as("student@pc7")
+        assert e.result == "error" and "submit the scan from their PC" in e.error
+    finally:
+        srv.stop()
+        svc.stop()

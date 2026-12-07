@@ -86,7 +86,8 @@ import numpy as np
 import zmq
 
 from suite_common import secure
-from suite_common.control import ControlLease, describe_holder, from_other_pc, pc_of
+from suite_common.control import (ADDRESS_ARGS, ARG_SUFFIXES, PATH_ARGS, ControlLease,
+                                  describe_holder, from_other_pc, pc_of)
 
 from . import autosave
 from .engine import run
@@ -355,6 +356,13 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}
 DESIGN_MAX_BYTES = 32 * 2**20
 
 
+#: values of a file / address action argument a definition from another PC
+#: may use: empty (the module's own default) and the placeholders scan-core
+#: fills in itself (manifest.fill_placeholders). "{data_dir}/x" is NOT one:
+#: "{data_dir}/../.." would leave the data folder again.
+REMOTE_OK_VALUES = ("", "{data_dir}")
+
+
 def recipe_file_refs(d) -> list[str]:
     """Every file a scan definition would READ on the PC that runs it: an
     axis's (or a zip member's, a raster side's) `path`, a scout mask's
@@ -362,12 +370,40 @@ def recipe_file_refs(d) -> list[str]:
     (security review 2026-11-26): a `file` axis turns each line of any text
     file on this PC into a setpoint, readable back through the live data and
     the saved .nc. scan_server_client.inline_files puts the values in
-    instead before submitting."""
+    instead before submitting.
+
+    Also every ACTION ARGUMENT that names a file, a folder or another
+    program's address (2026-12-05): the scan server talks to the modules with
+    THIS PC's key, so a module believes such an argument comes from its own
+    PC and accepts it (suite_common.control.path_refusal). Without this check
+    a definition from another PC could pass the scan server a `folder` the
+    module itself would have refused -- camera's save_picture would then
+    create any folder and write into it, a network share included. The
+    names are the modules' own lists (control.PATH_ARGS / ADDRESS_ARGS /
+    ARG_SUFFIXES), so the two checks cannot drift apart. Allowed: an empty
+    value (the module's default) and the placeholders scan-core fills in
+    itself (REMOTE_OK_VALUES, e.g. "{data_dir}" = next to the measurement)."""
     out: list[str] = []
+
+    def check_args(action, args):
+        for k, v in args.items():
+            k = str(k)
+            if not (k in PATH_ARGS or k in ADDRESS_ARGS or k.endswith(ARG_SUFFIXES)):
+                continue
+            if v is None or (isinstance(v, str) and v.strip() in REMOTE_OK_VALUES):
+                continue
+            out.append(f"action {action} {k} {v!r}")
 
     def walk(x, key=""):
         if isinstance(x, dict):
+            act = x.get("action")
+            is_action = (isinstance(act, str) and act != "call"
+                         and isinstance(x.get("args"), dict))
+            if is_action:
+                check_args(act, x["args"])
             for k, v in x.items():
+                if is_action and k == "args":
+                    continue                    # checked just above, by its own rule
                 if k == "path" and isinstance(v, str) and v.strip():
                     out.append(f"{key or 'axis'} path {v!r}")
                 elif k == "from" and key in ("scout", "mask") and v:
@@ -379,6 +415,8 @@ def recipe_file_refs(d) -> list[str]:
                 walk(v, key)
     walk(d)
     return out
+
+
 #: bytes per get_file reply: a big measurement comes in pieces, so no single
 #: request holds the server's command thread (and an Abort) for long
 FILE_CHUNK = 4 * 2**20
@@ -396,9 +434,14 @@ _ENTRY_IDS = itertools.count(1)
 class _Entry:
     """One scan of what was submitted (a single scan is a queue of one)."""
 
-    def __init__(self, name: str, recipe: Recipe, attrs: dict, added_by: str = ""):
+    def __init__(self, name: str, recipe: Recipe, attrs: dict, added_by: str = "",
+                 by: dict | None = None):
         self.id = next(_ENTRY_IDS)
         self.added_by = added_by             # who queue_add-ed it ("" = submitted)
+        # the client that submitted / added it ({"name", "host"}): its scan
+        # claims are made on its behalf, so control held on ITS PC lets the
+        # scan in (the office tweaks an instrument, then queues a scan here)
+        self.by = by
         self.name = name
         self.recipe = recipe
         self.attrs = attrs
@@ -1290,7 +1333,8 @@ class ScanServer:
         return None
 
     @staticmethod
-    def _parse_entries(raw_entries, common_attrs, added_by: str = "", remote: bool = False):
+    def _parse_entries(raw_entries, common_attrs, added_by: str = "", remote: bool = False,
+                       by: dict | None = None):
         """[_Entry] from the wire, or an error reply. The run info (sample,
         operator, ...) is what the SUBMITTING PC sent: its Run info card."""
         if not isinstance(raw_entries, list) or not raw_entries:
@@ -1304,16 +1348,17 @@ class ScanServer:
             if refs:
                 return {"ok": False, "refused": "own_pc",
                         "error": f"entry {k + 1}: a scan definition from another PC may not "
-                                 f"read files on this PC ({', '.join(refs[:3])}): put the "
-                                 f"values into it (the measurement suite does that for "
-                                 f"file axes), or submit it on this PC"}
+                                 f"name files, folders or addresses on this PC "
+                                 f"({', '.join(refs[:3])}): put the values into it (the "
+                                 f"measurement suite does that for file axes), leave an "
+                                 f"action's folder at its default, or submit it on this PC"}
             try:
                 recipe = Recipe.from_dict(item["recipe"])
             except Exception as exc:
                 return {"ok": False, "error": f"entry {k + 1}: not a scan definition ({exc})"}
             name = str(item.get("name") or recipe.name or "scan").strip() or "scan"
             attrs = {**_clean_attrs(common_attrs), **_clean_attrs(item.get("attrs"))}
-            entries.append(_Entry(name, recipe, attrs, added_by))
+            entries.append(_Entry(name, recipe, attrs, added_by, by))
         return entries
 
     def _submit(self, req, raw_entries, common_attrs, allow_unsaved) -> dict:
@@ -1328,7 +1373,7 @@ class ScanServer:
                                  f"wait for it to end, abort it, or add yours to the "
                                  f"running queue (queue_add)"}
         entries = self._parse_entries(raw_entries, common_attrs,
-                                      remote=from_other_pc(req))
+                                      remote=from_other_pc(req), by=self._submitter(req))
         if isinstance(entries, dict):
             return entries
 
@@ -1474,7 +1519,8 @@ class ScanServer:
         if raw_entries is None and isinstance(req.get("recipe"), dict):
             raw_entries = [{"name": req.get("name"), "recipe": req["recipe"]}]
         entries = self._parse_entries(raw_entries, req.get("attrs"),
-                                      added_by=self._who(req), remote=from_other_pc(req))
+                                      added_by=self._who(req), remote=from_other_pc(req),
+                                      by=self._submitter(req))
         if isinstance(entries, dict):
             return entries
         with self._lock:
@@ -1555,6 +1601,16 @@ class ScanServer:
     def _who(self, req) -> str:
         ident = ControlLease._identity(req)
         return describe_holder(ident) if ident else "a client"
+
+    @staticmethod
+    def _submitter(req) -> dict | None:
+        """{"name", "host"} of the client asking for a scan, or None. With
+        encryption on, the guard has already checked that "host" is the PC
+        its key belongs to, so an instrument may trust it (control.py)."""
+        ident = ControlLease._identity(req)
+        if not ident or not ident.get("host"):
+            return None
+        return {"name": ident["name"], "host": ident["host"]}
 
     def _abort_verb(self, req) -> dict:
         with self._lock:
@@ -1742,6 +1798,9 @@ class ScanServer:
         if lab is not None:
             # an Abort must reach an instrument that is mid-settle too
             lab.set_abort(lambda: self._abort)
+            # claim the instruments FOR whoever submitted this scan: control
+            # they hold on their own PC then counts as this scan's
+            lab.claim_for = e.by
         self.log(f"scan '{e.name}' started" +
                  (f", saving to {path}" if path else " -- NOT saved (no writable data folder)"))
         try:
@@ -1789,6 +1848,8 @@ class ScanServer:
             self._last_error = str(exc)
             self.log(f"scan '{e.name}' FAILED: {exc}", "error")
         finally:
+            if lab is not None:
+                lab.claim_for = None
             with self._lock:
                 self._ask = None
                 self._faults = []

@@ -44,6 +44,14 @@ The rules (docs/DEVELOPER_NOTES.md, "Control: one controller, many viewers"):
 * A scan needs CONTROL as well: its claim is refused while another PC holds
   control; when nobody does, the scan's PC takes control for the scan and
   gives it back at the end (a GUI elsewhere is a viewer meanwhile).
+* ...unless the PC holding control is the one that ASKED for the scan
+  (2026-12-06, Lukas: "tweak instruments individually from the office" and
+  run the lab's scan server from there). The scan server then claims
+  ``on_behalf_of`` the submitter, and the claim passes when the holder is on
+  the submitter's PC. Honoured only from a ``machine`` client with the scan
+  role: with encryption on, only a PC the keyring lets act as a machine can
+  vouch for another -- and such a client passes the control lock anyway, so
+  nothing new is allowed, only a refusal nobody wanted is gone.
 * Nobody holds control -> everything is allowed, with or without an id, as
   before this file existed (a headless setup with no GUI works unchanged).
 * ``take_control{force: false}`` takes control only when it is free;
@@ -387,7 +395,8 @@ class ControlLease:
                 return {"ok": True, "released": False, "control": self._status_locked(now)}
 
             if cmd == "claim_scan":
-                return self._claim_scan(ident, str(req.get("label") or "scan"), now)
+                return self._claim_scan(ident, str(req.get("label") or "scan"), now,
+                                        req.get("on_behalf_of"))
             if cmd == "release_scan":
                 if ident is not None and self._scan is not None \
                         and self._scan["id"] == ident["id"]:
@@ -440,7 +449,22 @@ class ControlLease:
                 f"using this instrument since {since}; {what}only one scan may drive "
                 "an instrument at a time (wait for it to end, or abort it there)")
 
-    def _claim_scan(self, ident: dict | None, label: str, now: float) -> dict:
+    @staticmethod
+    def _behalf(ident: dict | None, raw) -> dict | None:
+        """Who a scan engine claims FOR (the PC that submitted the scan), or
+        None. Only a machine with the scan role may say so (see the module
+        docstring); anything else is ignored, never trusted."""
+        if not isinstance(raw, dict) or ident is None:
+            return None
+        if ident.get("kind") != "machine" or ident.get("role") != "scan":
+            return None
+        host = str(raw.get("host") or "")
+        if "@" not in host:
+            return None
+        return {"name": str(raw.get("name") or ""), "host": host}
+
+    def _claim_scan(self, ident: dict | None, label: str, now: float,
+                    on_behalf_of=None) -> dict:
         # caller holds the lock
         if ident is None:
             return {"ok": False, "error": "claim_scan needs a client identity"}
@@ -452,14 +476,18 @@ class ControlLease:
         # does; and when nobody does, the scan's PC takes control for the
         # length of the scan (freed at release_scan / when the scan goes silent)
         # -- a GUI opened meanwhile elsewhere is a viewer, not a second driver.
+        # The PC that ASKED for the scan counts as the scan's PC too: control
+        # held there (the office tweaking an instrument, then submitting to
+        # the lab's scan server) is not "another PC's" control.
+        behalf = self._behalf(ident, on_behalf_of)
         h = self._holder
-        if h is not None and not same_pc(h, ident):
+        if h is not None and not same_pc(h, ident) and not same_pc(h, behalf):
             since = time.strftime("%H:%M", time.localtime(h.get("since", 0)))
             return {"ok": False, "refused": "control",
                     "error": f"read-only: {describe_holder(h)} has control of this "
                              f"instrument (since {since}); a scan needs control -- take "
-                             "control first (a GUI or the suite's Control tab), or ask "
-                             "them to release it",
+                             "control first (a GUI or the suite's Control tab), ask "
+                             "them to release it, or submit the scan from their PC",
                     "control": self._status_locked(now)}
         if h is None:
             self._holder = dict(ident, since=time.time(), by_scan=True)
@@ -469,8 +497,9 @@ class ControlLease:
             else dict(self._scan, label=label)
         self._scan_seen = now
         if fresh:
-            self.on_event("info", f"scan: '{label}' ({describe_holder(ident)}) started "
-                                  "using this instrument")
+            who = describe_holder(ident) + (f", for {describe_holder(behalf)}"
+                                            if behalf else "")
+            self.on_event("info", f"scan: '{label}' ({who}) started using this instrument")
         return {"ok": True, "granted": True, "control": self._status_locked(now)}
 
     def _take(self, ident: dict | None, force: bool, now: float) -> dict:

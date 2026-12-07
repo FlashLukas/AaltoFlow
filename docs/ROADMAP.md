@@ -387,6 +387,11 @@ Still open:
   make the keyring folder writable only by the lab's admin. The installer does not ship
   `tools/` yet, so an installed PC has no `tools/keys.py`.
   `camera-control/scripts/kim_xy_calibration.py` still talks plain.
+- **AI access (MCP)** (built 2026-12-05; developer notes 4n). Still open:
+  check on the first Windows PC with the Store (MSIX) Claude Desktop that the
+  entry appears and that the server finds this PC's key with encryption on
+  (gotcha #49); a key of the assistant's own (its own keyring entry, retired
+  separately); an ETA before a scan starts (today: the number of points).
 - **Control as an option** (off by default; encryption forces it on; one scan
   at a time per instrument stays always on): agreed, not built yet.
 - **Instruments on this PC**: vendor probes are in (kim, camera, usb6001,

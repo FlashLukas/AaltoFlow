@@ -291,8 +291,13 @@ if ($r.Code -ne 0) { Say ($r.Out.Trim() -split "`n" | Select-Object -Last 20 | O
 # --------------------------------------------------------------------------- 6
 Step "6/7  Live check: a real scan against a running service"
 
+# A slim install (tools\pick_modules.py) may not have clMag at all: then
+# there is nothing to scan live, which is not a failure of this PC.
+$cmPresent = [bool]($Projects | Where-Object { $_.Name -eq "clMag-control" })
 if ($NoLive) {
     Say "   skipped (-NoLive)"
+} elseif (-not $cmPresent) {
+    Say "   skipped (clMag-control is not on this PC -- a slim install; the demo scan above still ran)"
 } elseif (Get-NetTCPConnection -LocalPort 5555 -State Listen -ErrorAction SilentlyContinue) {
     Record "live scan" $false "port 5555 is already in use -- something is running; re-run with -NoLive or stop it"
 } else {

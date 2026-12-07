@@ -65,6 +65,9 @@ def test_the_committed_catalog_is_up_to_date(monkeypatch):
     monkeypatch.delenv("AALTOFLOW_ROOT", raising=False)
     monkeypatch.delenv("TRMOKE_ROOT", raising=False)
     root = M.default_root()
+    from suite_common import slim
+    if slim.is_slim(root):
+        pytest.skip("a slim copy has only some modules; the catalog lists them all")
     committed = (root / K.CATALOG_FILE).read_text(encoding="utf-8")
     assert committed == K.catalog_text(M.discover_local(root)[0]), \
         "run: python tools/make_catalog.py"
