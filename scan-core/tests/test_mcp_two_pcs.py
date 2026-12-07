@@ -32,6 +32,17 @@ from test_scan_server import free_ports, slow_registry, wait_for   # noqa: E402
 
 TO_LAB = "127.0.0.2"
 
+#: How long a client here waits for an answer: the MCP server's own (LabTools.
+#: _default_client), not a shorter one. Until 2026-12-07 these clients waited
+#: 2.5 s, and the first test failed once in a full suite run (11 min, ~1500
+#: tests before it, a busy PC) while passing every time alone and 8 of 8
+#: under 20 busy processes. Nothing here measures speed: a request that took
+#: longer than 2.5 s there failed a test about encryption and routing.
+ANSWER_MS = 8000
+#: ...except where NO answer is the expected result (a PC not in the
+#: keyring): there the wait is the test's duration, so it stays short.
+NO_ANSWER_MS = 2500
+
 
 def _pc(folder, keyring, name, *, machine=False, addresses=(), in_keyring=True,
         host=None):
@@ -77,13 +88,13 @@ def lab(tmp_path, monkeypatch):
     srv.on = on
     made = []
 
-    def office_tools(level="run", pc="office"):
+    def office_tools(level="run", pc="office", timeout_ms=ANSWER_MS):
         on(pc)
         s = AccessSettings(level=level, server=f"{TO_LAB}:{cmd}",
                            drafts_dir=str(tmp_path / "drafts"))
         t = LabTools(root=tmp_path, settings_fn=lambda: s,
                      client_factory=lambda h, c, p: ScanServerClient(
-                         h, c, p, timeout_ms=2500, kind="script", name=AGENT_NAME))
+                         h, c, p, timeout_ms=timeout_ms, kind="script", name=AGENT_NAME))
         made.append(t)
         return t
     srv.office_tools = office_tools
@@ -113,7 +124,7 @@ def test_the_lab_pc_refuses_a_folder_even_if_the_assistant_side_is_bypassed(lab)
     # Claude Code has a shell: it could skip the MCP server and talk to the
     # scan server itself. The lab PC's own check still refuses the folder.
     lab.on("office")
-    c = ScanServerClient(TO_LAB, lab.cmd_port, lab.pub_port, timeout_ms=2500,
+    c = ScanServerClient(TO_LAB, lab.cmd_port, lab.pub_port, timeout_ms=ANSWER_MS,
                          kind="script", name="a hand-made client")
     try:
         c.start()
@@ -134,7 +145,7 @@ def test_the_lab_pc_refuses_a_folder_even_if_the_assistant_side_is_bypassed(lab)
 
 def test_a_person_holding_control_on_the_lab_pc_blocks_the_assistant(lab):
     lab.on("lab")
-    person = ScanServerClient("127.0.0.1", lab.cmd_port, lab.pub_port, timeout_ms=2500,
+    person = ScanServerClient("127.0.0.1", lab.cmd_port, lab.pub_port, timeout_ms=ANSWER_MS,
                               kind="gui", name="measurement suite")
     person.identity["host"] = "anna@lab-pc"      # the lab PC's name, as its key says
     try:
@@ -158,6 +169,6 @@ def test_a_person_holding_control_on_the_lab_pc_blocks_the_assistant(lab):
 
 
 def test_a_pc_that_is_not_in_the_keyring_gets_no_answer(lab):
-    t = lab.office_tools(pc="stranger")
+    t = lab.office_tools(pc="stranger", timeout_ms=NO_ANSWER_MS)
     text, err = call(t, "lab_status")
     assert err and "no scan server answers" in text
