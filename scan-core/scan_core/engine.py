@@ -26,6 +26,7 @@ import xarray as xr
 from .errors import (RoutineError, ScanAborted, ScanFault, ScanStopped, SkipPoint,
                      faults_of_error, format_faults)
 from .hooks import STEP_KINDS, routine_steps, run_hooks
+from .hooks import _fmt as _fmt_set       # "ls331.setpoint_1 = 5 K", as routines say it
 from .repeat import average_index, collapse, pace
 from .snapshot import (ATTR_END, MISSING, diff_config, path_text, provenance,
                        snapshot_attrs)
@@ -552,9 +553,30 @@ def _run(recipe, registry, on_progress=None, should_abort=None,
                              + "\n  - ".join(errs))
 
     # establish the constant context before sweeping (rf power, unswept freq, …)
+    #
+    # Each condition is announced like a routine step ("conditions: set X ..."
+    # / "... done"): a set WAITS until the instrument has settled, and a
+    # temperature setpoint can take an hour to settle. Before 2026-12-07 this
+    # said nothing, and the scan server's status showed "starting" with no
+    # "now: ..." through a whole cool-down to 5 K (the queue's next scan
+    # after one aborted at 250 K). The "..." line is what the scan server and
+    # the suite turn into "now: set ls331.setpoint_1 = 5 K (conditions)".
+    say = ctx["log_fn"]
     try:
         for pid, val in recipe.fixed.items():
-            current[pid] = registry.get(pid).set(val)
+            p = registry.get(pid)
+            try:
+                what = f"set {_fmt_set(p, val)}"
+            except (TypeError, ValueError):
+                what = f"set {pid} = {val}"
+            say(f"conditions: {what} ...")
+            try:
+                current[pid] = p.set(val)
+            except ScanAborted:
+                # "(aborted)" ends the step for the status line too
+                say(f"conditions: {what} sent, not waited for (aborted)")
+                raise
+            say(f"conditions: {what} done")
     except ScanAborted:
         after_abort()
         raise

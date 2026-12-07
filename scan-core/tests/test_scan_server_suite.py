@@ -241,6 +241,25 @@ def test_the_next_scan_of_a_queue_starts_the_pane_over(qapp, rig):
          and b.dataset.attrs.get("name") == "S2" and b.progress.value() == 5)
 
 
+def test_the_bar_names_the_condition_a_new_scan_waits_on(qapp, rig):
+    """The cool-down to a fixed 5 K setpoint (2026-12-07): the bar says what
+    the scan waits on, the header line too."""
+    from test_scan_server import _settling_registry
+    reg, gate = _settling_registry()
+    srv, win, c = rig(registry=reg)
+    b = win.builder
+    c.submit(Recipe(name="cold", fixed={"rf_power": -10},
+                    axes=[{"type": "linear", "param": "field", "start": 0.0,
+                           "stop": 1.0, "num": 3}], detectors=["slow"]))
+    pump(qapp, lambda: b.progress.format()
+         == "starting -- now: set rf_power = -10 dBm (conditions)")
+    win._tick()
+    assert "now: set rf_power" in win.where_lbl.text()
+    gate.set()
+    pump(qapp, lambda: not srv.running and b.progress.format() == "%p%"
+         and b.progress.value() == 3)
+
+
 def test_a_scan_aborted_before_its_first_point_leaves_no_starting_text(qapp, rig):
     srv, win, c = rig()
     b = win.builder

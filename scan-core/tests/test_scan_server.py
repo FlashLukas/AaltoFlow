@@ -562,3 +562,38 @@ def test_identity_accepts_the_key_and_its_discovery_slugs():
     _check_identity("clMag", {"module": "fake"})    # unknown to the suite: allowed
     with pytest.raises(RuntimeError):
         _check_identity("clMag", {"module": "scanserver"})
+
+
+def _settling_registry():
+    """slow_registry() whose rf_power takes until `gate` is set to settle --
+    a temperature setpoint on its way to 5 K, in miniature."""
+    import threading
+    reg = slow_registry()
+    gate = threading.Event()
+    p = reg.get("rf_power")
+    orig = p.set
+    p.set = lambda v: (gate.wait(10.0), orig(v))[1]
+    return reg, gate
+
+
+def test_a_settling_condition_is_the_status_now_step(server, client):
+    """2026-12-07: a scan whose fixed ls331.setpoint_1 = 5 K was settling
+    (an hour of cool-down) showed "starting" and nothing else -- the
+    conditions were set without a word. They are announced like routine
+    steps now, so the status says what the scan waits on."""
+    reg, gate = _settling_registry()
+    srv = server(registry=reg)
+    c = client(srv)
+    c.submit(Recipe(name="cold", fixed={"rf_power": -10},
+                    axes=[{"type": "linear", "param": "field", "start": 0.0,
+                           "stop": 1.0, "num": 3}], detectors=["slow"]))
+    st = wait_for(lambda: (lambda s: s if "rf_power" in (s.get("now") or "") else None)(
+        c.command("status")["status"]))
+    assert st["now"] == "set rf_power = -10 dBm (conditions)"
+    assert st["busy"] and st["total"] == 0
+    assert "now: set rf_power" in st["where"]
+    gate.set()
+    wait_for(lambda: not srv.running)
+    log = "\n".join(c.get_log(0)["lines"])
+    assert "conditions: set rf_power = -10 dBm ..." in log
+    assert "conditions: set rf_power = -10 dBm done" in log
