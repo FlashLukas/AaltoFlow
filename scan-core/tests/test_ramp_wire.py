@@ -185,6 +185,7 @@ def test_the_manifest_makes_a_ramp_spec():
         assert p.ramp.rate_limits == (0.01, 2000) and p.ramp.rate_default == 50
         assert p.ramp.rate_unit == "MHz/s" and p.ramp.binned_by == "command"
         assert p.ramp.readback.stream.group == "gen.ramp"
+        assert p.ramp.readback.held            # software + commanded = a staircase
         # start/done over the wire, scaled to Hz
         h = p.ramp.start(2010.0, 100.0)                 # 10 MHz at 100 MHz/s
         assert gen.commands[-1] == {"cmd": "ramp_frequency", "frequency_Hz": 2010e6,
@@ -200,6 +201,28 @@ def test_the_manifest_makes_a_ramp_spec():
         _close(gen, det, insts)
 
 
+def test_a_stalled_staircase_is_binned_by_the_step_in_force():
+    """A software ramp's record is the commanded STEPS. When the service's
+    walking thread is held up (a busy PC), one step jumps several MHz; until
+    it comes the knob sits at the old value. Interpolating across the jump
+    filed the paused samples up to ~5 MHz too high -- the load-dependent
+    failure of the test below (2026-12-08). Held lookup files them where the
+    knob really was."""
+    from scan_core.flyscan import bin_samples
+    # steps every 5 ms at 0.5 MHz, then a 60 ms stall, then a 6 MHz jump
+    t_pos = [0.000, 0.005, 0.010, 0.070, 0.075]
+    pos = [2440.0, 2440.5, 2441.0, 2447.0, 2447.5]
+    t_det = np.arange(0.011, 0.070, 0.0025)          # all inside the stall
+    true = np.full(t_det.shape, 2441.0)              # where the knob WAS
+    edges = np.arange(2439.0, 2450.0, 1.0)           # 1 MHz pixels
+    held, n_held, _ = bin_samples(t_pos, pos, t_det, true, edges, pos_held=True)
+    lin, n_lin, _ = bin_samples(t_pos, pos, t_det, true, edges)
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    assert n_held.sum() == len(t_det)
+    assert set(centres[n_held > 0]) == {2441.5}      # every sample in its pixel
+    assert (centres[n_lin > 0] > 2443).any()         # the straight line smeared it
+
+
 @pytest.mark.parametrize("readback, port", [("stream", 16550), ("status", 16560)])
 def test_fly_over_a_swept_frequency(readback, port):
     """The 0.12 bound is ~2 MHz on the line's steepest flank (slope 0.057 per
@@ -209,7 +232,9 @@ def test_fly_over_a_swept_frequency(readback, port):
     and the test failed ~1 run in 6 (2026-12-07). That is what a polled
     status IS, not an engine fault, so the status variant flies at 40 MHz/s
     (2 MHz = 50 ms of lateness) and keeps the same bound; the stream variant,
-    stamped by the generator itself, keeps 100 MHz/s."""
+    stamped by the generator itself, keeps 100 MHz/s. The stream variant
+    also failed under full-suite load until the commanded staircase was
+    looked up held instead of interpolated (2026-12-08, the test above)."""
     speed = 100.0 if readback == "stream" else 40.0
     gen, det, insts, reg = _rig(port, readback)
     try:

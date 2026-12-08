@@ -85,6 +85,19 @@ class RampSpec:
         self.rate_default = None if rate_default is None else float(rate_default)
         self.measured = bool(measured)
         self.readback = readback
+        # A SOFTWARE ramp's commanded record is a STAIRCASE: the service sends
+        # one step, the knob sits there until the next. Between two records
+        # the value is the EARLIER one, not a straight line to the later one.
+        # Normally the steps are a few ms apart and the difference is half a
+        # step; but when the service's walking thread is held up (a busy PC),
+        # one step jumps several MHz, and a straight line drawn across that
+        # jump files every sample of the pause at a frequency the knob never
+        # had (found 2026-12-08 as a test that failed only under load).
+        # A measured readback, or one scan-core computes (CommandTrack, an
+        # exact straight line), is interpolated as before.
+        if (readback is not None and not self.measured and self.kind == "software"
+                and hasattr(readback, "held")):
+            readback.held = True
 
     def start(self, to: float, rate: float):
         return self._start(float(to), float(rate))
@@ -112,6 +125,9 @@ class Readback(Parameter):
         self.stream_channel = channel
         self.stream_scale = float(scale or 1.0)
         self._get = get_fn
+        # True = a staircase of commanded steps: look a sample's value up as
+        # the last step BEFORE it, not by interpolation (set by RampSpec)
+        self.held = False
 
     def get(self):
         if self._get is None:

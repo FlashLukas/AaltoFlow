@@ -184,7 +184,7 @@ def pixel_grid(start: float, stop: float, num: int):
 
 
 def bin_samples(t_pos, pos, t_det, values, edges, delay_s: float = 0.0,
-                pos_delay_s: float = 0.0):
+                pos_delay_s: float = 0.0, pos_held: bool = False):
     """Average detector samples per pixel of MEASURED position.
 
     t_pos, pos    : the position stream (time stamps, positions)
@@ -193,6 +193,9 @@ def bin_samples(t_pos, pos, t_det, values, edges, delay_s: float = 0.0,
     delay_s       : how late the detector is (its filter lag): a sample stamped
                     t is looked up at t - delay_s
     pos_delay_s   : the same for the position readback (normally 0)
+    pos_held      : the position record is a STAIRCASE of commanded steps (a
+                    software ramp, RampSpec): a sample takes the value of the
+                    last step at or before it instead of an interpolated one
 
     Returns (mean, n, std), one entry per pixel in the order of `edges`. A pixel
     no sample fell into is NaN with n = 0 -- never 0, which would be a value.
@@ -247,7 +250,12 @@ def bin_samples(t_pos, pos, t_det, values, edges, delay_s: float = 0.0,
     inside = (t_eff >= t_pos[0]) & (t_eff <= t_pos[-1]) & sample_ok
     if not inside.any():
         return mean, n, std
-    x = np.interp(t_eff[inside], t_pos, pos)
+    if pos_held:
+        # the step in force at that moment (stamps are sorted above)
+        k = np.searchsorted(t_pos, t_eff[inside], side="right") - 1
+        x = pos[np.clip(k, 0, len(pos) - 1)]
+    else:
+        x = np.interp(t_eff[inside], t_pos, pos)
     v, f = vals[inside], fin[inside]
 
     # Bin on ASCENDING edges, then map back if the axis runs downwards.
@@ -1662,7 +1670,8 @@ def _bin_into(chunks, rb, params, edges, lag, data, oidx):
                              f"instrument's sweep changed")
         m, n, s = bin_samples(t_pos, pos, t, v, edges,
                               delay_s=delay if lag else 0.0,
-                              pos_delay_s=pos_delay if lag else 0.0)
+                              pos_delay_s=pos_delay if lag else 0.0,
+                              pos_held=bool(getattr(rb, "held", False)))
         data[det][tuple(oidx)] = m
         data[f"{det}_n"][tuple(oidx)] = n
         data[f"{det}_std"][tuple(oidx)] = s
