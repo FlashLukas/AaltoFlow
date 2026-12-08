@@ -54,7 +54,10 @@ def test_the_entry_starts_this_suites_server(tmp_path):
     py.write_text("")
     e = AI.server_entry(tmp_path)
     assert e["command"] == str(py) and len(e["args"]) == 1
-    assert AI.claude_code_command(tmp_path).startswith("claude mcp add --scope user ")
+    cmd = AI.claude_code_command(tmp_path)
+    # the name BEFORE -e: -e is variadic and would swallow a name after it
+    assert cmd.startswith(f"claude mcp add --scope user {AI.SERVER_NAME} -e AALTOFLOW_ROOT=")
+    assert cmd.index(f" {AI.SERVER_NAME} ") < cmd.index(" -e ") < cmd.index(" -- ")
 
 
 def test_install_keeps_other_servers_and_remove_takes_only_ours(tmp_path):
