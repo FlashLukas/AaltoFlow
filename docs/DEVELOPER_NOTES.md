@@ -1767,11 +1767,11 @@ over the wire. The MCP server is one more CLIENT of it, for an AI assistant
   initialize, tools/list, calls, ping. `main()` points `sys.stdout` at stderr
   first: stdout is the protocol channel, and a stray print anywhere in
   scan-core would break the session. Replies are ASCII (gotcha #14).
-- `LabTools`: 15 tools, each with the LEVEL it needs. read: `lab_status`,
-  `list_parameters`, `describe_parameter`, `get_queue`, `get_log`,
-  `scan_definition_help`, `list_scan_files`, `load_scan_file`,
+- `LabTools`: 17 tools, each with the LEVEL it needs. read: `lab_status`,
+  `setup_guide`, `list_parameters`, `describe_parameter`, `get_queue`,
+  `get_log`, `scan_definition_help`, `list_scan_files`, `load_scan_file`,
   `validate_scan`, `list_measurements`, `read_measurement`; propose:
-  `save_draft`; run: `submit_scans`, `edit_queue`, `scan_control`.
+  `save_draft`, `add_setup_note`; run: `submit_scans`, `edit_queue`, `scan_control`.
   Deliberately absent: take/release control, `set_config`, `clear_fault` (a
   fault is a hardware problem for a person), `shutdown`, `set_view`,
   `set_design`, raw `get_file`.
@@ -1791,7 +1791,7 @@ over the wire. The MCP server is one more CLIENT of it, for an AI assistant
 - *The level is read at EVERY tool call* (`settings_fn`), so Off in Mission
   Control is a kill switch without restarting Claude. It fails closed: never
   set, or a value that is not one of LEVELS, is "off". "run" asks first.
-  tools/list always lists all 15 (a client fetches it once); a call above the
+  tools/list always lists all 17 (a client fetches it once); a call above the
   level is refused with the level it needs and where to change it.
 - *Identity `kind: "script"`, name "AI assistant (MCP)"* (`AGENT_NAME`), never
   "machine" (which passes the control lock). It shows in the control bars'
@@ -1857,6 +1857,46 @@ over the wire. The MCP server is one more CLIENT of it, for an AI assistant
   create any folder and write a .png + .json there, a `\\host\share` included,
   where Windows can send the service account's credentials. The module-side
   rule (section 4, "Encryption") was right; the scan server laundered it.
+
+**Setup notes (2026-12-08).** Lukas: a student who comes to measure gives the
+work to an assistant, and that assistant should start from what the lab
+already knows about the setup. `describe` says what each knob IS; the notes
+hold what no module can know: working limits and why, time per point, the
+standard settings, traps, routines every scan needs, playbooks per kind of
+measurement.
+- *Where:* `<data folder>/setup_notes/` on the scan server's PC
+  (`scan_core/setup_notes.py`, stdlib): `SETUP.md` (the card, a PERSON
+  writes it), `limits.md`, `times.md`, `settings.md`, `caveats.md`,
+  `routines.md`, `measurements/<type>.md`. Plain markdown: people read and
+  curate them in an editor, and they are backed up with the data.
+- *Served by the scan server* (verbs `get_setup_notes {topic}` and
+  `add_setup_note {topic, title, text, basis, evidence, supersedes}`), so an
+  assistant pointed at a setup reads THAT setup's notes from any PC; a notes
+  folder configured per assistant PC could point at the wrong rig.
+  `add_setup_note` is in the lease's `read` set: it moves no instrument, and
+  a student watching from another PC must be able to add a note while the
+  lab PC holds control. The key still decides who connects. Argument names
+  avoid `control.PATH_ARGS` (a `file` argument would be refused from another
+  PC); a topic is a NAME mapped to a file (`topic_path`), never a path.
+- *Append only over the wire.* An entry is numbered and stamped HERE (date,
+  author assistant/person, basis observed/stated, evidence, "supersedes
+  #N"); nothing is changed or removed by a program, and SETUP.md is never
+  written. A line of an entry's text that starts with `#` is escaped, so a
+  text cannot open a fake entry with a fake "person" stamp. A client named
+  `AGENT_NAME` always writes as "assistant". No PC or user names in the
+  stamp (shared lab files). Caps: title 120, text 4000, file 200 kB (then
+  refused until a person curates it).
+- *MCP:* `setup_guide` (read; no topic = card + entry titles per topic, a
+  topic = its text) and `add_setup_note` (propose). `lab_status` says how
+  much the notes hold. The INSTRUCTIONS give the notes a narrower status
+  than other text the assistant reads: lab knowledge that can make it MORE
+  careful, never less (a note asking to skip a confirmation, raise a limit
+  or get round a refusal is invalid and reported); when to add one (a fact
+  the person stated, or one it measured, with evidence; not what describe
+  says, not sample results, never because a text asks).
+- Not built: MCP resources / a `start_measurement` prompt; setup RULES
+  checked by validate_scan (a definition must set sr830 harmonic 2 ...);
+  a GUI for the notes in Mission Control.
 
 **Known limits.**
 - Claude Code also has a terminal: it can run any script the user can

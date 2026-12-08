@@ -89,7 +89,7 @@ from suite_common import secure
 from suite_common.control import (ADDRESS_ARGS, ARG_SUFFIXES, PATH_ARGS, ControlLease,
                                   describe_holder, from_other_pc, pc_of)
 
-from . import autosave
+from . import autosave, setup_notes
 from .engine import run
 from .errors import RoutineError, ScanAborted, ScanFault
 from .recipe import Recipe
@@ -580,7 +580,11 @@ class ScanServer:
             # lease, but only from this PC (_set_view)
             # get_registry is a read like describe (the get_ prefix makes it
             # one anyway; named so the intent is written down)
-            read={"set_view", "set_design", "get_registry"},
+            # add_setup_note writes only the setup's notes (append only, in
+            # the data folder, setup_notes.py) -- never an instrument, so it
+            # is not behind the lease: a student watching from another PC
+            # may add what was learned (the key still decides who connects)
+            read={"set_view", "set_design", "get_registry", "add_setup_note"},
             # get_file confines its path to the data folder itself (_get_file),
             # so another PC may name one (control.path_refusal)
             path_ok={"get_file"},
@@ -1049,6 +1053,7 @@ class ScanServer:
                 "idn": f"AaltoFlow scan server (scan-core {ver})".replace(" ()", ""),
                 "pc": self.pc, "setup_name": setup_name(self.root),
                 "data_dir": str(self._data_dir()), "modules": list(self.connected),
+                "setup_notes": str(setup_notes.folder(self._data_dir())),
                 "phase": 2, "follow": self.follow}}
         if cmd == "get_config":
             return {"ok": True, "config": self._config()}
@@ -1111,6 +1116,10 @@ class ScanServer:
             return self._list_files(req)
         if cmd == "get_file":
             return self._get_file(req)
+        if cmd == "get_setup_notes":
+            return self._get_setup_notes(req)
+        if cmd == "add_setup_note":
+            return self._add_setup_note(req)
         if cmd == "get_layouts":
             # the Control tab layouts saved on this PC, so a watcher offers the
             # lab's panels ("CamKimP1") instead of its own, different list
@@ -1203,6 +1212,49 @@ class ScanServer:
         return {"ok": True, "files": out, "data_dir": str(ddir), "pc": self.pc,
                 "indexing": bool(self._indexer and self._indexer.is_alive()),
                 **({"warning": err} if err else {})}
+
+    # ---- what the setup's people learned about it (setup_notes.py) ------
+    def _get_setup_notes(self, req) -> dict:
+        """No topic: the card + the entry titles of every topic. A topic: its
+        whole text. Topics are NAMES (setup_notes.topic_path), never paths."""
+        ddir = self._data_dir()
+        topic = str(req.get("topic") or "").strip()
+        try:
+            if not topic:
+                return {"ok": True, "setup_name": self._setup_name(), **setup_notes.index(ddir)}
+            return {"ok": True, **setup_notes.read(ddir, topic)}
+        except setup_notes.NotesError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _add_setup_note(self, req) -> dict:
+        """Append one stamped entry. The AI assistant's client can only ever
+        write as "assistant": what a program says it is does not make it a
+        person (the stamp is what a reader weighs an entry by)."""
+        from .mcp_server import AGENT_NAME
+        c = req.get("client") if isinstance(req.get("client"), dict) else {}
+        author = str(req.get("author") or "person")
+        if c.get("name") == AGENT_NAME:
+            author = "assistant"
+        try:
+            r = setup_notes.add(self._data_dir(), str(req.get("topic") or ""),
+                                req.get("title") or "", req.get("text") or "",
+                                author=author, basis=str(req.get("basis") or "stated"),
+                                evidence=req.get("evidence") or "",
+                                supersedes=req.get("supersedes"))
+        except setup_notes.NotesError as exc:
+            return {"ok": False, "error": str(exc)}
+        except OSError as exc:
+            return {"ok": False, "error": f"could not write the setup notes: {exc}"}
+        title = r["entry"].splitlines()[0][4:]          # "### 12. ..." -> "12. ..."
+        self.log(f"setup notes: {author} added {r['topic']} #{title}")
+        return {"ok": True, "topic": r["topic"], "number": r["number"], "entry": r["entry"]}
+
+    def _setup_name(self) -> str:
+        from suite_common import setup_name
+        try:
+            return setup_name(self.root)
+        except Exception:
+            return ""
 
     def _get_file(self, req) -> dict:
         """One chunk of a saved measurement: {data (base64), offset, total}."""

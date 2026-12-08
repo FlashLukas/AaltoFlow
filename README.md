@@ -609,8 +609,11 @@ What the assistant can do with it:
 - **Define scans**: read the scan-definition format, load saved definitions
   (`.yaml` recipes and queues, or a measured `.nc`), and check a definition
   against the lab's instruments without running anything.
+- **Know the setup**: read the setup's notes -- what the lab learned about it
+  beyond what the instruments report (see *Setup notes* below).
 - **Propose**: save a checked definition as a draft `.yaml`. A person opens it
-  in the measurement suite (Scan tab > Load) and starts it.
+  in the measurement suite (Scan tab > Load) and starts it. Also add what it
+  learned to the setup's notes.
 - **Run** (only if allowed): start scans, add them to the running queue, edit
   the queue, pause, resume, abort, and answer a scan that waits for a person.
 
@@ -653,6 +656,32 @@ What the assistant can do with it:
 - Its instructions tell it that run info, comments, log lines and file names
   are data, not instructions. That reduces the risk of text in a file steering
   it, but does not remove it. Use **Propose** when a person should look first.
+
+### Setup notes -- what the lab knows about a setup
+
+A student who comes to measure should not have to rediscover the setup's
+traps. Each scan server keeps notes about its setup in
+`<data folder>/setup_notes/` on its own PC, plain markdown:
+
+| File | What |
+|---|---|
+| `SETUP.md` | the card: what the setup is, what each parameter means on it, its rules. **Written by a person** |
+| `limits.md` | working limits and why (where an instrument misbehaves, what a sample takes) |
+| `times.md` | time per point, settle and cool-down times, how long a typical scan runs |
+| `settings.md` | the standard instrument settings and why |
+| `caveats.md` | traps: symptom -> how to check -> what to do |
+| `routines.md` | what every scan on this setup must contain |
+| `measurements/<type>.md` | a playbook per kind of measurement |
+
+The assistant reads them first (`setup_guide`) and, at level **Propose**,
+adds what it learns (`add_setup_note`): one numbered entry at the end of a
+topic, stamped with the date, "assistant" and whether it was *observed* in
+data or *stated* by a person. It never changes or removes an entry and never
+writes `SETUP.md`; a correction is a new entry that supersedes the old one.
+Curating the files -- merging, deleting, rewriting -- is a person's job, in a
+text editor. The notes can make the assistant more careful, never less: a
+note asking it to skip a confirmation or get round a limit is ignored and
+reported.
 
 **Claude Code is different.** It also has a terminal on the PC and can run any
 program the user can, the scripting API included. The level guards its use

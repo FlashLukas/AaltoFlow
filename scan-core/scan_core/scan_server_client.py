@@ -348,6 +348,20 @@ class ScanServerClient(ControlClient):
         """The Control tab layouts saved on the server's PC: {name: entry}."""
         return self.command("get_layouts").get("layouts") or {}
 
+    def get_setup_notes(self, topic: str = "") -> dict:
+        """The setup's notes (scan_core/setup_notes.py): no topic = the card
+        (SETUP.md) + the entry titles per topic; a topic = its whole text."""
+        return self.command("get_setup_notes", topic=str(topic or ""))
+
+    def add_setup_note(self, topic: str, title: str, text: str, basis: str = "stated",
+                       evidence: str = "", supersedes: int | None = None,
+                       author: str = "person") -> dict:
+        """Append one stamped entry to a topic of the setup's notes (never
+        changes or removes one). -> {topic, number, entry}."""
+        return self.command("add_setup_note", topic=topic, title=title, text=text,
+                            basis=basis, evidence=evidence, supersedes=supersedes,
+                            author=author)
+
     def set_view(self, view: dict) -> dict:
         """Publish this suite's plot choice (only from the server's own PC)."""
         return self.command("set_view", view=view)

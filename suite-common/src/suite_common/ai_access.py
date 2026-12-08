@@ -64,9 +64,11 @@ LEVELS = ("off", "read", "propose", "run")
 LEVEL_TEXT = {
     "off": "The assistant can do nothing. Every tool answers that AI access is off.",
     "read": "The assistant can look: status, parameters, the queue, the log, saved "
-            "measurements, and it can check a scan definition. Nothing changes.",
-    "propose": "As 'read', and it can save a scan definition as a draft file. A "
-               "person opens the draft in the Scan tab and starts it.",
+            "measurements, the setup's notes, and it can check a scan definition. "
+            "Nothing changes.",
+    "propose": "As 'read', and it can save a scan definition as a draft file (a "
+               "person opens the draft in the Scan tab and starts it) and add what it "
+               "learned to the setup's notes (added at the end, never changed).",
     "run": "As 'propose', and it can start scans, add them to the queue, edit the "
            "queue, pause, resume and abort. Control and the instruments' limits "
            "still apply.",
