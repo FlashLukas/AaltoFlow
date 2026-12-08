@@ -368,3 +368,49 @@ def test_the_lab_files_dialog_opens_a_copy_in_the_data_tab(
          timeout=20)
     assert "aaltoflow-lab-data" in str(win.data_view.path)
     dlg.close()
+
+
+def test_add_to_my_instruments_puts_the_labs_instruments_in_this_pcs_list(
+        qapp, rig, monkeypatch, tmp_path):
+    """Lukas 2026-12-08: watching the MO lab's scan server from the office,
+    its instruments were in no list there. "Add to my instruments" writes
+    them as remote services into this PC's suite_local.json -- on the
+    server's address, under their module keys, once."""
+    import apps.scan_server_view as SV
+    from suite_common import discover
+    srv, win, c = rig()
+    w = win.watch
+    assert not win.add_instr_btn.isVisibleTo(win.server_strip)   # this PC's server
+    monkeypatch.setattr(SV.ServerWatch, "is_local", lambda self: False)
+    # what a lab PC's server reports (set here, not connected to: no services)
+    w.host = "10.1.2.3"
+    w.last = {**(w.last or {}), "pc": "LAB-PC", "instruments": {
+        "kim": {"host": "", "cmd": 5567, "pub": 5568, "name": "KIM stage", "key": "kim"},
+        "sr830_T": {"host": "", "cmd": 5701, "pub": 5702, "name": "SR830 (T)",
+                    "key": "sr830"}}}
+    win._sync_server_header()
+    assert win.add_instr_btn.isVisibleTo(win.server_strip)
+    added = win.add_server_instruments()
+    assert sorted(added) == ["kim@10.1.2.3:5567", "sr830@10.1.2.3:5701"]
+    remote = {m.id: m for m in discover(tmp_path).modules if m.remote}
+    assert remote["sr830@10.1.2.3:5701"].name == "SR830 (T)"
+    assert "LAB-PC" in remote["kim@10.1.2.3:5567"].description
+    assert win.add_server_instruments() == []                    # nothing twice
+    data = json.loads((tmp_path / "suite_local.json").read_text(encoding="utf-8"))
+    assert len(data["remote"]) == 2
+
+
+def test_the_server_reports_each_instruments_module_key(server, client, fake_service,
+                                                       tmp_path, monkeypatch):
+    """An instance's slug is not its key ("sr830_T" is an sr830): the server
+    says which, so a watcher adds it under the right module."""
+    from scan_core import scan_server as S
+    srv = server()
+    srv._names, srv._keys = {"sr830_T": "SR830 (T)"}, {"sr830_T": "sr830"}
+    from conftest import DEMO_MANIFEST
+    fake = fake_service(16895, manifest=DEMO_MANIFEST)
+    monkeypatch.setattr(srv, "_wanted",
+                        lambda: {"sr830_T": ("127.0.0.1", fake.cmd_port, fake.cmd_port + 1)})
+    srv.follow = True
+    srv.follow_once(force=True)
+    assert srv.instruments["sr830_T"]["key"] == "sr830"

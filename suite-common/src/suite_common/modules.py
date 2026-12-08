@@ -563,6 +563,73 @@ def add_remote(host: str, cmd: int, pub: int, key: str, name: str = "",
     return rid
 
 
+def remote_key_for(slug: str, entry: dict, known_keys) -> str:
+    """The module KEY of an instrument a scan server reports under its slug.
+
+    A newer scan server sends the key itself. An older one sends only the slug,
+    which is the key for a plain module ("kim") and key_instance for an
+    instance ("sr830_T" = an sr830). Then: the slug when a module of that key
+    is installed here, else the longest installed key the slug starts with
+    followed by "_", else the slug as it is (the launcher then lists it
+    without a local twin: no icon, no GUI)."""
+    key = str((entry or {}).get("key") or "")
+    if _KEY.match(key):
+        return key
+    known = set(known_keys or ())
+    if slug in known:
+        return slug
+    prefixes = [k for k in known if slug.startswith(k + "_")]
+    return max(prefixes, key=len) if prefixes else slug
+
+
+def add_remotes_from_server(instruments: dict, server_host: str, known_keys=(),
+                            where: str = "", root: Path | None = None
+                            ) -> tuple[list[str], list[str]]:
+    """Put the instruments a WATCHED scan server reports (its status
+    "instruments": {slug: {host, cmd, pub, name[, key]}}) into this PC's
+    remote list, so the launcher and the suite show them like any service
+    added with "Add remote...". Returns (added ids, skipped lines).
+
+    Lukas 2026-12-08: watching the MO lab's scan server from the office, its
+    instruments were nowhere in the office's list. An entry's host "" means
+    "the scan server's own PC", i.e. `server_host`. One already listed at the
+    same host and port (under any key) is skipped, never duplicated. Written
+    in ONE save, so the launcher's rescan sees them all at once."""
+    data = load_local(root)
+    have = {(str(r.get("host", "")).lower(), int(r.get("cmd", 0) or 0))
+            for r in data["remote"] if isinstance(r, dict)}
+    added, skipped = [], []
+    for slug, e in sorted((instruments or {}).items()):
+        if not isinstance(e, dict) or "cmd" not in e:
+            continue
+        host = str(e.get("host") or server_host).strip()
+        try:
+            cmd = int(e["cmd"])
+            pub = int(e.get("pub") or cmd + 1)
+        except (TypeError, ValueError):
+            skipped.append(f"{slug}: no valid port")
+            continue
+        if not host or host.lower() in _LOCAL_HOSTS:
+            skipped.append(f"{slug}: no address another PC can reach")
+            continue
+        key = remote_key_for(slug, e, known_keys)
+        if not _KEY.match(key):
+            skipped.append(f"{slug}: module key {key!r} is not valid")
+            continue
+        if (host.lower(), cmd) in have:
+            skipped.append(f"{slug}: already in the list ({host}:{cmd})")
+            continue
+        have.add((host.lower(), cmd))
+        data["remote"].append({
+            "host": host, "cmd": cmd, "pub": pub, "key": key,
+            "name": str(e.get("name") or slug),
+            "description": f"on {where or host} (from its scan server)"})
+        added.append(remote_id(key, host, cmd))
+    if added:
+        save_local(data, root)
+    return added, skipped
+
+
 def remove_remote(id: str, root: Path | None = None) -> bool:
     """Forget a remote service. Returns False if it was not in the list."""
     data = load_local(root)

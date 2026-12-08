@@ -222,6 +222,44 @@ def test_remote_of_a_type_not_installed_here(root):
     assert r.name == "VNA" and not r.has_gui and r.icon is None
 
 
+def test_a_watched_scan_servers_instruments_become_remotes(root):
+    """Lukas 2026-12-08: the instruments of a scan server watched on another
+    PC go into this PC's list in one click -- under their own module keys,
+    on the server's address when the server says "my own PC" (host ""),
+    once only."""
+    M.add_remote("10.0.0.5", 5571, 5572, "pm16", root=root)      # already listed
+    inst = {
+        "kim": {"host": "", "cmd": 5567, "pub": 5568, "name": "KIM stage"},
+        "sr830_T": {"host": "", "cmd": 5701, "pub": 5702, "name": "SR830 (T)"},
+        "camera_top": {"host": "", "cmd": 5703, "pub": 5704, "name": "Top camera",
+                       "key": "camera"},                          # a newer server
+        "pm16": {"host": "", "cmd": 5571, "pub": 5572, "name": "PM16"},
+        "far": {"host": "10.0.0.9", "cmd": 5800, "pub": 5801},    # remote on the lab PC
+        "here": {"host": "localhost", "cmd": 5900, "pub": 5901},  # nobody can reach that
+    }
+    known = {m.key for m in M.discover(root).modules}               # camera, kim, ...
+    added, skipped = M.add_remotes_from_server(inst, "10.0.0.5", known, "LAB", root)
+    assert sorted(added) == sorted(["kim@10.0.0.5:5567", "sr830_T@10.0.0.5:5701",
+                                    "camera@10.0.0.5:5703", "far@10.0.0.9:5800"])
+    assert any("pm16" in s and "already" in s for s in skipped)
+    assert any(s.startswith("here:") for s in skipped)
+    found = M.discover(root)
+    kim = found.get("kim@10.0.0.5:5567")
+    assert kim.remote and kim.name == "KIM stage" and kim.has_gui   # local twin's GUI
+    assert "LAB" in kim.description
+    # a second click adds nothing
+    again, skipped2 = M.add_remotes_from_server(inst, "10.0.0.5", known, "LAB", root)
+    assert again == [] and len(skipped2) == len(inst)
+
+
+def test_the_key_of_an_instance_slug_is_its_module():
+    known = {"sr830", "sr", "kim"}
+    assert M.remote_key_for("kim", {}, known) == "kim"
+    assert M.remote_key_for("sr830_T", {}, known) == "sr830"        # longest prefix
+    assert M.remote_key_for("odd_one", {}, known) == "odd_one"
+    assert M.remote_key_for("x", {"key": "camera"}, known) == "camera"
+
+
 def test_start_order_respects_dependencies_inside_the_set(root):
     found = M.discover(root)
     cam, kim = found.get("camera"), found.get("kim")

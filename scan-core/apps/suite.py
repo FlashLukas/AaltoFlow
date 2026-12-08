@@ -357,6 +357,19 @@ class Suite(QtWidgets.QMainWindow):
             "Nobody holding control = everyone may act.")
         self.server_ctrl_btn.clicked.connect(self._server_control_clicked)
         sh.addWidget(self.server_ctrl_btn)
+        # Lukas 2026-12-08: watching the MO lab from the office, its instruments
+        # were in no list here. One click puts them into this PC's remote list
+        # (as "Add remote..." in Mission Control would, one by one), so the
+        # launcher shows them and this suite can use them after Stop watching.
+        self.add_instr_btn = QtWidgets.QPushButton("Add to my instruments")
+        self.add_instr_btn.setStyleSheet(small)
+        self.add_instr_btn.setToolTip(
+            "Add the instruments this scan server uses to this PC's list of\n"
+            "remote services (Mission Control shows them as remote cards).\n"
+            "Ones already in the list are left as they are.")
+        self.add_instr_btn.clicked.connect(self.add_server_instruments)
+        self.add_instr_btn.hide()
+        sh.addWidget(self.add_instr_btn)
         unwatch = QtWidgets.QPushButton("Stop watching")
         unwatch.setStyleSheet(small)
         unwatch.setToolTip("Back to running scans in this window. The server's scan\n"
@@ -1022,7 +1035,39 @@ class Suite(QtWidgets.QMainWindow):
         else:
             mode = "watch only: take control to start scans from here"
         self.server_ctrl_lbl.setText(f"{ctrl}   ·   {mode}")
+        inst = st.get("instruments")
+        self.add_instr_btn.setVisible(
+            not w.is_local() and isinstance(inst, dict) and bool(inst))
         self.server_ctrl_btn.setText("Release control" if state == "you" else "Take control")
+
+    def add_server_instruments(self) -> list[str]:
+        """Put the watched server's instruments into this PC's remote list
+        (suite_local.json "remote"), skipping any already there. Returns the
+        ids added. The launcher and this suite's Settings tab pick them up on
+        their next rescan (a few seconds)."""
+        w = self.watch
+        st = (w.last or {}) if w is not None else {}
+        inst = st.get("instruments")
+        if w is None or w.is_local() or not isinstance(inst, dict) or not inst:
+            self.log("no instruments to add: watch a scan server on another PC first")
+            return []
+        from suite_common import add_remotes_from_server
+        known = {m.key for m in (self.found or discover(self.root)).modules if not m.remote}
+        where = st.get("pc") or w.host
+        try:
+            added, skipped = add_remotes_from_server(inst, w.host, known, where,
+                                                     root=self.root)
+        except (OSError, ValueError) as exc:
+            self.log(f"could not add the instruments of {where}: {exc}")
+            return []
+        if added:
+            self.log(f"added {len(added)} instrument(s) of {where} to this PC's list: "
+                     f"{', '.join(added)}")
+        for line in skipped:
+            self.log(f"  not added: {line}")
+        if not added:
+            self.log(f"every instrument of {where} is already in this PC's list")
+        return added
 
     def _server_control_clicked(self) -> None:
         w = self.watch

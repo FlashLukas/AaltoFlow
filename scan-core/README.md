@@ -1498,6 +1498,15 @@ the office -- becomes a client of it. Closing a suite never stops its scan.
    scan server* ticked).
 6. **Copy to this PC** on a finished scan (or, with none selected, the last
    one saved) brings a copy of its file here and opens it in the Data tab.
+7. **Add to my instruments** (on the server line, watching another PC):
+   puts every instrument the lab's server uses into THIS PC's list of remote
+   services, as Mission Control's *Add remote...* would one by one -- under
+   the lab's names, on the lab PC's address. Mission Control shows them as
+   remote cards a few seconds later, and this suite can use them after *Stop
+   watching*. Ones already in the list are skipped, so a second click adds
+   nothing. (An instance such as `sr830_T` is added as an `sr830`; a server
+   started before 2026-12-08 does not say which module an instance is, and
+   the suite then guesses it from the modules installed here.)
 
 ![the Measurement tab watching a scan server](../front-panels/suite-watch.png)
 

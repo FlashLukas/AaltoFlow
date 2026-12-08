@@ -15,6 +15,7 @@ from .modules import (CATEGORIES, COORDINATOR_KEYS, ENDPOINTS_ENV, MODULES_DIR, 
                       is_suite_project, manifest_paths, module_home, rel_to_root,
                       set_setup_name, setup_name, title)
 from .modules import (Discovery, ManifestError, ModuleSpec, add_remote,
+                      add_remotes_from_server,
                       default_root, discover, endpoints_json, get_setting,
                       gui_args, load_local, port_conflicts, probe,
                       remove_remote, save_local, service_args, set_ports,
@@ -26,6 +27,7 @@ from .settings_bundle import (ImportPlan, apply_import, export_bundle,
 
 __all__ = [
     "Discovery", "ManifestError", "ModuleSpec", "add_remote", "default_root",
+    "add_remotes_from_server",
     "discover", "endpoints_json", "get_setting", "gui_args", "load_local",
     "port_conflicts", "probe", "remove_remote", "save_local", "service_args",
     "set_address", "set_ports", "set_real", "set_setting", "start_order",

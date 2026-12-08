@@ -774,6 +774,10 @@ class ScanServer:
         with ThreadPoolExecutor(max_workers=min(16, len(mods))) as pool:
             ups = list(pool.map(lambda m: probe(m.host, m.cmd, 0.3), mods))
         self._names = {m.slug: m.name for m in mods}
+        # the module KEY too: a watcher on another PC adds these instruments to
+        # its own list ("Add to my instruments"), and an instance's slug
+        # ("sr830_T") is not its key ("sr830")
+        self._keys = {m.slug: m.key for m in mods}
         return {m.slug: (m.host, m.cmd, m.pub) for m, up in zip(mods, ups) if up}
 
     def follow_once(self, force: bool = False) -> bool:
@@ -803,7 +807,8 @@ class ScanServer:
             self.instruments = {
                 n: {"host": "" if str(wanted[n][0]).lower() in _LOCAL_HOSTS else wanted[n][0],
                     "cmd": int(wanted[n][1]), "pub": int(wanted[n][2]),
-                    "name": getattr(self, "_names", {}).get(n, n)}
+                    "name": getattr(self, "_names", {}).get(n, n),
+                    "key": getattr(self, "_keys", {}).get(n, n)}
                 for n in good}
             self._connected_key = key
             self._failed_key = key if bad else None
