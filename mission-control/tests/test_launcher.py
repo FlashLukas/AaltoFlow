@@ -8,6 +8,7 @@ tested over a real socket, not a mock.
 
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -81,6 +82,11 @@ def env(tmp_path_factory):
     _module(root, "modules/other/magnet-control", "magnet", 16100, order=10)
     _module(root, "modules/other/lockin-control", "lockin", 16110, order=20)
     _module(root, "modules/other/focus-control", "focus", 16120, gui=False, order=30)
+    # this PC's port range: the tests' own block, so an automatic choice can
+    # never land on a port a real service on this PC uses (5550-5600)
+    (root / "suite_local.json").write_text(
+        '{"modules": {}, "remote": [], "settings": {"port_range": "16000-16999"}}',
+        encoding="utf-8")
     os.environ["AALTOFLOW_ROOT"] = str(root)
     sys.path.insert(0, str(HERE))
     import mission_control as mc
@@ -160,7 +166,7 @@ def test_port_override_updates_the_card(env):
     win.rescan(force=True)
     card = win.cards["magnet"]
     assert (card.spec.cmd, card.spec.pub) == (16200, 16201)
-    assert "changed" in card.meta.text()
+    assert "chosen on this PC" in card.meta.text()
     assert mc.service_args(card.spec)[:2] == ["--cmd-port", "16200"]
     mc.set_ports("magnet", None, None, root)
     win.rescan(force=True)
@@ -298,7 +304,7 @@ def test_add_module_from_a_folder(env, tmp_path):
         rows = {dlg.tree.topLevelItem(i).data(0, mc.QtCore.Qt.UserRole):
                 dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())}
         assert rows["pm"].text(1) == "Detectors & analyzers"
-        assert rows["pm"].text(2).startswith("new (ports ")      # its ports were taken
+        assert rows["pm"].text(2) == "new"                       # ports: chosen at first start
         assert rows["magnet"].text(2) == "update"
         assert rows["lockin"].text(2) == "cannot install" and rows["lockin"].isDisabled()
         assert dlg.checked_keys() == ["pm"]                       # only NEW is pre-ticked
@@ -1042,7 +1048,10 @@ def test_add_an_instance_gives_it_a_card_of_its_own_and_remove_takes_it_away(env
     assert win.cards["magnet"].can_add_instance
     # the dialog, filled in as a person would, accepted by its OK handler
     dlg = mc.AddInstanceDialog(base.spec, win.found.modules, win)
-    assert (dlg.cmd.value(), dlg.pub.value()) == (16112, 16113)   # first free above 16110
+    # the first free pair in this PC's range (16000-16999 here)
+    got = (dlg.cmd.value(), dlg.pub.value())
+    assert got == mc.free_port_pair(win.found.modules, root) and 16000 <= got[0] < 16999
+    assert not {p for m in win.found.modules for p in (m.cmd, m.pub)} & set(got)
     dlg.name.setText("dwf")
     dlg.args.setText("--driver dwf")
     # a clash with another card's ports is refused before anything is saved
@@ -1277,3 +1286,29 @@ def test_process_tree_includes_the_child_that_owns_the_window(tmp_path):
         for c in psutil.Process(parent.pid).children(recursive=True):
             c.kill()
         parent.kill()
+
+
+def test_a_module_gets_its_ports_from_this_pcs_range_at_its_first_start(env):
+    """Lukas 2026-12-08: modules on the MO PC had defaults above 5600, which
+    the lab network does not pass. Each PC now hands out ports from its own
+    range (16000-16999 in these tests) when a module first starts, and keeps
+    them; before that the card says "automatic"."""
+    mc, win, root, app = env
+    folder = root / "modules/other/far-control"
+    _module(root, "modules/other/far-control", "far", 17500, order=90)
+    try:
+        win.rescan(force=True)
+        card = win.cards["far"]
+        assert "(automatic)" in card.meta.text()
+        assert card.spec.cmd == 17500 and not card.spec.ports_claimed   # its default
+        card._claim_ports()                       # what Service does before it spawns
+        assert card.spec.ports_claimed and 16000 <= card.spec.cmd < 16999
+        from suite_common import load_local
+        assert load_local(root)["modules"]["far"]["cmd"] == card.spec.cmd
+        assert card.spec.cmd not in {p for m in win.found.modules if m.key != "far"
+                                     for p in (m.cmd, m.pub)}
+        assert "(automatic)" not in card.meta.text()
+    finally:
+        mc.set_ports("far", None, None, root)
+        shutil.rmtree(folder)
+        win.rescan(force=True)

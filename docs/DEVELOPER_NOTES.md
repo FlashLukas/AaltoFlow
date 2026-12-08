@@ -623,9 +623,16 @@ still assumes piezo/zpiezo.
 
 - **Port scheme:** instrument *n* (0-based) → `cmd = 5555 + 2n`, `pub = cmd + 1`.
   Since 2026-09-15 the ports are DECLARED in each module's `module.toml` (the
-  table below mirrors them) and can be overridden per PC in the launcher; every
-  `run_service.py` accepts `--cmd-port/--pub-port/--real`, every `run_gui.py`
+  table below mirrors them); every `run_service.py` accepts
+  `--cmd-port/--pub-port/--real`, every `run_gui.py`
   `--connect/--cmd-port/--pub-port`.
+  **Since 2026-12-08 these are DEFAULTS, not addresses (gotcha #53).** Each PC
+  hands out ports from its own range (`suite_local.json`
+  `settings.port_range`, default 5550-5600) the first time the launcher starts
+  a module (`suite_common.claim_ports`), and keeps them. A default inside the
+  range is kept when it is free; the scan server always keeps 5551/5552. Other
+  PCs learn where an instrument listens from the scan server's status (its
+  `instruments` table), not from the table below.
 
   | n | project | package | cmd | pub | family |
   |---|---------|---------|-----|-----|--------|
@@ -2499,6 +2506,44 @@ zpiezo has no GUI.
     Found on the way: the clamp guard compared the WIRE value (Hz) with
     describe's min/max (MHz). A scaled control whose echo lagged 2 s was
     reported "clamped" for nothing. It now compares in the control's unit.
+
+53. **A port unique across the catalogue is a port nobody can reach**
+    (2026-12-08, the MO spectrometer, watched from the office). Every
+    module.toml carried a port pair unique across ALL modules, so that any PC
+    could find, say, hf2 on 5569 without asking. With ~60 modules the
+    defaults ran up to ~5680, while the lab network opens only 5550-5600
+    between the office and the lab subnet. The MO modules (superk 5611,
+    ls331 5643, ...) happened to sit above it. The scan server (5551)
+    answered and listed them, but every direct connection to an instrument
+    timed out silently, so the office saw no instruments. The first idea, a
+    tool to renumber them, did not work either: on a developer's checkout
+    every pair in 5553-5599 was the default of SOME installed module, used or
+    not.
+
+    The fix gives each PC its own small range and lets modules take ports
+    only when they are first STARTED (`suite_common.claim_ports`, called by
+    Mission Control's Service button). A PC runs a handful of modules, so a
+    range of 25 pairs is plenty. The rules, each one pinned by a test in
+    `suite-common/tests/test_ports.py`:
+    - a module not started here yet is looked for on its default (where a
+      hand-started service listens), and holds nothing;
+    - at its first start it keeps a free in-range default (a PC that worked
+      keeps working); otherwise it gets the first free pair, preferring pairs
+      no other module waits on. Then it keeps that pair (suite_local.json,
+      like a choice in the Ports dialog);
+    - a module that is up is never robbed: the launcher passes the running
+      ones, and an unclaimed one is claimed where it runs;
+    - a pair outside the range is moved in at the next start, unless a person
+      set it there deliberately (`fixed`, from the Ports dialog);
+    - the scan server always keeps its default. It is the one address other
+      PCs type, and its status tells them every instrument's real ports
+      ("Add to my instruments" updates an entry that moved instead of adding
+      a second one);
+    - a full range spills above it, with a log line saying so.
+    Tests that discover modules keep their own fake ports: a module on its
+    default is left there until it is started, and Mission Control's tests set
+    their own range (16000-16999), so an automatic choice can never land on a
+    real service's port.
 
 ---
 

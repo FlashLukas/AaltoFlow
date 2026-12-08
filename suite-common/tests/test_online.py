@@ -121,7 +121,7 @@ def test_catalog_entries_plan_like_modules_on_disk(release, tmp_path):
     plans = {p.spec.key: p for p in K.plan_install(specs, root)}
     assert plans["kim"].action == "update"
     assert plans["kim"].reason.startswith("replaces version ? with 2.0")   # from the catalog
-    assert plans["pm"].action == "new" and plans["pm"].ports == (5555, 5556)
+    assert plans["pm"].action == "new"
     assert not specs[0].dir.exists()
 
 

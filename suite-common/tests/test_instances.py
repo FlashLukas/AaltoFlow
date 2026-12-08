@@ -105,7 +105,8 @@ def test_remove_instance(root):
 
 
 def test_port_conflicts_across_instances_are_reported(root):
-    M.add_instance("kim", "b", 5563, root=root)               # camera's ports
+    M.set_ports("camera", 5563, 5564, root)                   # camera claimed its ports
+    M.add_instance("kim", "b", 5563, root=root)               # ... and kim#b wants them
     probs = M.discover(root).problems
     assert any("5563" in p and "kim#b" in p and "camera" in p for p in probs)
     M.remove_instance("kim#b", root)
@@ -156,12 +157,13 @@ def test_start_order_with_an_instance(root):
     assert order.index("camera") > order.index("kim")
 
 
-def test_free_ports_after_skips_every_local_port_but_not_remote_ones(root):
-    mods = M.discover(root).modules
-    assert M.free_ports_after(mods, 5563) == (5567 + 2, 5567 + 3)   # 5565 zpiezo, 5567 kim
-    M.add_instance("kim", "b", 5569, root=root)
-    M.add_remote("lab2", 5571, 5572, "kim", root=root)            # elsewhere: free here
-    assert M.free_ports_after(M.discover(root).modules, 5567) == (5571, 5572)
+def test_free_port_pair_is_in_the_range_and_skips_local_ports_not_remote_ones(root):
+    # kim 5567, camera 5563, zpiezo 5565 have not started yet: their defaults
+    # are only wishes, but a new pair avoids them while there is any choice
+    assert M.free_port_pair(M.discover(root).modules, root) == (5550, 5551)
+    M.add_instance("kim", "b", 5550, root=root)
+    M.add_remote("lab2", 5552, 5553, "kim", root=root)            # elsewhere: free here
+    assert M.free_port_pair(M.discover(root).modules, root) == (5552, 5553)
 
 
 def test_the_catalog_never_lists_an_instance(root):

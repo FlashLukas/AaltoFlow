@@ -185,6 +185,7 @@ def test_real_flag_persists(root):
 
 
 def test_port_conflict_is_reported(root):
+    M.set_ports("camera", 5563, 5564, root)
     M.set_ports("kim", 5563, 5564, root)       # camera's ports
     assert any("5563" in p for p in M.discover(root).problems)
 

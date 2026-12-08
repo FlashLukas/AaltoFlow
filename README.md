@@ -927,7 +927,12 @@ python tools/render_all.py clMag       # or just one
 
 Each project folder lives in `modules/<category>/` (the links above go there).
 Instrument *n* gets `cmd = 5555 + 2n` and `pub = cmd + 1` by default, declared in
-its `module.toml`; the launcher can change a module's ports on one PC.
+its `module.toml`. These are only suggestions: each PC gives its modules ports
+from its own range (`settings.port_range` in `suite_local.json`, default
+5550-5600) the first time Mission Control starts them, keeps a free default
+inside that range, and remembers the choice. The scan server stays on
+5551/5552, and other PCs learn every instrument's ports from it. The Ports
+button on a card sets them by hand, or back to Automatic.
 
 **Updating a checkout from before 2026-09-27** (when the modules moved into
 `modules/<category>/`): if you changed tracked lab files on that PC

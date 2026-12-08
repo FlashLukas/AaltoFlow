@@ -61,8 +61,8 @@ from suite_common import (ENDPOINTS_ENV, PRODUCT, add_remote, default_root,
                           discover, endpoints_json, gui_args, probe,
                           remove_remote, service_args, set_address, set_ports, set_real,
                           setup_name, start_order, title as suite_title)
-from suite_common import (RESERVED_ARGS, add_instance, args_text, free_ports_after,
-                          parse_args_text, remove_instance)
+from suite_common import (RESERVED_ARGS, add_instance, args_text, claim_ports,
+                          free_port_pair, parse_args_text, port_range, remove_instance)
 from suite_common.catalog import (DEFAULT_CATALOG_URL, CatalogError, InstallPlan,
                                   ModuleSource, asset_url, download, env_steps,
                                   fetch_catalog, install, module_version,
@@ -523,11 +523,21 @@ class Prober:
 # ─────────────────────────────────── dialogs ──────────────────────────────
 
 class PortsDialog(QtWidgets.QDialog):
-    """Change one local module's ports on this PC."""
+    """Choose one local module's ports on this PC -- or leave them automatic.
+
+    Automatic (the normal case since 2026-12-08): the module gets a free pair
+    from this PC's port range the first time it starts, and keeps it
+    (suite_common.claim_ports). Ports typed here are kept as typed; a pair
+    OUTSIDE the range is marked as deliberate, so it is never moved back in.
+    """
 
     def __init__(self, spec: ModuleSpec, others: list[ModuleSpec], parent=None):
         super().__init__(parent)
-        self.spec, self.others = spec, others
+        self.spec = spec
+        # only modules that HOLD their ports can clash: one that has not been
+        # started here yet merely waits where it would listen, and moves aside
+        self.others = [o for o in others if o.remote or o.ports_claimed or not o.is_instrument]
+        self.lo, self.hi = port_range(ROOT)
         self.setWindowTitle(f"Ports - {spec.name}")
         form = QtWidgets.QFormLayout(self)
         self.cmd = QtWidgets.QSpinBox(); self.cmd.setRange(1024, 65535); self.cmd.setValue(spec.cmd)
@@ -536,33 +546,54 @@ class PortsDialog(QtWidgets.QDialog):
         self._pub_follows = spec.pub == spec.cmd + 1
         self.cmd.valueChanged.connect(self._cmd_changed)
         self.pub.editingFinished.connect(lambda: setattr(self, "_pub_follows", False))
+        self.cmd.valueChanged.connect(self._check_range)
+        self.pub.valueChanged.connect(self._check_range)
         form.addRow("command port (REQ/REP)", self.cmd)
         form.addRow("status port (PUB/SUB)", self.pub)
+        state = ("chosen on this PC" if spec.ports_claimed else
+                 "automatic: fixed when it is first started here")
         hint = QtWidgets.QLabel(
-            f"Default from {MANIFEST}: {spec.default_cmd} / {spec.default_pub}. "
-            f"Saved on this PC only ({LOCAL_FILE}); the service uses it on its "
-            f"next start, and scan-core and the other modules follow.")
+            f"Now: {state}. This PC gives its modules ports from {self.lo}-{self.hi} "
+            f"(suite_local.json, settings.port_range); {MANIFEST} suggests "
+            f"{spec.default_cmd} / {spec.default_pub}. Saved on this PC only "
+            f"({LOCAL_FILE}); the service uses it on its next start, and scan-core "
+            f"and the other modules follow.")
         hint.setWordWrap(True); hint.setObjectName("meta")
         form.addRow(hint)
+        self.note = QtWidgets.QLabel(""); self.note.setWordWrap(True); self.note.setObjectName("meta")
+        form.addRow(self.note)
         self.error = QtWidgets.QLabel(""); self.error.setWordWrap(True)
         self.error.setStyleSheet(f"color:{C['danger']};")
         form.addRow(self.error)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save
-                                        | QtWidgets.QDialogButtonBox.Cancel
-                                        | QtWidgets.QDialogButtonBox.RestoreDefaults)
+                                        | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
-        bb.button(QtWidgets.QDialogButtonBox.RestoreDefaults).clicked.connect(self._defaults)
+        if not spec.instance:            # an instance always has its ports saved
+            auto = bb.addButton("Automatic", QtWidgets.QDialogButtonBox.ResetRole)
+            auto.setToolTip("Forget the ports chosen here: the module gets a free pair "
+                            "from this PC's range at its next start.")
+            auto.clicked.connect(self._automatic)
         form.addRow(bb)
-        self.result_ports: tuple[int | None, int | None] | None = None
+        #: (cmd, pub, fixed), or (None, None, False) = automatic
+        self.result_ports: tuple | None = None
+        self._check_range()
 
     def _cmd_changed(self, v):
         if self._pub_follows:
             self.pub.setValue(min(65535, v + 1))
 
-    def _defaults(self):
-        self.cmd.setValue(self.spec.default_cmd)
-        self.pub.setValue(self.spec.default_pub)
+    def _outside(self) -> bool:
+        return not all(self.lo <= p <= self.hi for p in (self.cmd.value(), self.pub.value()))
+
+    def _check_range(self, *_):
+        self.note.setText(
+            f"Outside this PC's range {self.lo}-{self.hi}: kept as you set it, but other "
+            f"PCs may not reach it through the lab network." if self._outside() else "")
+
+    def _automatic(self):
+        self.result_ports = (None, None, False)
+        self.accept()
 
     def _save(self):
         cmd, pub = self.cmd.value(), self.pub.value()
@@ -575,11 +606,7 @@ class PortsDialog(QtWidgets.QDialog):
         if clashes:
             self.error.setText("; ".join(clashes))
             return
-        default = (cmd, pub) == (self.spec.default_cmd, self.spec.default_pub)
-        # an instance HAS no module.toml default: its ports are what it was
-        # added with, so they are always saved as they are
-        self.result_ports = ((None, None) if default and not self.spec.instance
-                             else (cmd, pub))
+        self.result_ports = (cmd, pub, self._outside())
         self.accept()
 
 
@@ -1008,11 +1035,8 @@ class AddInstanceDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit()
         self.name.setPlaceholderText(f"e.g. dwf, b, lab2  (parameters become {base.key}_<name>.*)")
-        # the first free pair above the module's own ports (5633 -> 5635)
-        try:
-            cmd, pub = free_ports_after(self.modules, base.cmd)
-        except ValueError:
-            cmd, pub = base.cmd + 2, base.cmd + 3
+        # the first free pair in this PC's port range (suite_common.claim_ports)
+        cmd, pub = free_port_pair(self.modules, ROOT)
         self.cmd = QtWidgets.QSpinBox(); self.cmd.setRange(1024, 65535); self.cmd.setValue(cmd)
         self.pub = QtWidgets.QSpinBox(); self.pub.setRange(1024, 65535); self.pub.setValue(pub)
         self._pub_follows = True
@@ -1519,8 +1543,6 @@ class AddModuleDialog(QtWidgets.QDialog):
                 continue
             m = plan.spec
             action = self.ACTION_TEXT[plan.action]
-            if plan.ports:
-                action += f" (ports {plan.ports[0]}/{plan.ports[1]})"
             it = QtWidgets.QTreeWidgetItem([m.name, CATEGORIES[m.category][0], action,
                                             m.description])
             it.setIcon(0, QtGui.QIcon(module_icon(m, 28)))
@@ -1708,9 +1730,6 @@ class AddModuleDialog(QtWidgets.QDialog):
                 continue
             self.say(f"{p.spec.key}: checked out into "
                      f"{p.target.relative_to(self.root).as_posix()}")
-            if p.ports:                  # its default ports are taken ON THIS PC
-                set_ports(p.spec.key, p.ports[0], p.ports[1], self.root)
-                self.say(f"{p.spec.key}: ports {p.ports[0]}/{p.ports[1]} on this PC")
             done.append((p, False))
         self.open_repo()                 # re-plan against what is now here
         self._after_copy(done)
@@ -2099,8 +2118,13 @@ class ModuleCard(QtWidgets.QFrame):
         self.desc.setText(spec.description or "")
         where = f"{spec.host}" if spec.remote else (spec.dir.name if spec.dir else "")
         ports = f"cmd {spec.cmd} · pub {spec.pub}"
-        if spec.ports_overridden:
-            ports += f"  (changed; default {spec.default_cmd}/{spec.default_pub})"
+        if not spec.remote and not spec.ports_claimed and spec.is_instrument:
+            # not started on this PC yet: chosen for good at its first start
+            ports += "  (automatic)"
+        elif spec.ports_fixed:
+            ports += "  (set by hand, outside this PC's range)"
+        elif spec.ports_overridden and not spec.instance:
+            ports += f"  (chosen on this PC; {MANIFEST} suggests {spec.default_cmd}/{spec.default_pub})"
         extra = "" if spec.has_gui else ("  ·  no GUI (headless)" if spec.dir else
                                          "  ·  not installed on this PC (no GUI)")
         if spec.instance:
@@ -2192,6 +2216,7 @@ class ModuleCard(QtWidgets.QFrame):
     def start_service(self):
         if not self.spec.can_start:
             return
+        self._claim_ports()
         if probe(self.spec.host, self.spec.cmd):
             self.win.log(f"[{self.spec.id}] something already listens on {self.spec.cmd} "
                          f"-- not starting a second one.", "warn")
@@ -2240,6 +2265,27 @@ class ModuleCard(QtWidgets.QFrame):
             "Stopping it ABORTS that scan (and the rest of its queue): the points so "
             "far are saved and the after-scan routine runs. Stop it anyway?")
         return ans == QtWidgets.QMessageBox.Yes
+
+    def _claim_ports(self) -> None:
+        """Fix this module's ports on this PC before its first start: a free
+        pair from the PC's port range (suite_common.claim_ports). Started
+        before, it keeps what it had -- unless that is now outside the range.
+        Every module that is up keeps its ports, so none is handed out twice."""
+        running = [mid for mid, c in self.win.cards.items() if c.up]
+        try:
+            notes = claim_ports([self.spec.id], running=running, root=ROOT)
+        except (OSError, ValueError) as exc:
+            self.win.log(f"[{self.spec.id}] could not save its ports: {exc}", "warn")
+            return
+        for line in notes:
+            self.win.log(f"[{self.spec.id}] {line}", "warn" if "full" in line else "info")
+        found = discover(ROOT)
+        spec = found.get(self.spec.id)
+        if spec is not None:
+            self.set_spec(spec)
+        if notes:
+            # other cards' forecasts may have moved out of the way
+            QtCore.QTimer.singleShot(0, lambda: self.win.rescan(force=True))
 
     def restart_service(self) -> bool:
         """Stop (keeping the instrument's outputs) and start again. True when
@@ -2395,10 +2441,12 @@ class ModuleCard(QtWidgets.QFrame):
         others = [m for m in self.win.found.modules if m.id != self.spec.id]
         dlg = PortsDialog(self.spec, others, self)
         if dlg.exec() == QtWidgets.QDialog.Accepted and dlg.result_ports is not None:
-            cmd, pub = dlg.result_ports
-            set_ports(self.spec.id, cmd, pub, ROOT)
+            cmd, pub, fixed = dlg.result_ports
+            set_ports(self.spec.id, cmd, pub, ROOT, fixed=fixed)
             self.win.log(f"[{self.spec.id}] ports "
-                         + ("reset to default" if cmd is None else f"set to {cmd}/{pub}"))
+                         + ("automatic (chosen at its next start)" if cmd is None
+                            else f"set to {cmd}/{pub}"
+                            + (" (outside this PC's range, kept)" if fixed else "")))
             self.win.rescan(force=True)
 
     def add_instance(self) -> "AddInstanceDialog | None":

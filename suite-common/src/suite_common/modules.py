@@ -197,6 +197,16 @@ class ModuleSpec:
     instance: str = ""
     extra_args: list = field(default_factory=list)
     config: str = ""
+    #: True when THIS PC has chosen the module's ports for good (saved in
+    #: suite_local.json): by claim_ports at its first start, or by a person in
+    #: the launcher's Ports dialog. False = not started here yet: cmd/pub are
+    #: then only where it WOULD listen (see _place_unclaimed), and they may
+    #: still change until it is first started. An instance always has its
+    #: ports saved.
+    ports_claimed: bool = False
+    #: Ports a person deliberately put OUTSIDE this PC's port range; claim_ports
+    #: never moves them (it moves every other pair outside the range into it).
+    ports_fixed: bool = False
 
     @property
     def is_instance(self) -> bool:
@@ -451,20 +461,30 @@ def save_local(data: dict, root: Path | None = None) -> None:
 
 
 def set_ports(key: str, cmd: int | None, pub: int | None,
-              root: Path | None = None) -> None:
-    """Override a local module's ports on this PC; None, None = back to default.
+              root: Path | None = None, fixed: bool = False) -> None:
+    """Choose a local module's ports on this PC; None, None = automatic again
+    (the module is given ports from this PC's range at its next start, see
+    claim_ports).
 
-    `key` may also be an instance id ("scope#dwf"); an instance HAS no default
-    ports (its ports are what it was added with), so None is refused there."""
+    `fixed`: the person wants these ports even though they are outside the
+    PC's port range, so claim_ports must leave them alone. Without it a pair
+    outside the range is moved into it at the module's next start.
+
+    `key` may also be an instance id ("scope#dwf"); an instance always HAS
+    ports saved (that is how it was added), so None is refused there."""
     data = load_local(root)
     entry = _local_entry(data, key)
     if cmd is None:
         if split_id(key)[1]:
             raise ValueError("an instance has no default ports to go back to")
-        entry.pop("cmd", None)
-        entry.pop("pub", None)
+        for k in ("cmd", "pub", "fixed"):
+            entry.pop(k, None)
     else:
         entry["cmd"], entry["pub"] = int(cmd), int(pub if pub is not None else cmd + 1)
+        if fixed:
+            entry["fixed"] = True
+        else:
+            entry.pop("fixed", None)
     save_local(data, root)
 
 
@@ -594,10 +614,17 @@ def add_remotes_from_server(instruments: dict, server_host: str, known_keys=(),
     instruments were nowhere in the office's list. An entry's host "" means
     "the scan server's own PC", i.e. `server_host`. One already listed at the
     same host and port (under any key) is skipped, never duplicated. Written
-    in ONE save, so the launcher's rescan sees them all at once."""
+    in ONE save, so the launcher's rescan sees them all at once.
+
+    An instrument already listed under the same host, key and name but on
+    OTHER ports has moved there (each PC chooses its own ports, see
+    claim_ports): its entry is UPDATED, not duplicated, and counts as added."""
     data = load_local(root)
     have = {(str(r.get("host", "")).lower(), int(r.get("cmd", 0) or 0))
             for r in data["remote"] if isinstance(r, dict)}
+    named = {(str(r.get("host", "")).lower(), str(r.get("key", "")), str(r.get("name", ""))): r
+             for r in data["remote"] if isinstance(r, dict)}
+    moved = False
     added, skipped = [], []
     for slug, e in sorted((instruments or {}).items()):
         if not isinstance(e, dict) or "cmd" not in e:
@@ -619,13 +646,22 @@ def add_remotes_from_server(instruments: dict, server_host: str, known_keys=(),
         if (host.lower(), cmd) in have:
             skipped.append(f"{slug}: already in the list ({host}:{cmd})")
             continue
+        name = str(e.get("name") or slug)
+        old = named.get((host.lower(), key, name))
+        if old is not None:                      # the same instrument, moved
+            have.discard((host.lower(), int(old.get("cmd", 0) or 0)))
+            have.add((host.lower(), cmd))
+            old["cmd"], old["pub"] = cmd, pub
+            moved = True
+            added.append(remote_id(key, host, cmd))
+            continue
         have.add((host.lower(), cmd))
         data["remote"].append({
             "host": host, "cmd": cmd, "pub": pub, "key": key,
-            "name": str(e.get("name") or slug),
+            "name": name,
             "description": f"on {where or host} (from its scan server)"})
         added.append(remote_id(key, host, cmd))
-    if added:
+    if added or moved:
         save_local(data, root)
     return added, skipped
 
@@ -763,18 +799,18 @@ def remove_instance(id: str, root: Path | None = None) -> bool:
     return True
 
 
-def free_ports_after(modules: list[ModuleSpec], cmd: int) -> tuple[int, int]:
-    """A port pair for a new instance: the first cmd+2n / cmd+2n+1 above the
-    module's own ports that no module on THIS PC uses (instances included;
-    remote services listen elsewhere and do not count)."""
-    used = {p for m in modules
-            if not m.remote or m.host.lower() in _LOCAL_HOSTS for p in (m.cmd, m.pub)}
-    c = int(cmd) + 2
-    while c + 1 <= 65535:
-        if c not in used and c + 1 not in used:
-            return c, c + 1
-        c += 2
-    raise ValueError("no free port pair above that port")
+def free_port_pair(modules: list[ModuleSpec], root: Path | None = None
+                   ) -> tuple[int, int]:
+    """A port pair for something new on this PC (an instance): the first pair
+    inside this PC's port range that no module here has claimed, that is not
+    a coordinator's, and -- if there is still a choice -- that is not where an
+    unclaimed module would listen either. Above the range only when it is full.
+    Remote services listen elsewhere and do not count."""
+    lo, hi = port_range(root)
+    held = _held_ports(modules)
+    waiting = {p for m in modules if _is_here(m) and not _holds(m) for p in (m.cmd, m.pub)}
+    got = _first_free(held | waiting, lo, hi) or _first_free(held, lo, hi)
+    return got or _first_free(held | waiting, hi + 1, 65535)
 
 
 def _local_entry(data: dict, id: str) -> dict:
@@ -813,6 +849,7 @@ def _instance_spec(base: ModuleSpec, item) -> tuple[ModuleSpec | None, str]:
         cmd=cmd, pub=pub, default_cmd=cmd, default_pub=pub,
         real=bool(item.get("real", False)),
         address=str(item.get("address", "") or "").strip() if base.address_arg else "",
+        ports_claimed=True, ports_fixed=bool(item.get("fixed", False)),
         instance=name, extra_args=args, config=str(item.get("config", "") or "").strip(),
         start_after=list(base.start_after), tags=list(base.tags),
     ), ""
@@ -833,8 +870,11 @@ def discover(root: Path | None = None) -> Discovery:
             if "cmd" in over:
                 m.cmd = int(over["cmd"])
                 m.pub = int(over.get("pub", m.cmd + 1))
+                m.ports_claimed = True
+                m.ports_fixed = bool(over.get("fixed", False))
         except (TypeError, ValueError):
-            problems.append(f"{LOCAL_FILE}: bad port override for {m.key}; using defaults")
+            problems.append(f"{LOCAL_FILE}: bad port override for {m.key}; "
+                            "choosing them automatically")
             m.cmd, m.pub = m.default_cmd, m.default_pub
         m.real = bool(over.get("real", False))
         m.address = str(over.get("address", "") or "").strip() if m.address_arg else ""
@@ -888,6 +928,8 @@ def discover(root: Path | None = None) -> Discovery:
                      key=lambda m: (m.order, base_name[m.key], m.instance.lower()))
     modules += sorted(remote, key=lambda m: (m.order, m.name.lower(), m.id))
     _assign_slugs(modules)
+    lo, hi = port_range(data=settings)
+    problems += _place_unclaimed(modules, lo, hi)
     problems += port_conflicts(modules)
     return Discovery(modules=modules, problems=problems, root=root)
 
@@ -935,6 +977,211 @@ def port_conflicts(modules: list[ModuleSpec]) -> list[str]:
             else:
                 used[slot] = m.id
     return out
+
+
+# ----------------------------------------------------- which ports, per PC
+#
+# Why this exists (Lukas, 2026-12-08). Every module.toml carries DEFAULT ports,
+# unique across the whole catalogue (clMag 5555, smb 5557, ...), so with ~60
+# modules the defaults run from 5551 up to ~5680. The lab network opens only
+# 5550-5600 between the office and the lab PCs, and the MO spectrometer's
+# modules happened to have defaults above 5600: nobody outside could reach
+# them. A PC never runs 60 modules, though -- a few, so a PC can hand out its
+# OWN ports from a small range:
+#
+# * the range is a per-PC setting (suite_local.json "settings.port_range",
+#   default 5550-5600: what the lab network lets through);
+# * a module gets its ports the first time it is STARTED on this PC
+#   (claim_ports, called by the launcher) and keeps them from then on
+#   (written to suite_local.json like a port change in the Ports dialog);
+# * it takes its module.toml default when that is inside the range and free --
+#   so a PC that ran clMag on 5555 yesterday still does today -- and else the
+#   first free pair, preferring pairs that are nobody's default; until then it
+#   is looked for on its default (where a service started by hand listens);
+# * a module that has not been started yet holds nothing: on a PC with every
+#   module checked out (a developer's) the defaults of unused modules do not
+#   use up the range;
+# * a coordinator (the scan server) always listens on its own default: that is
+#   the address other PCs type to watch it, and it is how they learn where the
+#   instruments listen (its status lists them, ports included).
+#
+# Other PCs therefore must not ASSUME a module's port from its key; they read
+# it from the scan server ("Add to my instruments") or are told it.
+
+#: The ports this PC gives its modules when nobody chose any: what the lab
+#: network opens between the office and the lab subnet (memory: TCP 5550-5600).
+DEFAULT_PORT_RANGE = (5550, 5600)
+PORT_RANGE_SETTING = "port_range"
+
+
+def _parse_range(value) -> tuple[int, int] | None:
+    """"5550-5600" or [5550, 5600] -> (5550, 5600); anything else -> None."""
+    try:
+        if isinstance(value, str):
+            a, b = value.replace(" ", "").split("-", 1)
+        else:
+            a, b = value
+        lo, hi = int(a), int(b)
+    except (TypeError, ValueError):
+        return None
+    if not 1024 <= lo < hi <= 65535:
+        return None
+    return lo, hi
+
+
+def port_range(root: Path | None = None, data: dict | None = None) -> tuple[int, int]:
+    """(lo, hi), both inclusive: the ports this PC gives its modules."""
+    if data is None:
+        data = load_local(root)
+    settings = data.get("settings") if isinstance(data, dict) else None
+    value = settings.get(PORT_RANGE_SETTING) if isinstance(settings, dict) else None
+    return _parse_range(value) or DEFAULT_PORT_RANGE
+
+
+def set_port_range(lo: int | None, hi: int | None = None,
+                   root: Path | None = None) -> None:
+    """Change this PC's port range; None = back to DEFAULT_PORT_RANGE. Modules
+    already started keep their ports, unless they are now OUTSIDE the range:
+    those move at their next start (claim_ports)."""
+    if lo is None:
+        set_setting(PORT_RANGE_SETTING, None, root)
+        return
+    got = _parse_range((lo, hi))
+    if got is None:
+        raise ValueError(f"not a port range: {lo}-{hi} (1024..65535, low < high)")
+    set_setting(PORT_RANGE_SETTING, f"{got[0]}-{got[1]}", root)
+
+
+def _is_here(m: ModuleSpec) -> bool:
+    """Listens on THIS PC (a local module, or a remote entry pointing here)."""
+    return not m.remote or m.host.lower() in _LOCAL_HOSTS
+
+
+def _reserved(m: ModuleSpec) -> bool:
+    """A coordinator keeps its module.toml ports unless a person changed them."""
+    return not m.remote and not m.instance and not m.is_instrument
+
+
+def _holds(m: ModuleSpec) -> bool:
+    """Its ports are taken for good: chosen on this PC, a coordinator's, or a
+    remote entry that points at this PC."""
+    return m.remote or m.ports_claimed or _reserved(m)
+
+
+def _held_ports(modules: list[ModuleSpec], skip: ModuleSpec | None = None) -> set[int]:
+    return {p for m in modules if m is not skip and _is_here(m) and _holds(m)
+            for p in (m.cmd, m.pub)}
+
+
+def _in_range(pair: tuple[int, int], lo: int, hi: int) -> bool:
+    return all(lo <= p <= hi for p in pair)
+
+
+def _first_free(taken: set[int], lo: int, hi: int) -> tuple[int, int] | None:
+    """The lowest (c, c+1) with lo <= c and c+1 <= hi, neither taken."""
+    c = lo
+    while c + 1 <= hi:
+        if c not in taken and c + 1 not in taken:
+            return c, c + 1
+        c += 1
+    return None
+
+
+def _place_unclaimed(modules: list[ModuleSpec], lo: int, hi: int) -> list[str]:
+    """Where each module that has NOT been started on this PC yet listens now.
+
+    Its module.toml default -- that is where a service started by hand (or by
+    a test) without port flags listens, so that is where the launcher and the
+    suite must look for it. Only when a module that HOLDS its ports sits there
+    (or a waiting module placed before it, e.g. two packs with one default) is
+    it put on the first free pair of the range instead. Nothing is saved:
+    claim_ports decides for good, at the module's first start, and that is
+    also when a default outside the range is moved into it."""
+    taken = _held_ports(modules)
+    for m in modules:
+        if _holds(m):
+            continue
+        own = (m.default_cmd, m.default_pub)
+        got = (own if not taken & set(own) else
+               _first_free(taken, lo, hi) or _first_free(taken, hi + 1, 65535))
+        m.cmd, m.pub = got
+        taken |= set(got)
+    return []
+
+
+def claim_ports(ids, running=(), root: Path | None = None) -> list[str]:
+    """Give the modules `ids` their ports on this PC FOR GOOD, right before the
+    launcher starts them. Returns one line per module whose ports changed
+    (for the log); [] when nothing moved.
+
+    `running` = ids of modules that are up right now (the launcher knows from
+    its probes). Their ports are never handed to anyone else, and an unclaimed
+    one is claimed where it runs -- it is listening there, so that is its port.
+
+    Per module (a coordinator and a remote entry are skipped):
+    * claimed and inside the range (or deliberately outside, `fixed`) -> kept;
+    * otherwise its forecast ports if they are inside the range and not held
+      by anyone; else the first free pair in the range that is nobody's
+      default, then any free pair in the range (an unclaimed module's default
+      is only a wish); if the range is full, its own default if free, else
+      the first free pair above the range -- with a line saying so.
+    Saved in ONE write, so a second process never sees half of it.
+    """
+    root = Path(root or default_root())
+    found = discover(root)
+    lo, hi = port_range(root)
+    data = load_local(root)
+    mods = found.modules
+    by_id = {m.id: m for m in mods}
+    run = {i for i in running if i in by_id}
+    notes: list[str] = []
+    changed = False
+
+    def pin(m: ModuleSpec, pair: tuple[int, int]) -> None:
+        nonlocal changed
+        entry = _local_entry(data, m.id)
+        entry["cmd"], entry["pub"] = pair
+        entry.pop("fixed", None)
+        m.cmd, m.pub = pair
+        m.ports_claimed, m.ports_fixed = True, False
+        changed = True
+
+    # 1. a module that is up keeps the ports it is up on
+    for i in sorted(run):
+        m = by_id[i]
+        if not m.remote and not _holds(m):
+            pin(m, (m.cmd, m.pub))
+
+    # 2. the ones about to start
+    for i in ids:
+        m = by_id.get(i)
+        if m is None or m.remote or _reserved(m) or i in run:
+            continue
+        here = (m.cmd, m.pub)
+        if m.ports_claimed and (_in_range(here, lo, hi) or m.ports_fixed):
+            continue
+        held = _held_ports(mods, skip=m)      # includes everything up (pinned in 1.)
+        # where the modules not started yet would listen, and their defaults:
+        # avoided while the range has room, given away only when it has not
+        wishes = {p for o in mods if o is not m and _is_here(o) and not _holds(o)
+                  for p in (o.default_cmd, o.default_pub, o.cmd, o.pub)}
+        if not m.ports_claimed and _in_range(here, lo, hi) and not held & set(here):
+            pair = here
+        else:
+            own = (m.default_cmd, m.default_pub)
+            pair = _first_free(held | wishes, lo, hi) or _first_free(held, lo, hi)
+            if pair is None:
+                pair = (own if not held & set(own) else None) or _first_free(held, hi + 1, 65535)
+                notes.append(f"{m.id}: this PC's port range {lo}-{hi} is full; "
+                             f"it gets {pair[0]}/{pair[1]} (widen the range to keep "
+                             "every module reachable from other PCs)")
+        if pair != here:
+            notes.append(f"{m.id}: ports {here[0]}/{here[1]} -> {pair[0]}/{pair[1]} "
+                         f"(this PC's range is {lo}-{hi})")
+        pin(m, pair)
+    if changed:
+        save_local(data, root)
+    return notes
 
 
 def start_order(modules: list[ModuleSpec]) -> list[ModuleSpec]:

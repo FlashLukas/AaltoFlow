@@ -1061,7 +1061,8 @@ class Suite(QtWidgets.QMainWindow):
             self.log(f"could not add the instruments of {where}: {exc}")
             return []
         if added:
-            self.log(f"added {len(added)} instrument(s) of {where} to this PC's list: "
+            self.log(f"added (or moved to their new ports) {len(added)} instrument(s) "
+                     f"of {where} in this PC's list: "
                      f"{', '.join(added)}")
         for line in skipped:
             self.log(f"  not added: {line}")

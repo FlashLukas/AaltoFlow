@@ -18,11 +18,12 @@ manuals in docs/ -- so a lab PC fetches a few MB instead of the whole history
 of every module. ``git pull`` keeps working as before and updates exactly
 the folders that are there.
 
-Ports stay right: each module's ports are in its module.toml AND in the
-top-level catalog.json, which every slim copy has. A module added later comes
-with the same default ports it has on every other PC, so an office PC still
-finds the lab PC's hf2 on 5569. (tools/new_module.py and make_catalog.py read
-the catalog for that reason; see there.)
+Ports: each module's DEFAULT ports are in its module.toml AND in the
+top-level catalog.json, which every slim copy has (tools/new_module.py and
+make_catalog.py read the catalog, so a new module's default never repeats one
+left out of this copy). Where a module really listens is chosen by each PC at
+its first start, from the PC's port range (modules.claim_ports): another PC
+learns it from the scan server, not from the default.
 
 The logic is here so Mission Control (Add module > "From this repository")
 and tools/pick_modules.py do the same thing. It only runs git; it never

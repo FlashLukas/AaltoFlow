@@ -44,8 +44,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .modules import (CATEGORIES, MANIFEST, MODULES_DIR, PRODUCT, ManifestError,
-                      ModuleSpec, discover, discover_local, module_home,
-                      parse_manifest, rel_to_root, set_ports)
+                      ModuleSpec, discover_local, module_home,
+                      parse_manifest, rel_to_root)
 
 CATALOG_FILE = "catalog.json"
 CATALOG_FORMAT = "aaltoflow-catalog/1"
@@ -280,8 +280,6 @@ class InstallPlan:
     target: Path                       # <root>/modules/<category>/<same folder name>
     action: str                        # "new" | "update" | "conflict" | "same"
     reason: str = ""
-    #: ports to give it on THIS PC when its defaults are taken (None = keep)
-    ports: tuple[int, int] | None = None
     notes: list[str] = field(default_factory=list)
     #: the SAME module already installed somewhere else on this PC (the flat
     #: <root>/<folder> of the layout before 2026-09-27, or an older category):
@@ -294,24 +292,11 @@ class InstallPlan:
         return self.action in ("new", "update")
 
 
-def _next_free(used: set[int]) -> tuple[int, int]:
-    """The first pair 5555 + 2n with both ports free (the suite's port scheme)."""
-    n = 0
-    while True:
-        cmd = 5555 + 2 * n
-        if cmd not in used and cmd + 1 not in used:
-            return cmd, cmd + 1
-        n += 1
-
-
 def plan_install(specs: list[ModuleSpec], root: Path) -> list[InstallPlan]:
     """What installing each module into `root` would do. Changes nothing."""
     root = Path(root)
     installed, _ = discover_local(root)
     by_key = {m.key: m for m in installed}
-    # ports in use on THIS PC: every local module's EFFECTIVE ports (with this
-    # PC's overrides) -- and remote ones do not matter, they listen elsewhere
-    used = {p for m in discover(root).modules if not m.remote for p in (m.cmd, m.pub)}
     plans = []
     for spec in specs:
         # Modules are sorted by what they are for: modules/<category>/<folder>.
@@ -362,12 +347,8 @@ def plan_install(specs: list[ModuleSpec], root: Path) -> list[InstallPlan]:
                     plan.notes.append(f"an old copy is still in {legacy.name} (the layout "
                                       "before modules/); tools/migrate_layout.py tidies it up")
         if plan.action == "new":
-            if spec.default_cmd in used or spec.default_pub in used:
-                plan.ports = _next_free(used)
-                plan.notes.append(f"its ports {spec.default_cmd}/{spec.default_pub} are "
-                                  f"taken here; it will use {plan.ports[0]}/{plan.ports[1]}")
-            got = plan.ports or (spec.default_cmd, spec.default_pub)
-            used.update(got)                     # the next new one must not take them
+            # no ports are chosen here: this PC gives the module free ports from
+            # its own range the first time it is started (modules.claim_ports)
             plan.reason = plan.reason or "new on this PC"
         plans.append(plan)
     return plans
@@ -434,9 +415,6 @@ def install(plan: InstallPlan, root: Path, wheels: Path | None = None) -> list[s
     log.insert(0, f"{plan.spec.key}: {copied} files copied into {rel_to_root(root, dst)}"
                   + (f", {kept} of your files kept" if kept else ""))
     log[0:0] = moved
-    if plan.ports:
-        set_ports(plan.spec.key, plan.ports[0], plan.ports[1], root)
-        log.append(f"{plan.spec.key}: ports {plan.ports[0]}/{plan.ports[1]} on this PC")
     if wheels is not None and wheels.is_dir():
         house = root / WHEELHOUSE
         house.mkdir(exist_ok=True)

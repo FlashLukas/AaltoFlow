@@ -27,9 +27,14 @@ remembered after the service stops, marked "last seen".
   or **Open another** window. "Open all GUIs" and the profiles bring an open GUI
   to the front without asking, and the Measurement suite / Data viewer /
   Catalogue buttons do the same for their single window.
-- **Ports**: change the module's command/status ports on this PC. The service
-  gets them on its next start; scan-core and other modules (the camera finds kim
-  this way) follow. Clashes are refused.
+- **Ports**: normally automatic. The first time a module is started here it
+  gets a free pair from this PC's port range (`settings.port_range` in
+  `suite_local.json`, default 5550-5600; its module.toml default when that is
+  inside the range and free) and keeps it; until then the card says
+  "(automatic)". The Ports button sets them by hand (a pair outside the range is
+  kept as typed) or back to **Automatic**. The service gets them on its next
+  start; scan-core and other modules (the camera finds kim this way) follow.
+  Clashes are refused.
 - Status dot: green = running and started here, amber = up but started
   elsewhere (or a reachable remote service), grey = down.
 - **Order**: the small up/down arrows on the left of a card move it, so the
@@ -54,7 +59,7 @@ copy:
 - a **name** (letters, digits, `_`), e.g. `dwf`. Its parameters in the
   measurement suite become `scope_dwf.*`, next to the module's own `scope.*`,
   so both can be used in one scan;
-- its own **ports** (the first free pair above the module's is suggested;
+- its own **ports** (the first free pair in this PC's port range is suggested;
   clashes are refused);
 - **extra arguments** for its service, e.g. `--driver dwf`;
 - optionally its own **settings file** (passed as `--config`; relative to the

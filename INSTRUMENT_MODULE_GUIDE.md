@@ -266,8 +266,14 @@ Rule: instrument *n* (0-based) uses `cmd = 5555 + 2n`, `pub = cmd + 1`. Since
 2026-09-15 a module's ports are declared in its `module.toml` (section 11) and
 checked for clashes by `tools/check_modules.py`; `tools/new_module.py` picks the
 next free pair for you. Keep `DEFAULT_CMD_PORT` / `DEFAULT_PUB_PORT` in
-`protocol.py` equal to them (they are what a hand-started service uses), and
-remember the launcher can override both per PC.
+`protocol.py` equal to them (they are what a hand-started service uses).
+
+These are DEFAULTS (since 2026-12-08, developer notes gotcha #53): each PC
+gives its modules ports from its own range (default 5550-5600, what the lab
+network lets through) the first time the launcher starts them, and keeps them.
+A free in-range default is kept. Never hard-code another module's port: read it
+from discovery (`suite_common.discover`) or from `AALTOFLOW_ENDPOINTS`, which
+the launcher sets for everything it starts.
 
 ### Service structure (`service.py`)
 
@@ -1432,8 +1438,8 @@ module's Python), so it installs with NO internet -- a GUI module is ~250 MB,
 mostly PySide6. On the target: Mission Control > **Add module…** > From module
 pack (or From folder), filter by "What do you need?", Install. What it does is
 `suite_common.catalog`: new / update / conflict per module; an update keeps the
-rig's `*.ini`, `*calibration*.json` and `Calibrations\`; a new module whose
-default ports are taken gets the next free pair on that PC; the `.venv` is built
+rig's `*.ini`, `*calibration*.json` and `Calibrations\`; a new module gets its
+ports on that PC the first time it is started (from the PC's port range); the `.venv` is built
 with `uv sync` (online) or from `<root>\wheelhouse\` (offline, `--no-index`).
 A module must therefore stand alone: no path dependencies on sibling folders.
 

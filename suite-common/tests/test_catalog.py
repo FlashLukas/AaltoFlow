@@ -153,7 +153,7 @@ def test_plan_new_update_and_conflicts(root, tmp_path):
     make_module(shop, "hf2-control", "other", 5611)         # folder holds another key
     with K.ModuleSource(shop) as src:
         plans = {p.spec.dir.name: p for p in K.plan_install(src.modules, root)}
-    assert plans["pm-control"].action == "new" and plans["pm-control"].ports is None
+    assert plans["pm-control"].action == "new"
     assert plans["kim-control"].action == "update"
     assert "kept" in plans["kim-control"].reason
     assert plans["lockin-control"].action == "conflict"
@@ -163,18 +163,20 @@ def test_plan_new_update_and_conflicts(root, tmp_path):
         assert K.plan_install(src.modules, root)[0].action == "same"
 
 
-def test_a_new_module_whose_ports_are_taken_gets_free_ones(root, tmp_path):
+def test_a_new_module_whose_ports_are_taken_still_gets_its_own(root, tmp_path):
+    """Installing chooses no ports any more: the PC places a module whose
+    default is taken on free ports, and claims them when it first starts."""
     shop = tmp_path / "shop"
     make_module(shop, "a-control", "a", 5567)               # kim's ports
     make_module(shop, "b-control", "b", 5569)               # hf2's ports
     with K.ModuleSource(shop) as src:
-        plans = K.plan_install(src.modules, root)
-        assert [p.ports for p in plans] == [(5555, 5556), (5557, 5558)]   # and distinct
-        for p in plans:
+        for p in K.plan_install(src.modules, root):
             K.install(p, root)
+    assert "cmd" not in (M.load_local(root)["modules"].get("a") or {})
     found = M.discover(root)
-    assert (found.by_key("a").cmd, found.by_key("b").cmd) == (5555, 5557)
     assert M.port_conflicts(found.modules) == []
+    ports = {m.key: (m.cmd, m.pub) for m in found.modules}
+    assert len(set(ports.values())) == len(ports)           # all distinct
 
 
 def test_install_copies_code_and_keeps_the_rigs_files(root, tmp_path):
