@@ -42,7 +42,9 @@ from aaltoview.apps.widgets import DimRow  # noqa: F401  (one row widget, shared
 # The map's image item and its "drawing" choices come from AaltoView too (one
 # copy, tested there and here): MapImage combines a block of points into one
 # screen pixel by their mean, max or min. See _build_drawing_combo.
-from aaltoview.apps.viewer import MAP_REDUCE, MapImage
+# POINT_LIMIT / _dots: the measured points as dots, AaltoView's own rule
+# (7c5d776), shared so the suite's plot and the viewer look alike
+from aaltoview.apps.viewer import MAP_REDUCE, POINT_LIMIT, MapImage, _dots
 from scan_core import view as V
 from apps.theme import C
 
@@ -290,6 +292,16 @@ class DataView(QtWidgets.QWidget):
         self.cbar.setImageItem(self.img, insert_in=self.plot)
         self.cbar.sigLevelsChangeFinished.connect(self._bar_dragged)
         self.curve = self.plot.plot([], [], pen=pg.mkPen(C["accent"], width=2))
+        # The measured points as dots on a line plot, switched in the plot's
+        # own right-click menu, Plot Options > Points (Lukas 2026-12-08: the
+        # menu was ticked and showed no points -- pyqtgraph draws that menu
+        # but never acts on it). Same rule as AaltoView's 1-D plots: Points =
+        # dots on/off, Auto = no dots on a line longer than POINT_LIMIT.
+        ctrl = self.plot.ctrl
+        ctrl.pointsGroup.setChecked(True)
+        ctrl.autoPointsCheck.setChecked(True)
+        ctrl.pointsGroup.toggled.connect(lambda *_: self.refresh())
+        ctrl.autoPointsCheck.toggled.connect(lambda *_: self.refresh())
         # the cursor: a dashed crosshair on the map, a dot on a line plot
         pen = pg.mkPen(C["accent"], width=1, style=QtCore.Qt.DashLine)
         self.vline = pg.InfiniteLine(angle=90, pen=pen)
@@ -675,7 +687,7 @@ class DataView(QtWidgets.QWidget):
                 self.curve.setData([], [])
                 self._draw_seg_lines(xc, arr, *self._seg_lines)
             else:
-                self.curve.setData(xc, arr)
+                self.curve.setData(xc, arr, **_dots(C["accent"], self._dot_size(xc.size)))
             self.plot.setLabel("bottom", self._axis_label(red.x))
             unit = red.data.attrs.get("units", "")
             self.plot.setLabel("left", f"{self.det_combo.currentText()} [{unit}]".strip())
@@ -1086,6 +1098,7 @@ class DataView(QtWidgets.QWidget):
         while len(self._seg_curves) < n:
             self._seg_curves.append(self.plot.plot([], []))
         y = np.asarray(arr, dtype=float)
+        size = self._dot_size(y.size)
         for k in range(n):
             idx = np.flatnonzero(seg == k)
             if k > 0 and idx.size and info[k].get("joined") and idx[0] > 0:
@@ -1093,9 +1106,19 @@ class DataView(QtWidgets.QWidget):
             col = C[self.SEG_COLOURS[k % len(self.SEG_COLOURS)]]
             c = self._seg_curves[k]
             c.setPen(pg.mkPen(col, width=2))
-            c.setData(xc[idx], y[idx])
+            c.setData(xc[idx], y[idx], **_dots(col, size))
             c.setVisible(True)
             self._legend.addItem(c, segment_name(info, k))
+
+    def _dot_size(self, n: int) -> int:
+        """Dot size for a line of n points, from the right-click menu's
+        Points / Auto (0 = no dots)."""
+        ctrl = self.plot.ctrl
+        if not ctrl.pointsGroup.isChecked():
+            return 0
+        if ctrl.autoPointsCheck.isChecked() and n > POINT_LIMIT:
+            return 0
+        return 5
 
     @staticmethod
     def _monotonic(c: np.ndarray) -> bool:
