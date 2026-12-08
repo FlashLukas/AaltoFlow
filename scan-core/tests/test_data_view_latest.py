@@ -111,3 +111,27 @@ def test_the_choice_travels_in_the_view_state():
     w = _view(_cube(done=50))
     w.apply_view_state(st)
     assert w.latest.isChecked() and w.x_combo.currentText() == "field"
+
+
+def test_latest_sweep_survives_a_new_scan_and_a_watched_servers_view():
+    """Lukas 2026-12-08: "latest sweep" ticked, a new scan started, and the
+    plot was a 2-D map until he toggled the box. A watched scan server sends
+    its own view (X/Y of its map, maybe no "latest" key at all) when its next
+    scan starts; while the box is ticked, it decides X and Y."""
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance()
+    v = _view(_cube(20))
+    try:
+        v.latest.setChecked(True)
+        for st in ({"detector": "sig", "x": "field", "y": "wl"},
+                   {"detector": "sig", "x": "field", "y": "wl", "latest": True}):
+            v.blank()
+            v.apply_view_state(st)             # arrives before the new data
+            v.set_dataset(_cube(3))
+            app.processEvents()
+            assert v.latest.isChecked()
+            xc, arr = _line(v)                 # a line, not the server's map
+            assert np.allclose(xc, FIELD)
+            assert v.y_combo.currentText() not in ("wl", "temperature")
+    finally:
+        v.close()

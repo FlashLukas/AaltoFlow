@@ -525,6 +525,13 @@ class DataView(QtWidgets.QWidget):
             self._fill(self.x_combo, dims, keep=x_keep or dx)
             self._fill(self.y_combo, [NONE_TEXT] + dims, keep=y_keep or (dy or NONE_TEXT))
 
+        if self.latest.isChecked():
+            # while "latest sweep" is ticked IT decides X and Y -- also when
+            # something else just set them: a watched scan server's view (its
+            # own map) or a new scan's first snapshot. Lukas 2026-12-08: the
+            # box stayed ticked and the plot came back as a 2-D map until he
+            # toggled it again.
+            self._latest_axes(da)
         want = [d for d in dims
                 if d not in (self.x_combo.currentText(), self.y_combo.currentText())]
         if ([r.dim for r in self._rows] == want
@@ -719,18 +726,8 @@ class DataView(QtWidgets.QWidget):
             self._before_latest.pop("detector", None)
             self._before_latest.pop("part", None)
             self._before_latest["latest"] = False
-            da = self._current_da()
-            if da is not None:
-                inner = da.dims[-1]
-                for combo, val in ((self.x_combo, inner), (self.y_combo, NONE_TEXT)):
-                    combo.blockSignals(True)
-                    combo.setCurrentText(val)
-                    combo.blockSignals(False)
-                # an up-and-down sweep is shown WHOLE: every run, one line each
-                if segments_of(self.ds, inner) is not None:
-                    self._seg_choice[inner] = "lines"
-                    self._seg_sig = None
-                self._rebuild_controls()
+            if self._current_da() is not None:
+                self._rebuild_controls()          # sets the axes (_latest_axes)
         # X and Y are decided by "latest sweep" while it is ticked
         for combo in (self.x_combo, self.y_combo):
             combo.setEnabled(not on)
@@ -739,6 +736,21 @@ class DataView(QtWidgets.QWidget):
             self.apply_view_state(back)
         self.refresh()
         self._user_changed()
+
+    def _latest_axes(self, da) -> None:
+        """X = the innermost dim (the sweep), Y = none. Only when they are
+        not so already: an up-and-down sweep is then shown WHOLE (every run,
+        one line each) -- set once, so the operator can still pick a run."""
+        inner = da.dims[-1]
+        if (self.x_combo.currentText(), self.y_combo.currentText()) == (inner, NONE_TEXT):
+            return
+        for combo, val in ((self.x_combo, inner), (self.y_combo, NONE_TEXT)):
+            combo.blockSignals(True)
+            combo.setCurrentText(val)
+            combo.blockSignals(False)
+        if segments_of(self.ds, inner) is not None:
+            self._seg_choice[inner] = "lines"
+            self._seg_sig = None
 
     def _hold_latest(self, da, x: str) -> None:
         """Hold every row at the point the scan is on (or, with no scan
