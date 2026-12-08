@@ -190,11 +190,15 @@ def server_entry(root: Path | None = None) -> dict:
 
 def claude_code_command(root: Path | None = None) -> str:
     """The command that adds the server to Claude Code (for every project of
-    this user: --scope user). Typed once in a terminal."""
+    this user: --scope user). Typed once in a terminal.
+
+    The server NAME comes before the -e options: -e takes any number of
+    values, so a name after it is read as one more KEY=value and the command
+    fails ("Invalid environment variable format: aaltoflow")."""
     e = server_entry(root)
     env = " ".join(f"-e {k}={_quote(v)}" for k, v in e["env"].items())
     parts = " ".join(_quote(x) for x in [e["command"], *e["args"]])
-    return f"claude mcp add --scope user {env} {SERVER_NAME} -- {parts}"
+    return f"claude mcp add --scope user {SERVER_NAME} {env} -- {parts}"
 
 
 def _quote(s: str) -> str:
