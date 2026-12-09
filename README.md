@@ -954,7 +954,7 @@ python tools/render_all.py clMag       # or just one
 | 33 | `sr7230-control` | `sr7230` | 5621/5622 | Ametek Signal Recovery 7230 DSP lock-in | simulation |
 | 34 | `k2450-control` | `k2450` | 5623/5624 | Keithley 2450 SourceMeter | simulation |
 | 35 | `shsg-control` | `shsg` | 5625/5626 | USB-TG44A tracking generator as a CW source, driven through the Signal Hound analyser service | **verified** |
-| 36 | `shsna-control` | `shsna` | 5627/5628 | Transmission |S21| with the Signal Hound analyser + USB-TG44A tracking generator, thru-normalised | **verified** |
+| 36 | `shsna-control` | `shsna` | 5627/5628 | Transmission \|S21\| with the Signal Hound analyser + USB-TG44A tracking generator, thru-normalised | **verified** |
 | 37 | `usb6001-control` | `usb6001` | 5629/5630 | NI USB-6001: analog inputs, two analog outputs, digital lines as inputs or outputs (set in the config, applied at start) | partly verified |
 | 38 | `afg-control` | `afg` | 5631/5632 | Tektronix AFG1062 two-channel function generator, CH2 can follow CH1 as a synchronous trigger | **verified** |
 | 39 | `scope-control` | `scope` | 5633/5634 | Two-channel oscilloscope (Siglent SDS1000CML+ / RS PRO RSDS1102CML+, or a Digilent Analog Discovery 2/3 with its W1/W2 generator and V+/V- supplies): averaged triggered traces in physical units, zero-phase filter, XY view | **verified** (Siglent and Analog Discovery 2) |
