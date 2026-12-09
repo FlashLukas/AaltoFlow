@@ -39,6 +39,30 @@ from sr830.net.protocol import DEFAULT_CMD_PORT, DEFAULT_PUB_PORT
 EXIT_HARDWARE_BUSY = 4
 
 
+def startup_config_path(arg, default_name):
+    """The .ini this service starts from -- the SAME rule in every module
+    (INSTRUMENT_MODULE_GUIDE.md, "The settings file"):
+
+      --config FILE   that file; a relative name means this module's folder
+                      (Mission Control passes an instance's own settings file)
+      no --config     <key>.ini in this module's folder, if there is one
+      otherwise       None: the built-in defaults
+
+    Before 2026-12-09 this service ignored the .ini next to it unless --config
+    was given, and Mission Control gives --config only to an instance -- so on
+    the lab PC the Signaloc never read the start values written in its .ini.
+    """
+    from pathlib import Path
+    here = Path(__file__).resolve().parents[1]
+    if arg:
+        path = Path(arg)
+        if not path.is_absolute() and not path.is_file():
+            path = here / path
+        return str(path)
+    default = here / default_name
+    return str(default) if default.is_file() else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="SR830 lock-in control service")
     ap.add_argument("--host", default="0.0.0.0", help="bind address (default: all interfaces)")
@@ -50,10 +74,14 @@ def main() -> int:
     ap.add_argument("--resource", default=None,
                     help="VISA resource of the real SR830, e.g. GPIB0::8::INSTR "
                          "(default: from config)")
-    ap.add_argument("--config", default=None, help="path to a .ini config to load")
+    ap.add_argument("--config", default=None, help="path to a .ini config (relative = this module's folder; "
+                         "default: sr830.ini there, if it exists)")
     args = ap.parse_args()
 
-    cfg = Config.load(args.config) if args.config else Config()
+    config = startup_config_path(args.config, "sr830.ini")
+    cfg = Config.load(config) if config else Config()
+    if config:
+        print(f"config: {config}")
 
     if args.real:
         from sr830.backends.visa_sr830 import VisaSR830

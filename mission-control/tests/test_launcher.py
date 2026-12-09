@@ -1108,6 +1108,41 @@ def test_add_an_instance_gives_it_a_card_of_its_own_and_remove_takes_it_away(env
     assert "instances" not in load_local(root)["modules"].get("lockin", {})
 
 
+def test_an_instance_can_be_given_a_settings_file_after_it_was_added(env):
+    """2026-12-09: Edit... on an instance card changes its extra arguments and
+    its settings file (before, only Add instance could name one)."""
+    mc, win, root, app = env
+    from suite_common import add_instance
+    add_instance("lockin", "t", 16160, 16161, args=["--driver", "a"], root=root)
+    win.rescan(force=True)
+    script = win.cards["lockin"].spec.dir / "scripts" / "run_service.py"
+    before = script.read_text()
+    script.write_text('ap.add_argument("--config")' + chr(10))   # the dialog reads the script
+    try:
+        card = win.cards["lockin#t"]
+        assert not card.btn_edit.isHidden()
+        assert win.cards["lockin"].btn_edit.isHidden()        # a plain module has none
+        dlg = mc.AddInstanceDialog(card.spec, win.found.modules, win, edit=card.spec)
+        assert dlg.name.text() == "t" and dlg.name.isReadOnly()
+        assert dlg.args.text() == "--driver a" and dlg.config.text() == ""
+        dlg.config.setText("lockin-t.ini")
+        dlg.args.setText("--real")                            # the launcher's own flag
+        dlg._ok()
+        assert dlg.added_id is None and "launcher" in dlg.error.text()
+        dlg.args.setText("--driver b")
+        dlg._ok()
+        assert dlg.added_id == "lockin#t"
+        win.rescan(force=True)
+        spec = win.cards["lockin#t"].spec
+        assert spec.extra_args == ["--driver", "b"] and spec.config == "lockin-t.ini"
+        assert (spec.cmd, spec.pub) == (16160, 16161)         # ports untouched
+        args = mc.service_args(spec)
+        assert args[args.index("--config") + 1].endswith("lockin-t.ini")
+    finally:
+        script.write_text(before)
+        assert win.cards["lockin#t"].remove_instance(confirm=False)
+
+
 def test_an_instance_follows_its_module_in_a_custom_card_order(env):
     mc, win, root, app = env
     old = mc.get_setting(mc.CARD_ORDER_SETTING, None, mc.ROOT)

@@ -104,6 +104,25 @@ def test_remove_instance(root):
     assert M.remove_instance("kim", root) is False            # never the module itself
 
 
+def test_update_instance_changes_arguments_and_settings_file(root):
+    """2026-12-09: the lab's Signaloc instance had been added without a
+    settings file, and nothing could give it one afterwards."""
+    iid = M.add_instance("kim", "b", 6100, args=["--driver", "x"], root=root)
+    assert M.update_instance(iid, config="kim-b.ini", root=root) is True
+    inst = M.discover(root).get(iid)
+    assert inst.config == "kim-b.ini" and inst.extra_args == ["--driver", "x"]
+    assert M.service_args(inst)[-4:-2] == ["--config", str(inst.dir / "kim-b.ini")]
+    assert M.update_instance(iid, args=[], root=root)                # args only
+    inst = M.discover(root).get(iid)
+    assert inst.extra_args == [] and inst.config == "kim-b.ini"
+    assert M.update_instance(iid, config="", root=root)              # back to kim.ini
+    assert "--config" not in M.service_args(M.discover(root).get(iid))
+    with pytest.raises(ValueError, match="launcher"):
+        M.update_instance(iid, args=["--real"], root=root)
+    assert M.update_instance("kim#nope", config="x.ini", root=root) is False
+    assert M.update_instance("kim", config="x.ini", root=root) is False   # not an instance
+
+
 def test_port_conflicts_across_instances_are_reported(root):
     M.set_ports("camera", 5563, 5564, root)                   # camera claimed its ports
     M.add_instance("kim", "b", 5563, root=root)               # ... and kim#b wants them

@@ -23,7 +23,7 @@ A local module can also run TWICE (or more) on this PC: "Add instance..." on
 its card (the + button, or right-click) adds a copy with its own name, ports
 and extra service arguments -- e.g. the scope module once for the Siglent and
 once with `--driver dwf` for an Analog Discovery. Each instance gets its own
-card (Service / Stop / GUI / Ports / Remove instance), its own place in the
+card (Service / Stop / GUI / Ports / Edit... / Remove instance), its own place in the
 profiles and its own parameter prefix in the measurement suite ("scope_dwf").
 
 Everything this PC chooses -- ports, real/sim, remote services, instances -- is saved in
@@ -62,7 +62,8 @@ from suite_common import (ENDPOINTS_ENV, PRODUCT, add_remote, default_root,
                           remove_remote, service_args, set_address, set_ports, set_real,
                           setup_name, start_order, title as suite_title)
 from suite_common import (RESERVED_ARGS, add_instance, args_text, claim_ports,
-                          free_port_pair, parse_args_text, port_range, remove_instance)
+                          free_port_pair, parse_args_text, port_range, remove_instance,
+                          split_id, update_instance)
 from suite_common.catalog import (DEFAULT_CATALOG_URL, CatalogError, InstallPlan,
                                   ModuleSource, asset_url, download, env_steps,
                                   fetch_catalog, install, module_version,
@@ -1025,12 +1026,19 @@ class AddInstanceDialog(QtWidgets.QDialog):
     Nothing here checks that the two copies open DIFFERENT instruments: the
     address lock does that when a real backend opens (hwlock, gotcha #37) --
     the second one is refused and its card says who holds the address.
+
+    With `edit` (an instance's spec) the same dialog EDITS that instance: its
+    extra arguments and its settings file (2026-12-09: before, a settings file
+    could only be named when the instance was added). The name stays; the
+    ports have their own button on the card.
     """
 
-    def __init__(self, base: ModuleSpec, modules: list[ModuleSpec], parent=None):
+    def __init__(self, base: ModuleSpec, modules: list[ModuleSpec], parent=None,
+                 edit: ModuleSpec | None = None):
         super().__init__(parent)
-        self.base, self.modules = base, list(modules)
-        self.setWindowTitle(f"Add an instance - {base.name}")
+        self.base, self.modules, self.edit = base, list(modules), edit
+        self.setWindowTitle(f"Edit instance - {edit.name}" if edit is not None
+                            else f"Add an instance - {base.name}")
         self.setMinimumWidth(480)
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit()
@@ -1054,16 +1062,28 @@ class AddInstanceDialog(QtWidgets.QDialog):
             self.config.setPlaceholderText("this module's service takes no --config")
             self.config.setEnabled(False)
         form.addRow("instance name", self.name)
-        form.addRow("command port (REQ/REP)", self.cmd)
-        form.addRow("status port (PUB/SUB)", self.pub)
+        if edit is None:
+            form.addRow("command port (REQ/REP)", self.cmd)
+            form.addRow("status port (PUB/SUB)", self.pub)
         form.addRow("extra arguments", self.args)
         form.addRow("settings file", self.config)
-        hint = QtWidgets.QLabel(
-            f"A second {base.name} service on this PC, with its own card, ports and "
-            f"real/sim switch. The extra arguments go to its service after the "
-            f"launcher's own ({', '.join(RESERVED_ARGS)} are set by the launcher). "
-            f"Two copies cannot open the same instrument: the second is refused its "
-            f"address. Saved on this PC only ({LOCAL_FILE}).")
+        if edit is not None:
+            self.name.setText(split_id(edit.id)[1] or edit.name)
+            self.name.setReadOnly(True)
+            self.args.setText(args_text(edit.extra_args))
+            self.config.setText(edit.config or "")
+            text = (f"Changes take effect at the next start of its service. An empty "
+                    f"settings file means the module's own {base.key}.ini (in its "
+                    f"folder, if there is one). The ports: the card's Ports button. "
+                    f"Saved on this PC only ({LOCAL_FILE}).")
+        else:
+            text = (f"A second {base.name} service on this PC, with its own card, ports and "
+                    f"real/sim switch. The extra arguments go to its service after the "
+                    f"launcher's own ({', '.join(RESERVED_ARGS)} are set by the launcher). "
+                    f"Without a settings file it reads the module's own {base.key}.ini. "
+                    f"Two copies cannot open the same instrument: the second is refused its "
+                    f"address. Saved on this PC only ({LOCAL_FILE}).")
+        hint = QtWidgets.QLabel(text)
         hint.setWordWrap(True); hint.setObjectName("meta")
         form.addRow(hint)
         self.error = QtWidgets.QLabel(""); self.error.setWordWrap(True)
@@ -1083,6 +1103,20 @@ class AddInstanceDialog(QtWidgets.QDialog):
             args = parse_args_text(self.args.text())
         except ValueError as exc:
             self.error.setText(str(exc))
+            return
+        if self.edit is not None:
+            try:
+                ok = update_instance(self.edit.id, args=args,
+                                     config=self.config.text().strip() if self.config_ok else None,
+                                     root=ROOT)
+            except ValueError as exc:
+                self.error.setText(str(exc))
+                return
+            if not ok:
+                self.error.setText(f"{self.edit.id} is no longer in this PC's list")
+                return
+            self.added_id = self.edit.id
+            self.accept()
             return
         if name and cmd != pub:
             # the same clash check as the Ports dialog, before anything is saved
@@ -2036,10 +2070,15 @@ class ModuleCard(QtWidgets.QFrame):
         self.btn_remove.setToolTip("Delete this remote service from the list "
                                    "(the service on the other PC is not touched)")
         self.btn_remove.clicked.connect(self.remove)
+        # an instance's arguments and settings file (2026-12-09)
+        self.btn_edit = QtWidgets.QPushButton("Edit…")
+        self.btn_edit.setToolTip("Change this instance's extra arguments and settings "
+                                 "file (.ini, passed as --config); used at the next start")
+        self.btn_edit.clicked.connect(self.edit_instance)
         self.btn_vars = QtWidgets.QPushButton("Variables")
         self.btn_vars.setCheckable(True)
         self.btn_vars.toggled.connect(self._toggle_vars)
-        for b in (self.btn_ports, self.btn_remove):
+        for b in (self.btn_ports, self.btn_edit, self.btn_remove):
             b.setFixedWidth(84)
             row.addWidget(b)
         row.addWidget(self.btn_instance)
@@ -2071,7 +2110,9 @@ class ModuleCard(QtWidgets.QFrame):
             return                      # pinned at the top: nothing to move
         menu = QtWidgets.QMenu(self)
         inst = menu.addAction("Add instance…") if self.can_add_instance else None
-        if inst is not None:
+        edit = (menu.addAction("Edit instance… (arguments, settings file)")
+                if self.spec.instance and self.spec.can_start else None)
+        if inst is not None or edit is not None:
             menu.addSeparator()
         top = menu.addAction("Move to top")
         bottom = menu.addAction("Move to bottom")
@@ -2085,6 +2126,8 @@ class ModuleCard(QtWidgets.QFrame):
         chosen = menu.exec(event.globalPos())
         if chosen is not None and chosen is inst:
             self.add_instance()
+        elif chosen is not None and chosen is edit:
+            self.edit_instance()
         elif chosen is hide:
             self.win.set_hidden(self.spec.id, not hidden)
         elif chosen is top:
@@ -2151,6 +2194,7 @@ class ModuleCard(QtWidgets.QFrame):
         for b in (self.btn_service, self.btn_stop, self.btn_restart, self.btn_ports):
             b.setVisible(not spec.remote)
         self.btn_remove.setVisible(spec.remote or bool(spec.instance))
+        self.btn_edit.setVisible(bool(spec.instance) and spec.can_start)
         if spec.instance:
             self.btn_remove.setToolTip("Remove this instance from this PC's list "
                                        "(the module itself and its card stay)")
@@ -2455,6 +2499,18 @@ class ModuleCard(QtWidgets.QFrame):
         dlg = AddInstanceDialog(self.spec, self.win.found.modules, self)
         if dlg.exec() == QtWidgets.QDialog.Accepted and dlg.added_id:
             self.win.log(f"added instance {dlg.added_id}")
+            self.win.rescan(force=True)
+        return dlg
+
+    def edit_instance(self) -> "AddInstanceDialog | None":
+        """Change this instance's extra arguments or settings file. Saved at
+        once; it takes effect at the next start of its service."""
+        if not (self.spec.instance and self.spec.can_start):
+            return None
+        dlg = AddInstanceDialog(self.spec, self.win.found.modules, self, edit=self.spec)
+        if dlg.exec() == QtWidgets.QDialog.Accepted and dlg.added_id:
+            self.win.log(f"edited instance {dlg.added_id}"
+                         + (" -- restart its service to use it" if self.owns_service else ""))
             self.win.rescan(force=True)
         return dlg
 

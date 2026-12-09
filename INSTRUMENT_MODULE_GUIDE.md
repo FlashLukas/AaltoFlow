@@ -178,6 +178,34 @@ helper that handles `bool` / `int` / `float` / `str`. **The `bool` case matters*
 `"False"` is truthy as a bare string, so cast it as
 `raw.strip().lower() in ("1","true","yes","on")`.
 
+### The settings file -- which .ini a service starts from (2026-12-09)
+
+ONE rule in every `scripts/run_service.py`:
+
+| how the service is started | the .ini it loads |
+|---|---|
+| `--config FILE` | that file; a **relative** name means the module's folder |
+| no `--config` | `<key>.ini` in the module's folder, **if it exists** |
+| neither | none: the dataclass defaults |
+
+Copy `startup_config_path(arg, "<key>.ini")` from an existing script (or use a
+`load_startup_config` in `config.py`, as kim does), and print the file it loaded.
+Why it is a rule: Mission Control passes `--config` only to an **instance** that
+names a settings file. A plain module is started without one, so a script that
+ignores the `.ini` next to it silently runs on its defaults. The Signaloc did
+exactly that on the lab PC: its service writes gain, time constant and
+reference from the `.ini` at every start, and it wrote nothing because it
+never read the file. `tools/check_modules.py` checks that the service script
+(or the package's `config.py`) names `<key>.ini`.
+
+Two consequences to keep in mind:
+- The start values live in the `.ini` **on the service's PC**. A GUI on another
+  PC changes the running instrument with Apply (`set_config`), and that lasts
+  until the next start. Its "Save config" writes a file on the GUI's own PC.
+- An instance without its own settings file reads the base module's `<key>.ini`.
+  Give each instance its own file when they must differ (Mission Control's
+  instance card, Edit...). `.ini` files are per PC and never committed.
+
 ---
 
 ## 5. The brain (Generator / Controller)

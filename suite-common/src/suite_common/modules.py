@@ -799,6 +799,35 @@ def remove_instance(id: str, root: Path | None = None) -> bool:
     return True
 
 
+def update_instance(id: str, args=None, config: str | None = None,
+                    root: Path | None = None) -> bool:
+    """Change an instance's extra arguments and/or its settings file (None =
+    leave it; config "" = none, i.e. the module's own <key>.ini). The name and
+    the ports are not changed here (the ports have their own dialog). Returns
+    False if there was no instance with this id.
+
+    Why (2026-12-09): the settings file could only be named when an instance
+    was ADDED, so the lab's Signaloc instance -- added without one -- could
+    not be given its .ini from the launcher."""
+    key, name = split_id(id)
+    if not name:
+        return False
+    data = load_local(root)
+    item = next((i for i in _instances(data["modules"].get(key))
+                 if isinstance(i, dict) and i.get("name") == name), None)
+    if item is None:
+        return False
+    if args is not None:
+        item["args"] = check_instance_args(args)
+    if config is not None:
+        if str(config).strip():
+            item["config"] = str(config).strip()
+        else:
+            item.pop("config", None)
+    save_local(data, root)
+    return True
+
+
 def free_port_pair(modules: list[ModuleSpec], root: Path | None = None
                    ) -> tuple[int, int]:
     """A port pair for something new on this PC (an instance): the first pair

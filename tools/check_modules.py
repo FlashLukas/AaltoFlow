@@ -38,6 +38,8 @@ Static checks, per module:
     (docs/DEVELOPER_NOTES.md, "one address, one service")
   * icon.svg exists and is well-formed XML
   * run_service.py accepts --cmd-port, --pub-port and --real
+  * run_service.py (or the package's config.py) names <key>.ini: the .ini it
+    loads without --config (INSTRUMENT_MODULE_GUIDE.md section 4)
   * run_gui.py (if any) accepts --connect, --cmd-port and --pub-port
   * a declared [hardware] probe (module.toml) exists -- else the manifest does
     not parse -- and prints ONE valid JSON line {"devices": [...], "note": ...}
@@ -473,6 +475,28 @@ def package_dir(d: Path) -> Path | None:
         return None
     pkgs = sorted(p for p in src.iterdir() if (p / "__init__.py").is_file())
     return pkgs[0] if len(pkgs) == 1 else None
+
+
+def ini_check(rep: Report, m):
+    """The settings-file rule (INSTRUMENT_MODULE_GUIDE.md section 4, "The
+    settings file"): without --config a service loads <key>.ini from its
+    module folder. A plain text search -- the script, or the package's
+    config.py where a load_startup_config lives (kim, agilis, kim001), must
+    name "<key>.ini". Found missing in 22 modules on 2026-12-09: the Signaloc
+    never read the start values written in its .ini."""
+    if m.suite_project:
+        return
+    name = f"{m.key}.ini"
+    texts = []
+    for f in [m.dir / m.service] + ([package_dir(m.dir) / "config.py"] if package_dir(m.dir) else []):
+        try:
+            texts.append(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+    ok = any(f'"{name}"' in t for t in texts)
+    rep.add(m.key, f"service loads {name} without --config", "PASS" if ok else "FAIL",
+            "" if ok else f"{m.service} never names \"{name}\": a plain (non-instance) "
+                          "start ignores the .ini in the module folder")
 
 
 def control_check(rep: Report, m):
@@ -1259,6 +1283,7 @@ def main(argv=None) -> int:
                 rep.add(m.key, "icon.svg well-formed", "FAIL", str(exc))
         hwlock_check(rep, m, master)
         control_check(rep, m)
+        ini_check(rep, m)
 
         py = venv_python(m.dir)
         if py is None:

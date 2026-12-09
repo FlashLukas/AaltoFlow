@@ -30,8 +30,10 @@ _TAB_TITLES = {
 
 _HINTS = {
     "demod": "The Signaloc cannot report gain, time constant or reference, so "
-             "the service WRITES these values at every start. Pick a value and "
-             "Apply to write it now and keep it as the start value; empty = never "
+             "the service WRITES them at every start, from signaloc.ini on the "
+             "service's PC (the module folder, or the instance's settings file). "
+             "Apply writes a value to the lock-in now; it lasts until the next "
+             "start. To change a START value, edit that .ini. Empty there = never "
              "written at start (unknown). filter_order is what we ASSUME its "
              "output filter is (it sets the settle wait).",
     "acquisition": "`acquire` waits until a step has reached settle_percent at the "

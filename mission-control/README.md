@@ -63,11 +63,13 @@ copy:
   clashes are refused);
 - **extra arguments** for its service, e.g. `--driver dwf`;
 - optionally its own **settings file** (passed as `--config`; relative to the
-  module folder), so the two copies do not share one `.ini`.
+  module folder), so the two copies do not share one `.ini`. Without one the
+  copy reads the module's own `<key>.ini`, like the module itself.
 
 The copy gets a card of its own, marked `[instance]`, with Service / Stop /
-Restart / GUI / Ports / real and **Remove** (forgets the copy; the module's
-own card stays). It has its own real/sim switch and its own instrument
+Restart / GUI / Ports / real, **Edit…** (change its extra arguments and its
+settings file later; used at the next start of its service) and **Remove**
+(forgets the copy; the module's own card stays). It has its own real/sim switch and its own instrument
 address (*Instruments…* offers it separately), can be put in profiles, and its
 GUI connects to its own ports. Two copies cannot open the same instrument: the
 second real service is refused its address ("address busy" on the card).
