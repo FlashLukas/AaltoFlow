@@ -7359,7 +7359,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
         widgets in them are the ones this pane always had -- moved, not
         copied -- so every method and test that holds them still works.
         """
-        from apps.run_bar import ElidedLabel, PopupPanel, WrapBar
+        from apps.run_bar import ElidedLabel, GripSplitter, PopupPanel, WrapBar
         card = QtWidgets.QFrame(); card.setObjectName("card")
         # As the third column of the standalone builder the pane needs a
         # width of its own; on the suite's Measurement tab it IS the page.
@@ -7571,7 +7571,8 @@ class ScanBuilder(QtWidgets.QMainWindow):
         # one is watched) and the host's log (the suite adds it). A splitter
         # each, so the operator decides how much the plot gets; the suite
         # remembers the sizes.
-        self.bottom_split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        # GripSplitter: a handle you can SEE (a few dark pixels before)
+        self.bottom_split = GripSplitter(QtCore.Qt.Horizontal)
         self.bottom_split.setChildrenCollapsible(False)
         # ONE place left of the log for the queue card: the scan server's
         # (while one is shown) or this window's own. One slot, not two
@@ -7584,7 +7585,7 @@ class ScanBuilder(QtWidgets.QMainWindow):
         qs.addWidget(self._build_local_queue_box())
         self.queue_slot.hide()
         self.bottom_split.addWidget(self.queue_slot)
-        self.run_split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.run_split = GripSplitter(QtCore.Qt.Vertical)
         self.run_split.setChildrenCollapsible(False)
         self.run_split.addWidget(result)
         self.run_split.addWidget(self.bottom_split)

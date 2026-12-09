@@ -237,3 +237,59 @@ class PopupPanel(QtWidgets.QDialog):
     def hideEvent(self, ev):                                  # noqa: N802
         self._pos = self.pos()                  # reopen where it was left
         super().hideEvent(ev)
+
+
+class GripSplitter(QtWidgets.QSplitter):
+    """A QSplitter whose handle can be SEEN (Lukas 2026-12-09, with the
+    Measurement tab watching the MO scan server: "allow the user to change the
+    height of the 2D map so I can see better the bottom controls?").
+
+    The RESULT plot and the queue/log under it were already in a splitter,
+    remembered per PC -- but Fusion's handle in the dark theme is a few dark
+    pixels on a dark background, so nobody knew it was there. This one is a
+    little wider, draws a row of grip dots in the middle (muted, accent while
+    the mouse is over it), shows the resize cursor and says what it does in
+    its tooltip.
+    """
+
+    WIDTH = 9
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self.setHandleWidth(self.WIDTH)
+
+    def createHandle(self):
+        return _GripHandle(self.orientation(), self)
+
+
+class _GripHandle(QtWidgets.QSplitterHandle):
+    DOTS, GAP, R = 5, 6, 1.6
+
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setAttribute(QtCore.Qt.WA_Hover, True)
+        what = ("the plot and the panes below it" if orientation == QtCore.Qt.Vertical
+                else "the two panes")
+        self.setToolTip(f"Drag to share the room between {what}.\n"
+                        "Remembered on this PC.")
+
+    def paintEvent(self, _event):
+        from apps.theme import COLORS              # read at paint time (gotcha #6)
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        hot = self.underMouse()
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(COLORS["accent"] if hot else COLORS["muted"]))
+        c = QtCore.QPointF(self.rect().center())
+        span = (self.DOTS - 1) * self.GAP
+        for i in range(self.DOTS):
+            off = -span / 2 + i * self.GAP
+            pt = (QtCore.QPointF(c.x() + off, c.y()) if self.orientation() == QtCore.Qt.Vertical
+                  else QtCore.QPointF(c.x(), c.y() + off))
+            p.drawEllipse(pt, self.R, self.R)
+        p.end()
+
+    def event(self, e):
+        if e.type() in (QtCore.QEvent.HoverEnter, QtCore.QEvent.HoverLeave):
+            self.update()
+        return super().event(e)

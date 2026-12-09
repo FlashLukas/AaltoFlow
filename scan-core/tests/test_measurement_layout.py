@@ -69,6 +69,29 @@ def test_the_plot_gets_most_of_the_tab(qapp, suite, size, share):
     assert b.right_pane.isAncestorOf(suite.logbox)
 
 
+def test_the_plot_and_queue_log_split_has_a_handle_you_can_see_and_drag(qapp, suite):
+    """Lukas 2026-12-09: "allow the user to change the height of the 2D map so
+    I can see better the bottom controls?" -- the splitter was there, its
+    handle was not visible. Now it is wider, carries grip dots and a tooltip,
+    and a drag is remembered on this PC."""
+    from apps.run_bar import GripSplitter
+    from suite_common import get_setting
+    _show_measurement(qapp, suite, 1600, 1000)
+    b = suite.builder
+    for split in (b.run_split, b.bottom_split):
+        assert isinstance(split, GripSplitter) and split.handleWidth() >= 8
+        assert "Drag" in split.handle(1).toolTip()
+    before = b.run_split.sizes()
+    b.run_split.moveSplitter(int(sum(before) * 0.4), 1)     # what a drag does
+    b.run_split.splitterMoved.emit(int(sum(before) * 0.4), 1)
+    for _ in range(5):
+        qapp.processEvents()
+    after = b.run_split.sizes()
+    assert after[1] > before[1] * 1.5                         # the queue/log got the room
+    saved = get_setting(suite.SETTING_SPLITS, None, root=suite.root)
+    assert abs(saved["plot"] - after[0] / sum(after)) < 0.01
+
+
 def test_the_log_goes_back_under_the_tabs_elsewhere(qapp, suite):
     _show_measurement(qapp, suite, 1500, 950)
     assert suite.builder.right_pane.isAncestorOf(suite.logbox)
