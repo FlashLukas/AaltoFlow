@@ -202,6 +202,12 @@ Two consequences to keep in mind:
 - The start values live in the `.ini` **on the service's PC**. A GUI on another
   PC changes the running instrument with Apply (`set_config`), and that lasts
   until the next start. Its "Save config" writes a file on the GUI's own PC.
+  Exception: a module whose settings cannot be read back from the instrument
+  may SAVE changes into the service's own `.ini`, so the next start restores
+  them -- gm08 (field factor, offsets) and signaloc (gain, time constant,
+  reference) do. The brain gets the path as `config_path` from
+  `run_service.py`; a value that could not be written at start must not be
+  wiped from the file by a later save.
 - An instance without its own settings file reads the base module's `<key>.ini`.
   Give each instance its own file when they must differ (Mission Control's
   instance card, Edit...). `.ini` files are per PC and never committed.

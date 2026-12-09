@@ -22,9 +22,10 @@ gain right, and is the PEM there?" at a glance.
 
 The Signaloc cannot report its gain, time constant or reference, so the
 service writes the .ini values at start -- the .ini on the SERVICE's PC
-(signaloc.ini in the module folder, or an instance's settings file). Changes
-from this window last until the next start. One left empty in the .ini is not
-written: its drop-down is EMPTY and says "unknown" until set from here.
+(signaloc.ini in the module folder, or an instance's settings file). A change
+from this window is written to the lock-in AND saved to that .ini (since
+2026-12-09, like gm08), so the next start brings it back. One left empty in
+the .ini is not written: its drop-down is EMPTY and says "unknown" until set.
 
 Widget conventions (gotcha #13): user actions are wired to `clicked` and
 `activated`, which Qt emits only for the USER, so copying a new status value
@@ -349,11 +350,11 @@ class Controls(QtWidgets.QWidget):
 
         hint = QtWidgets.QLabel("The Signaloc cannot report its gain, time constant or "
                                 "reference, so the service writes them at every start from "
-                                "signaloc.ini on the service's PC. Changes made here (or "
-                                "with Apply in Settings) last until the next start; to "
-                                "change a start value, edit that .ini. Empty there = "
-                                "'unknown' here; while the time constant is unknown, "
-                                "Acquire waits as if it were the longest one.")
+                                "signaloc.ini on the service's PC. A change made here (or "
+                                "with Apply in Settings) is saved to that .ini, so the "
+                                "next start brings it back. Empty there = 'unknown' "
+                                "here; while the time constant is unknown, Acquire "
+                                "waits as if it were the longest one.")
         hint.setObjectName("hint"); hint.setWordWrap(True)
         v.addWidget(hint)
         v.addStretch(1)

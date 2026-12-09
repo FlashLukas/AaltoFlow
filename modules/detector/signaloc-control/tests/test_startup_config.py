@@ -87,6 +87,12 @@ def test_the_service_script_starts_from_the_ini_it_is_given(tmp_path):
                 except Exception:
                     time.sleep(0.2)
             assert got == tc
+            # a change over the wire is saved back to the same file
+            cli.set_time_constant(tables.TC_LABELS[5])
+            deadline = time.time() + 10
+            while time.time() < deadline and                     Config.load(str(ini)).demod.time_constant != tables.TC_LABELS[5]:
+                time.sleep(0.1)
+            assert Config.load(str(ini)).demod.time_constant == tables.TC_LABELS[5]
         finally:
             cli.shutdown()
     finally:

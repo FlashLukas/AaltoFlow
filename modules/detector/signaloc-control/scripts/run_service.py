@@ -75,8 +75,9 @@ def main() -> int:
                          "default is simulated")
     ap.add_argument("--port", default=None,
                     help="serial port of the real Signaloc, e.g. COM8 (default: from config)")
-    ap.add_argument("--config", default=None, help="path to a .ini config (relative = this module's folder; "
-                         "default: signaloc.ini there, if it exists)")
+    ap.add_argument("--config", default=None, help="the .ini to start from AND save gain / time constant / "
+                         "reference changes to (relative = this module's folder; "
+                         "default: signaloc.ini there)")
     args = ap.parse_args()
 
     config = startup_config_path(args.config, "signaloc.ini")
@@ -96,6 +97,11 @@ def main() -> int:
     else:
         lockin, _ = build_sim_system(cfg)
         print("SIMULATED backend (no hardware needed)")
+    # Changes of gain, time constant and reference are saved back to the SAME
+    # file, so the next start writes what was used last (like gm08). With no
+    # .ini yet, the first change creates signaloc.ini in the module folder.
+    lockin.config_path = config or startup_config_path("signaloc.ini", "signaloc.ini")
+    print(f"settings saved to: {lockin.config_path}")
 
     try:
         SignalocService(lockin, host=args.host, cmd_port=args.cmd_port,

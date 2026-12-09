@@ -54,6 +54,7 @@ Threads and locks (gotcha #1):
 
 from __future__ import annotations
 
+import copy
 import math
 import threading
 import time
@@ -162,6 +163,19 @@ class SignalocLockIn:
         self._stop = threading.Event()
         self._on_event = lambda level, msg: None
 
+        # The .ini this service started from, set by run_service.py. A change
+        # of gain, time constant or reference (from a panel, a script or a
+        # scan) and an Apply of the settings are SAVED to it, so the next
+        # start writes the last values used (Lukas, 2026-12-09, "like gm08").
+        # None = save nothing (a GUI running its own simulation, the tests).
+        self.config_path: str | None = None
+        self._save_lock = threading.Lock()
+        self._starting = False
+        # [demod] as the .ini had it at start. A value that could not be
+        # written at start is unknown here (cfg holds ""), but it is still the
+        # operator's choice: a save must keep it, not wipe it from the file.
+        self._ini_demod: dict = {}
+
     # ---- lifecycle ---------------------------------------------------------------
 
     def start(self, poll: bool = True) -> None:
@@ -196,21 +210,27 @@ class SignalocLockIn:
         d = self.cfg.demod
         wanted = (("gain", d.gain, self.set_gain), ("time constant", d.time_constant,
                   self.set_time_constant), ("reference", d.reference, self.set_reference))
+        self._ini_demod = {"gain": d.gain, "time_constant": d.time_constant,
+                           "reference": d.reference}
         d.gain = d.time_constant = d.reference = ""
         self._known = {"gain": None, "tc": None, "ref": None}
         self._phase_set = round(self._phase, 3)
         self._emit("info", f"connected: {self._idn or 'Signaloc 2100'}")
         self._emit("info", f"adopted: phase {self._phase:+.2f} deg")
         unknown = []
-        for what, value, setter in wanted:
-            if not value:
-                unknown.append(what)          # empty in the .ini: leave it as it is
-                continue
-            try:
-                setter(value)                 # writes, marks it known, logs "x = v"
-            except Exception as e:            # a dead port: say so, keep it unknown
-                unknown.append(what)
-                self._emit("error", f"could not write {what} = {value} at start: {e}")
+        self._starting = True                 # writing the .ini's own values: no save
+        try:
+            for what, value, setter in wanted:
+                if not value:
+                    unknown.append(what)      # empty in the .ini: leave it as it is
+                    continue
+                try:
+                    setter(value)             # writes, marks it known, logs "x = v"
+                except Exception as e:        # a dead port: say so, keep it unknown
+                    unknown.append(what)
+                    self._emit("error", f"could not write {what} = {value} at start: {e}")
+        finally:
+            self._starting = False
         if unknown:
             msg = (f"{', '.join(unknown)} not set at start (empty in the .ini or "
                    f"not written): unknown until set")
@@ -273,6 +293,25 @@ class SignalocLockIn:
         if key == "tc":
             extra = f" (acquire now waits {self.settle_time_s() * 1e3:.0f} ms)"
         self._emit("info", f"{cfg_name.replace('_', ' ')} = {labels[i]}{extra}")
+        self._save()
+
+    def _save(self) -> None:
+        """Write cfg to the .ini this service started from (if any), so the
+        next start writes the values used last. A setting still unknown here
+        keeps the value the .ini had. Never while start() writes the .ini's own
+        values. A failed write is an error event, not an exception: the
+        setting itself did reach the lock-in."""
+        if not self.config_path or self._starting:
+            return
+        with self._save_lock:
+            cfg = copy.deepcopy(self.cfg)
+            for name, value in self._ini_demod.items():
+                if not getattr(cfg.demod, name):
+                    setattr(cfg.demod, name, value)
+            try:
+                cfg.save(self.config_path)
+            except OSError as exc:
+                self._emit("error", f"could not save {self.config_path}: {exc}")
 
     def set_phase(self, deg) -> None:
         """Set the reference phase, degrees. Wrapped into one turn, sent as
@@ -474,6 +513,7 @@ class SignalocLockIn:
         self._emit("info", "settings applied" + (
             f"; written to the Signaloc: {', '.join(done)}" if done
             else "; nothing on the Signaloc needed changing"))
+        self._save()
 
     # ---- polling ------------------------------------------------------------------------------
 

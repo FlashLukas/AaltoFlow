@@ -32,10 +32,10 @@ _HINTS = {
     "demod": "The Signaloc cannot report gain, time constant or reference, so "
              "the service WRITES them at every start, from signaloc.ini on the "
              "service's PC (the module folder, or the instance's settings file). "
-             "Apply writes a value to the lock-in now; it lasts until the next "
-             "start. To change a START value, edit that .ini. Empty there = never "
-             "written at start (unknown). filter_order is what we ASSUME its "
-             "output filter is (it sets the settle wait).",
+             "Apply writes a value to the lock-in now AND saves it to that .ini "
+             "(as does a change on the panel), so the next start brings it back. "
+             "Empty there = never written at start (unknown). filter_order is "
+             "what we ASSUME its output filter is (it sets the settle wait).",
     "acquisition": "`acquire` waits until a step has reached settle_percent at the "
                    "filter output (computed from time constant and filter order), "
                    "then averages over average_tc time constants. While the time "

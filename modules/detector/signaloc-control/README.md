@@ -38,9 +38,12 @@ uv run scripts/signaloc_console.py     # raw-protocol console (pyzmq only)
   of its .ini (gain, time_constant, reference) at every start, and the
   instrument never runs on settings nobody knows. A value left empty in the
   .ini is not written and stays **unknown** -- empty in the GUI, `null` in
-  status -- until it is set. The phase is read, not written. Values set later
-  from the panel last until the next start; to change the start values, edit
-  `[demod]` in the Settings dialog (or the .ini).
+  status -- until it is set. The phase is read, not written. A value set
+  later -- from the panel, the Settings dialog, a script or a scan -- is
+  written to the lock-in AND saved to that same .ini (as gm08 saves its field
+  factor), so the next start brings back the last values used. The service
+  prints the file it saves to; with no .ini yet, the first change creates
+  `signaloc.ini` in the module folder.
 - **acquire waits for the filter.** The settle time is computed from the time
   constant and the filter order (99 % of a step: 6.6 tau for the assumed
   order 2). While the time constant is unknown it assumes the longest one,
