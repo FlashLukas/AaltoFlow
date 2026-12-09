@@ -53,9 +53,9 @@ def sys_():
     li.shutdown()
 
 
-# ---- adopt on start ----------------------------------------------------------------------
+# ---- start: adopt the phase, write the .ini settings --------------------------------------
 
-def test_start_reads_and_writes_nothing():
+def test_start_with_an_empty_ini_writes_nothing():
     clock = Clock()
     cfg = Config()
     li, sim = build_sim_system(cfg, clock=clock, seed=1)
@@ -70,6 +70,49 @@ def test_start_reads_and_writes_nothing():
         assert st.gain is None and st.time_constant is None and st.reference is None
         assert st.harmonic is None and not st.tc_known
         assert cfg.demod.gain == cfg.demod.time_constant == cfg.demod.reference == ""
+    finally:
+        li.shutdown()
+
+
+def test_start_writes_the_ini_settings():
+    """Lukas 2026-12-09: the Signaloc must not run on settings nobody knows,
+    so the [demod] values are written at start and reported as known."""
+    clock = Clock()
+    cfg = Config()
+    cfg.demod.gain, cfg.demod.time_constant, cfg.demod.reference = "9 dB", "64 ms", "2f"
+    li, sim = build_sim_system(Config(), clock=clock, seed=1)   # sim powers on at defaults
+    li.cfg = cfg
+    sim.gain, sim.tc, sim.ref = 3, 6, 0          # the "front panel" before we came
+    li.start(poll=False)
+    try:
+        assert "m" not in sim.log                # still no calibration at start
+        assert (sim.gain, sim.tc, sim.ref) == (tables.gain_index("9 dB"),
+                                               tables.tc_index("64 ms"),
+                                               tables.ref_index("2f"))
+        st = li.status()
+        assert (st.gain, st.time_constant, st.reference) == ("9 dB", "64 ms", "2f")
+        assert st.harmonic == 2 and st.tc_known
+        assert cfg.demod.gain == "9 dB"          # cfg still mirrors the instrument
+    finally:
+        li.shutdown()
+
+
+def test_start_writes_only_what_the_ini_names():
+    clock = Clock()
+    cfg = Config()
+    cfg.demod.time_constant = "64 ms"            # gain and reference left empty
+    li, sim = build_sim_system(Config(), clock=clock, seed=1)
+    li.cfg = cfg
+    events = []
+    li._on_event = lambda lvl, msg: events.append((lvl, msg))
+    sim.gain, sim.ref = 3, 1
+    li.start(poll=False)
+    try:
+        assert (sim.gain, sim.ref) == (3, 1)
+        st = li.status()
+        assert st.time_constant == "64 ms" and st.gain is None and st.reference is None
+        assert any(lvl == "warn" and "gain, reference not set" in msg
+                   for lvl, msg in events)
     finally:
         li.shutdown()
 

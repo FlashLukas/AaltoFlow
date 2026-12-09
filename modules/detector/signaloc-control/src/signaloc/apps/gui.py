@@ -20,8 +20,9 @@ needle showing R as a fraction of what the converter can report (1.77 V RMS),
 with X / Y bar graphs and two lamps -- OVERLOAD and NO REF. It answers "is my
 gain right, and is the PEM there?" at a glance.
 
-The Signaloc cannot report its gain, time constant or reference: until they
-are set from here their drop-downs are EMPTY and say "unknown".
+The Signaloc cannot report its gain, time constant or reference, so the
+service writes the .ini values at start. One left empty in the .ini is not
+written: its drop-down is EMPTY and says "unknown" until set from here.
 
 Widget conventions (gotcha #13): user actions are wired to `clicked` and
 `activated`, which Qt emits only for the USER, so copying a new status value
@@ -345,9 +346,11 @@ class Controls(QtWidgets.QWidget):
         v.addWidget(card)
 
         hint = QtWidgets.QLabel("The Signaloc cannot report its gain, time constant or "
-                                "reference: they read 'unknown' until set here. Until the "
-                                "time constant is known, Acquire waits as if it were "
-                                "the longest one.")
+                                "reference, so the service writes the start values from "
+                                "Settings > demod at every start. Changes made here last "
+                                "until the next start. Empty there = 'unknown' here; "
+                                "while the time constant is unknown, Acquire waits as if "
+                                "it were the longest one.")
         hint.setObjectName("hint"); hint.setWordWrap(True)
         v.addWidget(hint)
         v.addStretch(1)

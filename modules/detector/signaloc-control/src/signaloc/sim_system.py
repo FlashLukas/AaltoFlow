@@ -14,11 +14,10 @@ def build_sim_system(cfg: Config | None = None, clock=time.monotonic,
                      seed: int | None = None) -> tuple[SignalocLockIn, SimulatedSignaloc]:
     """Return (lockin, sim_backend) wired together but NOT yet started.
 
-    The service ADOPTS at start and writes nothing; a simulator has no front
-    panel that remembers anything, so its POWER-ON state is taken from cfg
-    where cfg names one (gain / time constant / reference). That is the sim's
-    own state, not a push: the brain still reports those three as UNKNOWN,
-    exactly as it would with the real instrument, until they are set.
+    A simulator has no front panel that remembers anything, so its POWER-ON
+    state is taken from cfg where cfg names one (gain / time constant /
+    reference). The brain then writes the same cfg values at start, as it
+    does to the real instrument; one left empty stays UNKNOWN until set.
     """
     cfg = cfg or Config()
     backend = SimulatedSignaloc(clock=clock, seed=seed, order=cfg.demod.filter_order,

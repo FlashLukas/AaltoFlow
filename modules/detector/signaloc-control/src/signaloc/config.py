@@ -14,11 +14,11 @@ THE SIGNALOC CANNOT BE ASKED ITS SETTINGS. The commands we know set gain, time
 constant and reference, but none reads them back (the old driver had no such
 query; we have no manual). Only the phase can be read. So:
 
-  * At start the service ADOPTS what it can read (the phase) and changes
-    NOTHING (Lukas, 2026-09-27, for every module). Gain, time constant and
-    reference are then UNKNOWN -- shown as such -- until someone sets them.
-    The [demod] values below are therefore not applied at start; an empty
-    value ("") means "unknown / leave as it is".
+  * At start the service ADOPTS what it can read (the phase) and WRITES the
+    [demod] gain, time constant and reference below (Lukas, 2026-12-09: the
+    Signaloc must not run on settings nobody knows; until then it wrote
+    nothing at start, as every module does). An empty value ("") is not
+    written: that setting stays UNKNOWN -- shown as such -- until set.
   * While the time constant is unknown, `acquire` waits as if it were
     acquisition.assumed_time_constant (default the LONGEST one, 516 ms), so a
     scan is slow but never wrong.
@@ -37,11 +37,11 @@ from . import tables
 
 @dataclass
 class Demod:
-    """The settings the instrument offers (written only when set explicitly)."""
+    """The settings the instrument offers (written at start, and when set)."""
 
-    gain: str = ""                  # "" = unknown, or one of tables.GAIN_LABELS
-    time_constant: str = ""         # "" = unknown, or one of tables.TC_LABELS
-    reference: str = ""             # "" = unknown, "1f" or "2f"
+    gain: str = ""                  # "" = not written (unknown), or a tables.GAIN_LABELS
+    time_constant: str = ""         # "" = not written (unknown), or a tables.TC_LABELS
+    reference: str = ""             # "" = not written (unknown), "1f" or "2f"
     # The output filter's order (number of RC stages) -- NOT settable on the
     # Signaloc and not documented. 2 is the cautious guess: it makes `acquire`
     # wait 6.6 tau for 99 % instead of 4.6 tau for a single stage.  # VERIFY
@@ -109,7 +109,7 @@ class UI:
 
 
 #: Which string fields are enums, and their allowed values. "" (unknown) is
-#: allowed for the three instrument settings: it means "do not write".
+#: allowed for the three instrument settings: it means "do not write at start".
 CHOICES = {
     ("demod", "gain"): ("",) + tables.GAIN_LABELS,
     ("demod", "time_constant"): ("",) + tables.TC_LABELS,

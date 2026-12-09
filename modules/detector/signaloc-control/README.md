@@ -34,9 +34,13 @@ uv run scripts/signaloc_console.py     # raw-protocol console (pyzmq only)
 
 - **The Signaloc cannot report its gain, time constant or reference.** No
   command we know reads them back (we have no manual; everything comes from
-  the lab's old Python driver). The service therefore starts with them
-  **unknown** -- empty in the GUI, `null` in status -- and changes nothing at
-  start (only the phase is read). Set them once after starting.
+  the lab's old Python driver). So the service **writes** the `[demod]` values
+  of its .ini (gain, time_constant, reference) at every start, and the
+  instrument never runs on settings nobody knows. A value left empty in the
+  .ini is not written and stays **unknown** -- empty in the GUI, `null` in
+  status -- until it is set. The phase is read, not written. Values set later
+  from the panel last until the next start; to change the start values, edit
+  `[demod]` in the Settings dialog (or the .ini).
 - **acquire waits for the filter.** The settle time is computed from the time
   constant and the filter order (99 % of a step: 6.6 tau for the assumed
   order 2). While the time constant is unknown it assumes the longest one,

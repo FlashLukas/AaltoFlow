@@ -30,9 +30,10 @@ _TAB_TITLES = {
 
 _HINTS = {
     "demod": "The Signaloc cannot report gain, time constant or reference, so "
-             "they are empty (unknown) until set. Pick a value and Apply to write "
-             "it; empty = leave the instrument as it is. filter_order is what we "
-             "ASSUME its output filter is (it sets the settle wait).",
+             "the service WRITES these values at every start. Pick a value and "
+             "Apply to write it now and keep it as the start value; empty = never "
+             "written at start (unknown). filter_order is what we ASSUME its "
+             "output filter is (it sets the settle wait).",
     "acquisition": "`acquire` waits until a step has reached settle_percent at the "
                    "filter output (computed from time constant and filter order), "
                    "then averages over average_tc time constants. While the time "

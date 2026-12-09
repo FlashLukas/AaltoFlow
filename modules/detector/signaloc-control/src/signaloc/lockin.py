@@ -23,11 +23,13 @@ component of the detector signal. Two things shape this brain:
                `acquiring` false (gotcha #17).
 
 2. ITS SETTINGS CANNOT BE READ BACK. Gain, time constant and reference are
-   set by single letters and no known command reports them. So the brain
-   ADOPTS what it can read at start (the phase) and changes nothing; the other
-   three are UNKNOWN (status None, GUI blank) until someone sets them. While
-   the time constant is unknown, `acquire` waits as if it were the configured
-   assumption (by default the longest, 516 ms): slow, never wrong.
+   set by single letters and no known command reports them. So at start the
+   brain ADOPTS what it can read (the phase) and WRITES the other three from
+   the .ini, so the instrument never runs on unknown settings. A setting left
+   empty in the .ini is not written and stays UNKNOWN (status None, GUI
+   blank) until someone sets it. While the time constant is unknown,
+   `acquire` waits as if it were the configured assumption (by default the
+   longest, 516 ms): slow, never wrong.
 
 Two actions, numbered like acquisitions so a scan routine waits for ITS run:
 
@@ -163,11 +165,17 @@ class SignalocLockIn:
     # ---- lifecycle ---------------------------------------------------------------
 
     def start(self, poll: bool = True) -> None:
-        """Open the backend, ADOPT what can be read (the phase), start polling.
+        """Open the backend, ADOPT the phase, WRITE the configured settings,
+        start polling.
 
-        Nothing is written to the instrument (Lukas, 2026-09-27): no gain, no
-        time constant, no reference, and no calibration. `poll=False` skips
-        the thread, so a test can drive `poll_once()` by hand.
+        Gain, time constant and reference cannot be read back, so adopting
+        them would leave them unknown -- the instrument "free running" on
+        whatever its front panel was left at. Instead the [demod] values of the
+        .ini are written at every start (Lukas, 2026-12-09; before that the
+        service wrote nothing). A value left empty in the .ini is not written
+        and stays unknown. The phase is still adopted, and calibration ("m")
+        is still only sent when asked. `poll=False` skips the thread, so a
+        test can drive `poll_once()` by hand.
         """
         self._sanitise_config()
         with self._hw:
@@ -182,15 +190,33 @@ class SignalocLockIn:
                     pass
                 raise
             self._connected = True
-        # cfg mirrors the instrument: these three are not readable -> unknown
+        # cfg mirrors the instrument: these three are not readable, so they are
+        # unknown until written. Take the .ini values first, then clear cfg so
+        # only what was really written below shows as known.
         d = self.cfg.demod
+        wanted = (("gain", d.gain, self.set_gain), ("time constant", d.time_constant,
+                  self.set_time_constant), ("reference", d.reference, self.set_reference))
         d.gain = d.time_constant = d.reference = ""
         self._known = {"gain": None, "tc": None, "ref": None}
         self._phase_set = round(self._phase, 3)
         self._emit("info", f"connected: {self._idn or 'Signaloc 2100'}")
-        self._emit("info", f"adopted: phase {self._phase:+.2f} deg. Gain, time constant "
-                           f"and reference cannot be read from a Signaloc: unknown until "
-                           f"set (acquire assumes {self.cfg.acquisition.assumed_time_constant})")
+        self._emit("info", f"adopted: phase {self._phase:+.2f} deg")
+        unknown = []
+        for what, value, setter in wanted:
+            if not value:
+                unknown.append(what)          # empty in the .ini: leave it as it is
+                continue
+            try:
+                setter(value)                 # writes, marks it known, logs "x = v"
+            except Exception as e:            # a dead port: say so, keep it unknown
+                unknown.append(what)
+                self._emit("error", f"could not write {what} = {value} at start: {e}")
+        if unknown:
+            msg = (f"{', '.join(unknown)} not set at start (empty in the .ini or "
+                   f"not written): unknown until set")
+            if "time constant" in unknown:
+                msg += f"; acquire assumes {self.cfg.acquisition.assumed_time_constant}"
+            self._emit("warn", msg)
         if poll:
             self._stop.clear()
             self._thread = threading.Thread(target=self._poll_loop,

@@ -242,6 +242,28 @@ def test_start_adopts_the_phase_and_writes_no_setting(rig):
         li.shutdown()
 
 
+def test_start_writes_the_ini_settings_after_reading_the_phase(rig):
+    dev, be, ports = rig
+    li, _ = _brain(be)
+    li.cfg.demod.gain, li.cfg.demod.time_constant, li.cfg.demod.reference = (
+        "9 dB", "64 ms", "1f")
+    li.start(poll=False)
+    try:
+        w = ports[0].writes
+        assert w[:4] == [b"<", b"?", b"T", b"o"]     # connect + phase read first
+        sent = b"".join(w[4:])
+        for cmd in (tables.GAIN_CMDS[tables.gain_index("9 dB")],
+                    tables.TC_CMDS[tables.tc_index("64 ms")],
+                    tables.REF_CMDS[tables.ref_index("1f")]):
+            cmd = cmd if isinstance(cmd, bytes) else cmd.encode()
+            assert cmd in sent
+        assert b"m" not in sent                      # no calibration at start
+        st = li.status()
+        assert (st.gain, st.time_constant, st.reference) == ("9 dB", "64 ms", "1f")
+    finally:
+        li.shutdown()
+
+
 @pytest.mark.parametrize("start, target", [(0.0, 30.0), (30.0, -150.0), (170.0, -170.0)])
 def test_set_phase_lands_in_both_directions(rig, start, target):
     dev, be, ports = rig

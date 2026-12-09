@@ -107,8 +107,9 @@ def build_manifest(lockin) -> dict:
                   "flag_key": "acquiring", "invert": True},
         "timeout_s": acq.timeout_s,
     }
-    unknown = (" The Signaloc cannot report this setting: it reads empty (unknown) "
-               "until it is set from here after the service started.")
+    unknown = (" The Signaloc cannot report this setting, so the service writes the "
+               "value of its .ini at start; empty in the .ini = not written, and it "
+               "reads empty (unknown) until set from here.")
 
     params = []
     G = "Settings"
