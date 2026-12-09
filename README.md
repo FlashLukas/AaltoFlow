@@ -28,12 +28,20 @@ experiment. The old `ControlTRMOKEV21setparam.vi` had a hard two-loop ceiling an
 a fixed parameter set; adding one knob meant editing seven places. Here, adding a
 knob means registering one `Parameter`.
 
-> **Status: mostly simulation.** Every module runs, is tested and has a GUI.
-> Hardware passes are under way on the lab PC: pm16 (Thorlabs PM16 power meter),
-> kim (KIM101 inertia stage), the IDS camera and the Signal Hound SA44B have run
-> on the real instruments. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
-> lists what was checked, the tests and commits behind it, and the caveats found.
-> Elsewhere, every unverified hardware call is marked `# VERIFY`. See
+> **Status: in use on real setups.** Every module runs, is tested and has a GUI,
+> and every one also runs without hardware against its own simulator. 22 modules
+> have run on their real instruments, and the **MO spectrometer** measures with
+> AaltoFlow day and night: SuperK laser, two PEM-100s, Signaloc and SR830
+> lock-ins, Lake Shore 331, GM08 gaussmeter and a Kepco magnet supply, scanned by
+> scan-core -- temperature x wavelength x field maps of 20,000 points over 12 hours,
+> watched from another PC through the scan server. On the TR-MOKE rig the camera,
+> KIM stage and PM16 make fly scans and masked maps; the Signal Hound, LibreVNA,
+> S5085 VNA, DS Instruments generator, Tektronix AFG and two oscilloscopes have
+> been verified on the bench. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
+> lists what was checked on each, the commits behind it and the caveats found;
+> the table under [The instruments](#the-instruments) gives each module's status.
+> The rest are built against the manuals and run in simulation until their first
+> hardware pass; every unconfirmed hardware call is marked `# VERIFY`. See
 > [Hardware passes](#hardware-passes).
 
 One-page **flyers** (PDF and PNG) for the suite, the camera, clMag, the KIM stage
@@ -908,51 +916,55 @@ python tools/render_all.py clMag       # or just one
 
 ## The instruments
 
-| # | project | package | cmd/pub | hardware |
-|---|---------|---------|---------|----------|
-| 0 | `clMag-control` | `clMag` | 5555/5556 | Kepco BOP + GMW 3470 dipole, Hall probe on NI USB-6259, plus AUX analog/digital I/O |
-| 1 | `smb-control` | `smb` | 5557/5558 | Rohde & Schwarz SMB100A RF generator |
-| 2 | `stage-control` | `stage` | 5559/5560 | Thorlabs BSC203, 3-axis coarse stepper stage |
-| 3 | `piezo-control` | `piezo` | 5561/5562 | piezosystem jena d-Drive + PXY-200 XY flexure |
-| 4 | `camera-control` | `camera` | 5563/5564 | IDS uEye+ U3-38J0XCP — spot/pattern tracking, stabilisation, autofocus |
-| 5 | `zpiezo-control` | `zpiezo` | 5565/5566 | Thorlabs KCube piezo, Z focus (headless) |
-| 6 | `kim-control` | `kim` | 5567/5568 | Thorlabs KIM101 + 3× PIA25 piezo-inertia stage |
-| 7 | `hf2-control` | `hf2` | 5569/5570 | Zurich Instruments HF2LI 50 MHz lock-in — 2 demodulator channels + aux inputs |
-| 8 | `pm16-control` | `pm16` | 5571/5572 | Thorlabs PM16 USB power meter (PM16-121) — **verified on hardware** |
-| 9 | `vna-control` | `vna` | 5573/5574 | Keysight PNA-X N5222A, Copper Mountain C1209, LibreVNA **or** Harogic PNB-60 (all untested on the instrument) **or** a simulated YIG film: S-parameters, reference, permeability u and ln(S/S_ref) |
-| 10 | `mag2d-control` | `mag2d` | 5575/5576 | 2-axis vector electromagnet on an NI DAQ: field + angle, PI in mT, water-cooling interlock |
-| 11 | `mag2dcal-control` | `mag2dcal` | 5577/5578 | the same magnet, controlled the way the 1-axis one is: measured B(V) calibration, PI trim, freeze, long-term stabilizer |
-| 12 | `ppms-control` | `ppms` | 5579/5580 | Quantum Design DynaCool through MultiVu (MultiPyVu): field, temperature, chamber (untested on the instrument) |
-| 13 | `kepco-control` | `kepco` | 5581/5582 | Kepco BOP 20-10 bipolar power supply (GPIB), its own module -- not a field loop (simulation; untested on the instrument) |
-| 14 | `windfreak-control` | `windfreak` | 5583/5584 | Windfreak SynthHD PRO v2, two-channel RF synthesizer (USB serial) (simulation; untested on the instrument) |
-| 15 | `gsp818-control` | `gsp818` | 5585/5586 | GW Instek GSP-818 spectrum analyzer with tracking generator (simulation; untested on the instrument) |
-| 16 | `signalhound-control` | `signalhound` | 5587/5588 | Signal Hound SA44B / SA124B with USB-TG44A tracking generator (sa_api.dll) (simulation; untested on the instrument) |
-| 17 | `dsphase-control` | `dsphase` | 5589/5590 | DS Instruments 6 GHz digital RF phase shifter (USB) (simulation; untested on the instrument) |
-| 18 | `dssg-control` | `dssg` | 5591/5592 | DS Instruments SG12000L 12 GHz signal generator (USB or Ethernet) (simulation; untested on the instrument) |
-| 19 | `dsamp-control` | `dsamp` | 5593/5594 | DS Instruments 6 GHz variable-gain RF amplifier (USB) (simulation; untested on the instrument) |
-| 20 | `agilis-control` | `agilis` | 5595/5596 | Newport Agilis 2-axis piezo stage on an AG-UC2 (simulation; untested on the instrument) |
-| 21 | `smaract-control` | `smaract` | 5597/5598 | SmarAct CLL42 linear positioner on an SCU controller (simulation; untested on the instrument) |
-| 22 | `sr830-control` | `sr830` | 5599/5600 | Stanford Research SR830 DSP lock-in (GPIB) (simulation; untested on the instrument) |
-| 23 | `cs260-control` | `cs260` | 5601/5602 | Newport / Oriel Cornerstone 260 monochromator (GPIB) (simulation; untested on the instrument) |
-| 24 | `ccs200-control` | `ccs200` | 5603/5604 | Thorlabs CCS200/M CCD spectrometer (TLCCS) (simulation; untested on the instrument) |
-| 25 | `ddr25-control` | `ddr25` | 5605/5606 | Thorlabs DDR25/M direct-drive rotation stage on a K-Cube (simulation; untested on the instrument) |
-| 26 | `elliptec-control` | `elliptec` | 5607/5608 | Thorlabs ELL14K Elliptec rotation mount (simulation; untested on the instrument) |
-| 27 | `chopper-control` | `chopper` | 5609/5610 | Thorlabs MC2000B-EC optical chopper (MC1F10HP, MC1F60 blades) (simulation; untested on the instrument) |
-| 28 | `superk-control` | `superk` | 5611/5612 | NKT SuperK EXTREME EXW-12 + SELECT / SELECT2 AOTFs on one RF driver (simulation; untested on the instrument) |
-| 29 | `tc200-control` | `tc200` | 5613/5614 | Thorlabs TC200 heater controller with a PT100 (simulation; untested on the instrument) |
-| 30 | `ls455-control` | `ls455` | 5615/5616 | Lake Shore 455 DSP gaussmeter, axial Hall probe (simulation; untested on the instrument) |
-| 31 | `pm400-control` | `pm400` | 5617/5618 | Thorlabs PM400 power/energy meter console (TLPMX) (simulation; untested on the instrument) |
-| 32 | `hp8648-control` | `hp8648` | 5619/5620 | HP / Agilent 8648D RF generator (GPIB) (simulation; untested on the instrument) |
-| 33 | `sr7230-control` | `sr7230` | 5621/5622 | Ametek Signal Recovery 7230 DSP lock-in (simulation; untested on the instrument) |
-| 34 | `k2450-control` | `k2450` | 5623/5624 | Keithley 2450 SourceMeter (simulation; untested on the instrument) |
-| 38 | `afg-control` | `afg` | 5631/5632 | Tektronix AFG1062 two-channel function generator, CH2 can follow CH1 as a synchronous trigger (simulation; untested on the instrument) |
-| 39 | `scope-control` | `scope` | 5633/5634 | Two-channel oscilloscope (Siglent SDS1000CML+ / RS PRO RSDS1102CML+, on the instrument since 2026-10-07; or a Digilent Analog Discovery 2/3 with its W1/W2 generator and V+/V- supplies, simulation + fake-dwf tested): averaged triggered traces in physical units, zero-phase filter, XY view |
-| 41 | `kim001-control` | `kim001` | 5637/5638 | Thorlabs KIM001 + PIA13 single-axis piezo-inertia actuator (objective focus Z), speaking kim's language for its one axis (simulation; untested on the instrument) |
-| 40 | `alr3203-control` | `alr3203` | 5635/5636 | ELC ALR3203 32 V / 6 A / 96 W supply driving a magnet, bipolar through a polarity relay on a usb6001 line: voltage or current mode (bumpless switch), relay flipped only at zero current (simulation; untested on the instrument) |
-| 42 | `pem100-control` | `pem100` | 5639/5640 | Hinds Instruments PEM-100 photoelastic modulator controller (RS-232): wavelength, retardation, inhibit; two run as instances (Kerr and Faraday arms) (simulation; untested on the instrument) |
-| 43 | `signaloc-control` | `signaloc` | 5641/5642 | Hinds Instruments Signaloc 2100 lock-in (RS-232): X, Y, R, theta, DC, reference frequency, 1f/2f of a PEM, settle-aware acquire (simulation; untested on the instrument) |
-| 44 | `ls331-control` | `ls331` | 5643/5644 | Lake Shore 331 cryogenic temperature controller (GPIB or RS-232): inputs A/B in K with reading status, two loops with setpoint, hardware ramp (fly scans), range, PID, manual output; settle = within tolerance for a hold time (simulation; untested on the instrument) |
-| 45 | `ueye-control` | `ueye` | 5645/5646 | IDS uEye USB 2 camera (UI-124x, uEye API via pyueye): exposure, gain, frame rate, live view, numbered snapshots, save; mean / max / binned image as scan detectors (simulation; untested on the instrument) |
+| # | project | package | cmd/pub | hardware | on real hardware |
+|---|---------|---------|---------|----------|------------------|
+| 0 | `clMag-control` | `clMag` | 5555/5556 | Kepco BOP + GMW 3470 dipole, Hall probe on NI USB-6259, plus AUX analog/digital I/O | simulation |
+| 1 | `smb-control` | `smb` | 5557/5558 | Rohde & Schwarz SMB100A RF generator | simulation |
+| 2 | `stage-control` | `stage` | 5559/5560 | Thorlabs BSC203, 3-axis coarse stepper stage | simulation |
+| 3 | `piezo-control` | `piezo` | 5561/5562 | piezosystem jena d-Drive + PXY-200 XY flexure | simulation |
+| 4 | `camera-control` | `camera` | 5563/5564 | IDS uEye+ U3-38J0XCP (or a Thorlabs camera) — spot/pattern tracking, stabilisation, autofocus | partly verified |
+| 5 | `zpiezo-control` | `zpiezo` | 5565/5566 | Thorlabs KCube piezo, Z focus (headless) | simulation |
+| 6 | `kim-control` | `kim` | 5567/5568 | Thorlabs KIM101 + 3× PIA25 piezo-inertia stage | **verified** |
+| 7 | `hf2-control` | `hf2` | 5569/5570 | Zurich Instruments HF2LI 50 MHz lock-in — 2 demodulator channels + aux inputs | simulation |
+| 8 | `pm16-control` | `pm16` | 5571/5572 | Thorlabs PM16 USB power meter (PM16-121) | **verified** |
+| 9 | `vna-control` | `vna` | 5573/5574 | Keysight PNA-X N5222A, Copper Mountain C1209 / S5085, LibreVNA **or** Harogic PNB-60, **or** a simulated YIG film: S-parameters, reference, permeability u and ln(S/S_ref) | **verified** with LibreVNA and S5085; PNA-X, C1209, PNB-60 not yet |
+| 10 | `mag2d-control` | `mag2d` | 5575/5576 | 2-axis vector electromagnet on an NI DAQ: field + angle, PI in mT, water-cooling interlock | simulation |
+| 11 | `mag2dcal-control` | `mag2dcal` | 5577/5578 | the same magnet, controlled the way the 1-axis one is: measured B(V) calibration, PI trim, freeze, long-term stabilizer | simulation |
+| 12 | `ppms-control` | `ppms` | 5579/5580 | Quantum Design DynaCool through MultiVu (MultiPyVu): field, temperature, chamber | simulation |
+| 13 | `kepco-control` | `kepco` | 5581/5582 | Kepco BOP bipolar supply (20-10, 50-8, ...) over GPIB, or through its analog programming input from an NI DAQ output; its own module -- not a field loop | **verified, in use** (MO spectrometer) |
+| 14 | `windfreak-control` | `windfreak` | 5583/5584 | Windfreak SynthHD PRO v2, two-channel RF synthesizer (USB serial) | simulation |
+| 15 | `gsp818-control` | `gsp818` | 5585/5586 | GW Instek GSP-818 spectrum analyzer with tracking generator | simulation |
+| 16 | `signalhound-control` | `signalhound` | 5587/5588 | Signal Hound SA44B / SA124B with USB-TG44A tracking generator (sa_api.dll) | **verified** |
+| 17 | `dsphase-control` | `dsphase` | 5589/5590 | DS Instruments 6 GHz digital RF phase shifter (USB) | simulation |
+| 18 | `dssg-control` | `dssg` | 5591/5592 | DS Instruments SG12000L 12 GHz signal generator (USB or Ethernet) | **verified** |
+| 19 | `dsamp-control` | `dsamp` | 5593/5594 | DS Instruments 6 GHz variable-gain RF amplifier (USB) | simulation |
+| 20 | `agilis-control` | `agilis` | 5595/5596 | Newport Agilis 2-axis piezo stage on an AG-UC2 | partly verified |
+| 21 | `smaract-control` | `smaract` | 5597/5598 | SmarAct CLL42 linear positioner on an SCU controller | simulation |
+| 22 | `sr830-control` | `sr830` | 5599/5600 | Stanford Research SR830 DSP lock-in (GPIB) | **verified, in use** (MO spectrometer) |
+| 23 | `cs260-control` | `cs260` | 5601/5602 | Newport / Oriel Cornerstone 260 monochromator (GPIB) | simulation |
+| 24 | `ccs200-control` | `ccs200` | 5603/5604 | Thorlabs CCS200/M CCD spectrometer (TLCCS) | simulation |
+| 25 | `ddr25-control` | `ddr25` | 5605/5606 | Thorlabs DDR25/M direct-drive rotation stage on a K-Cube | simulation |
+| 26 | `elliptec-control` | `elliptec` | 5607/5608 | Thorlabs ELL14K Elliptec rotation mount | simulation |
+| 27 | `chopper-control` | `chopper` | 5609/5610 | Thorlabs MC2000B-EC optical chopper (MC1F10HP, MC1F60 blades) | simulation |
+| 28 | `superk-control` | `superk` | 5611/5612 | NKT SuperK EXTREME EXW-12 + SELECT / SELECT2 AOTFs on one RF driver | **verified, in use** (MO spectrometer) |
+| 29 | `tc200-control` | `tc200` | 5613/5614 | Thorlabs TC200 heater controller with a PT100 | simulation |
+| 30 | `ls455-control` | `ls455` | 5615/5616 | Lake Shore 455 DSP gaussmeter, axial Hall probe | simulation |
+| 31 | `pm400-control` | `pm400` | 5617/5618 | Thorlabs PM400 power/energy meter console (TLPMX) | simulation |
+| 32 | `hp8648-control` | `hp8648` | 5619/5620 | HP / Agilent 8648D RF generator (GPIB) | simulation |
+| 33 | `sr7230-control` | `sr7230` | 5621/5622 | Ametek Signal Recovery 7230 DSP lock-in | simulation |
+| 34 | `k2450-control` | `k2450` | 5623/5624 | Keithley 2450 SourceMeter | simulation |
+| 35 | `shsg-control` | `shsg` | 5625/5626 | USB-TG44A tracking generator as a CW source, driven through the Signal Hound analyser service | **verified** |
+| 36 | `shsna-control` | `shsna` | 5627/5628 | Transmission |S21| with the Signal Hound analyser + USB-TG44A tracking generator, thru-normalised | **verified** |
+| 37 | `usb6001-control` | `usb6001` | 5629/5630 | NI USB-6001: analog inputs, two analog outputs, digital lines as inputs or outputs (set in the config, applied at start) | partly verified |
+| 38 | `afg-control` | `afg` | 5631/5632 | Tektronix AFG1062 two-channel function generator, CH2 can follow CH1 as a synchronous trigger | **verified** |
+| 39 | `scope-control` | `scope` | 5633/5634 | Two-channel oscilloscope (Siglent SDS1000CML+ / RS PRO RSDS1102CML+, or a Digilent Analog Discovery 2/3 with its W1/W2 generator and V+/V- supplies): averaged triggered traces in physical units, zero-phase filter, XY view | **verified** (Siglent and Analog Discovery 2) |
+| 40 | `alr3203-control` | `alr3203` | 5635/5636 | ELC ALR3203 32 V / 6 A / 96 W supply driving a magnet, bipolar through a polarity relay on a usb6001 line: voltage or current mode (bumpless switch), relay flipped only at zero current | **verified** |
+| 41 | `kim001-control` | `kim001` | 5637/5638 | Thorlabs KIM001 + PIA13 single-axis piezo-inertia actuator (objective focus Z), speaking kim's language for its one axis | partly verified |
+| 42 | `pem100-control` | `pem100` | 5639/5640 | Hinds Instruments PEM-100 photoelastic modulator controller (RS-232): wavelength, retardation, inhibit; two run as instances (Kerr and Faraday arms) | **verified, in use** (MO spectrometer) |
+| 43 | `signaloc-control` | `signaloc` | 5641/5642 | Hinds Instruments Signaloc 2100 lock-in (RS-232): X, Y, R, theta, DC, reference frequency, 1f/2f of a PEM, settle-aware acquire | **verified, in use** (MO spectrometer) |
+| 44 | `ls331-control` | `ls331` | 5643/5644 | Lake Shore 331 cryogenic temperature controller (GPIB or RS-232): inputs A/B in K with reading status, two loops with setpoint, hardware ramp (fly scans), range, PID, manual output; settle = within tolerance for a hold time | **verified, in use** (MO spectrometer) |
+| 45 | `ueye-control` | `ueye` | 5645/5646 | IDS uEye USB 2 camera (UI-124x, uEye API via pyueye): exposure, gain, frame rate, live view, numbered snapshots, save; mean / max / binned image as scan detectors | partly verified |
+| 53 | `gm08-control` | `gm08` | 5661/5662 | Hirst Magnetic Instruments GM08 gaussmeter (USB HID), Hall probe, readings in mT | **verified, in use** (MO spectrometer) |
 
 Each project folder lives in `modules/<category>/` (the links above go there).
 Instrument *n* gets `cmd = 5555 + 2n` and `pub = cmd + 1` by default, declared in

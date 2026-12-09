@@ -1,9 +1,12 @@
 # Verified instruments
 
 Which modules have run against the **real instrument**, what was checked, where the
-tests are, and what the hardware taught us (the caveats). Everything else in the
-suite runs in simulation only; its unverified hardware calls are marked `# VERIFY`
-in the one backend file that talks to the vendor library.
+tests are, and what the hardware taught us (the caveats). The modules not listed here run in simulation until their first
+hardware pass; their unverified hardware calls are marked `# VERIFY` in the one
+backend file that talks to the vendor library.
+
+*In use* means more than a pass: a setup measures with the module every day, in
+long unattended scans (see [the MO spectrometer](#mo-spectrometer----in-daily-use-since-2026-12)).
 
 *Verified* here means: the module's own service ran with `--real` on the lab PC,
 talked to the device, and the result was checked by a person against the
@@ -36,11 +39,15 @@ checked, the commit(s) and the caveats. No serial numbers, PC or user names here
 | [`vna`](../modules/detector/vna-control) `--driver s5085` | Copper Mountain S5085 (S2VNA 24.3.4) | **verified** (connect = look, the analyser's limits and state adopted, sweeps read, S11 and the switch to S21 equal point for point to S2VNA's own markers; S11 + S21 from ONE sweep, both equal to S2VNA's Tr1 / Tr2 markers; no transmission path on the rig yet) | 2026-11-10 |
 | [`kim001`](../modules/motion/kim001-control) | Thorlabs KIM001 + PIA13 (objective focus) | **partly verified** (opens by serial, adopts without writing, step moves both ways and seen to move; client status fix and the 74 prefix not yet re-run) | 2026-11-10 |
 | [`agilis`](../modules/motion/agilis-control) | Newport AG-UC2 + 2 x AG-LS25 | **partly verified** (start / adopt, step moves both axes with status polled during them, stop at rest -- after the rewrite to Newport's one-command-per-write rule; limit switch, step size, jog not yet) | 2026-11-10 |
-| [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified** (adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-02 |
-| [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **partly verified** (connects, model check, readings of input A, quiet log for an input with no sensor; loops, ramp and settle not yet) | 2026-12-02 |
+| [`superk`](../modules/source/superk-control) | NKT SuperK EXTREME + SELECT (VIS/nIR + nIR/IR) | **verified, in use** (MO spectrometer since 2026-12; adopt without writing, emission + RF on/off, line wavelength / amplitude read back, crystal switch explicit and automatic in both directions with the settle, pinned crystal, shutdown and keep-outputs restart, a scan-core scan across the switch; not yet: an optical check of the wavelength) | 2026-12-08 |
+| [`ls331`](../modules/environment/ls331-control) | Lake Shore 331S over GPIB | **verified, in use** (MO spectrometer: loop 1 setpoint as a scan axis 300 <-> 5 K with the settle a scan waits on, input A and heater output at every point, the 331's setpoint rounding; the hardware ramp not yet) | 2026-12-08 |
 | [`ueye`](../modules/imaging/ueye-control) | IDS uEye UI124xSE-C (colour, USB 2) | **partly verified** (camera list, open + adopt, colour mode, pixel clock set, exposure / gain / frame rate set and read back, live view, numbered snapshots, save picture, no shear, RGB channel order) | 2026-12-02 |
-| [`pem100`](../modules/source/pem100-control) | 2 x Hinds PEM-100 (RS-232) | **partly verified** (open, wavelength W and retardation R read on both units, wavelength and retardation set + confirmed by read-back, following the laser's wavelength; not yet: a scan, inhibit) | 2026-12-02 |
-| scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes | 2026-10-13 |
+| [`pem100`](../modules/source/pem100-control) | 2 x Hinds PEM-100 (RS-232) | **verified, in use** (MO spectrometer: wavelength and retardation set + read back, following the laser's wavelength, inhibit set as a scan condition -- it cannot be read back) | 2026-12-08 |
+| [`sr830`](../modules/detector/sr830-control) | Stanford Research SR830 (GPIB), 2f of the PEM | **verified, in use** (MO spectrometer: X / Y / R / theta / AUX1 / overload at every point, time constant as a condition) | 2026-12-08 |
+| [`signaloc`](../modules/detector/signaloc-control) | Hinds Signaloc 2100 (RS-232), 1f of the PEM | **verified, in use** (MO spectrometer: X / Y / R / theta / DC / overload at every point, dark readings, time constant as a condition) | 2026-12-08 |
+| [`gm08`](../modules/detector/gm08-control) | Hirst GM08 gaussmeter (USB HID) | **verified, in use** (MO spectrometer: the field at every point, ranges 0..3 switched and read back; still `# VERIFY`: the over-range reading) | 2026-12-08 |
+| [`kepco`](../modules/source/kepco-control) `--driver analog` | Kepco BOP 50-8D through its analog programming input (NI DAQ output) | **verified, in use** (MO spectrometer: the magnet's field axis +-50 V -> +-264 mT, ramped setpoints, output on / off; the GPIB path not yet) | 2026-12-08 |
+| scan-core | -- | real scans with pm16, kim + pm16 raster, fly scans (kim / camera coordinates), XY mask, Scout pass, grid axis after the de-rig changes; the MO spectrometer's N-D maps (routines, dark records, up-and-down field segments, soaks) run by the scan server and watched from another PC | 2026-12-08 |
 | all others | -- | simulation only | -- |
 
 ## pm16 -- Thorlabs PM16-121 power meter (first module on real hardware)
@@ -734,12 +741,53 @@ Not yet: limit switch (MV / MA / PA), step-size measurement, jog.
 ## Simulation only (no hardware pass yet)
 
 ccs200, chopper, clMag, cs260, ddr25, dsamp, dsphase, elliptec,
-gsp818, hf2, hp8648, k2450, kepco, ls455, mag2d, mag2dcal, piezo, pm400, ppms,
-smaract, smb, sr7230, sr830, stage, superk, tc200,
-vna (drivers pna = Keysight PNA-X, cmt = Copper Mountain C1209, s5085 = Copper
-Mountain S5085, harogic = Harogic PNB-60; only librevna is verified),
+gsp818, hf2, hp8648, k2450, ls455, mag2d, mag2dcal, piezo, pm400, ppms,
+smaract, smb, sr7230, stage, tc200,
+vna (drivers pna = Keysight PNA-X, cmt = Copper Mountain C1209, harogic =
+Harogic PNB-60; librevna and s5085 are verified), kepco over GPIB,
 windfreak, zpiezo. The per-module hardware checklists are in
 [`DEVELOPER_NOTES.md`](DEVELOPER_NOTES.md) section 11 and each module's README.
+
+## MO spectrometer -- in daily use since 2026-12
+
+The magneto-optical (Faraday) spectrometer is the first setup that measures
+ONLY with AaltoFlow: SuperK EXTREME + SELECT -> sample in a cryostat between the
+poles of an electromagnet -> PEM-100 -> balanced receiver, with the Signaloc on
+the PEM's 1f and the SR830 on its 2f, the Lake Shore 331 on the cryostat, the
+GM08 on the field and a Kepco BOP 50-8D (analog programming) driving the magnet.
+Seven modules (superk, pem100 x 2 as instances, signaloc, sr830, ls331, gm08,
+kepco) and the scan server run on the setup's PC; scans are queued there and
+watched from the office through the scan server.
+
+**Evidence (the scan server's data folder, 2026-12-06 .. 08):** many
+measurements, for example a temperature x wavelength x field map
+(14 x 35 x 41 = 20,090 points, 11.9 h unattended, every point finite on every
+detector): ls331 setpoint 5 -> 300 K with a soak before each spectrum, input A
+4.8 .. 300.2 K; SuperK line 1 500 .. 800 nm; the magnet
++50 -> -50 -> +50 V as two segments (the GM08 read +-264 mT); dark readings of
+both lock-ins recorded at the start with the light off (the `record` step);
+magnet to 0 V after every spectrum and output off at the end. Also field loops
+of 141 .. 1835 points, power and settle series, and transmission spectra.
+
+**Found on the hardware and fixed (each with a test that fails on the old code):**
+- The 331 keeps a setpoint in five digits (104.408 K is stored as 104.40); the
+  brain took the rounded read-back for a front-panel change and a night scan
+  waited out its settle timeout (1334fd4). The SR830's FREQ has the same
+  5-digit trap (92ad679); 14 modules were audited for rounded echoes (ce08d08,
+  gotcha #51 in DEVELOPER_NOTES).
+- GM08: ranges and auto range as the meter really does them (93c29bc,
+  f5296be); its settle (0.5 s) lagged the field by ~12 mT per
+  branch at 5 K, so the scans use 1.0 s.
+- Kepco BOP 50-8D on the analog input: the programming gain is 5 V/V (read on
+  the front display), not the 20-10's 2 V/V -- a wrong gain is a 2.5x wrong
+  field (523a031).
+- SuperK: a scan pauses when the light goes away by itself (6c0929f).
+- scan-core: a service that does not answer pauses the scan instead of ending
+  it (875ea4d); a panel's Acquire pressed during a scan's acquisition no longer
+  breaks the scan (7cd40ea).
+
+**Not yet:** the 331's hardware ramp in a fly scan; kepco over GPIB; an optical
+check of the SuperK wavelength; the GM08's over-range reading.
 
 ## superk -- NKT SuperK EXTREME + SELECT (MO setup)
 

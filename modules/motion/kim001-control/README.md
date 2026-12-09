@@ -12,7 +12,7 @@ Ports: **command 5637**, **status 5638** (rule: `cmd = 5555 + 2n`, `pub = cmd + 
 
 *The focus axis at +60 um above the datum, with the leash armed at +/-20000 steps (+/-400 um at the nominal 20 nm per step).*
 
-> **Status: simulation only.** Nothing here has run on a KIM001 yet. The real
+> **Status: partly verified** on a KIM001 (2026-11-10, docs/VERIFIED_INSTRUMENTS.md). The real
 > backend is kim-control's KIM101 backend (verified on hardware) cut down to one
 > channel; every vendor call that is not confirmed for the KIM001 is marked
 > `# VERIFY` in `src/kim001/backends/kinesis_kim001.py`.
