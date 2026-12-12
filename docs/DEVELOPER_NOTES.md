@@ -484,6 +484,8 @@ still assumes piezo/zpiezo.
     module that has no secure.py yet (the camera's piezo/zpiezo links do).
     The server key: this PC's own for localhost / its own name, else the
     keyring entry whose `pc`, `host` or `addresses` match the host.
+    Since 2026-12-12 it ALSO sends the socket through SSH when this PC
+    reaches that host so (section 4o) -- one more reason no client may skip it.
   - The guard: a key must be in the keyring (or be the service PC's own);
     the PC part of `client.host` must be one of that entry's names; `kind:
     machine` needs `machine = yes` (the service's own PC: yes unless the
@@ -1909,6 +1911,63 @@ measurement.
   entry, retired separately) would make it refusable lab-wide; not built.
 - No ETA before a scan runs (the suite's ETA comes from a per-point time the
   person enters); the assistant reports the number of points.
+
+### 4o. Through SSH, and the web view (2026-12-12)
+
+Lukas: "would it not be easier to point all devices to this single port?",
+"add this as another connection variant". User guide: `docs/SSH.md`.
+
+**One SSH connection as a SOCKS proxy, not a port forward per module.**
+`ssh -D` on the client's PC + libzmq's `SOCKS_PROXY` socket option. The client
+still connects to the lab PC's REAL address, so the server key
+(`secure_client` picks it by host), the identity and the control rules are
+untouched. With `ssh -L` every host would be "localhost": the client would
+expect its own key and every handshake would fail.
+
+- **Where clients decide:** `secure.secure_client` -> `route_client(sock, host)`
+  reads `ssh_routes.json` in `security_dir()` (per PC; only hosts listed there
+  are routed, the host text must match). No client has code of its own for it.
+  A client that connects without `secure_client` is NOT routed. A socket made
+  before the list changed keeps its way.
+- **There is no silent detour.** With the connection down, a routed client gets
+  no answer; it does not fall back to the direct way
+  (`scan-core/tests/test_ssh_route_wire.py`, over real sockets with a SOCKS
+  stand-in, `suite-common/tests/fake_ssh.py`).
+- **`suite_common/ssh_route.py`** (no Qt): the list, the ssh command, `Tunnel`
+  (one ssh.exe, restarted 2 / 5 / 15 / 60 s after it drops; ssh's last words ->
+  one sentence, `explain`), `Tunnels` (one per listed PC). If the proxy port is
+  already served (a second Mission Control, ssh by hand), that one is used.
+  Mission Control owns the `Tunnels`; its callbacks come from threads and go
+  through a Qt signal.
+- **`BatchMode=yes`**: ssh may never ask anything, there is nobody to answer.
+  So the fingerprint is accepted once, by a person, in a console.
+- **Port probes lie through a proxy:** ssh reports "connected" BEFORE it has
+  tried the far port, so "the port accepts" is true for a service that is down.
+  `probe_through` waits for the first byte of ZeroMQ's greeting (0xFF).
+- Each connection also forwards the far PC's web view to proxy port + 1.
+
+**The web view** (`scan-core/scan_core/web_view.py` + `web_view.html`, started by
+`scripts/run_web_view.py`): the scan server for a browser, standard library
+HTTP server + matplotlib.
+
+- A process of its own and a plain `ScanServerClient`: drawing for a phone must
+  not slow the engine. Pictures are drawn once per live revision, data is
+  fetched only while a page is open.
+- Version 1 = look + Pause, Resume, Abort, Stop queue, answer a pause. No take
+  control, no submit, no instrument: decided with Lukas. Later, maybe: the
+  queue, saved scans.
+- Access = SSH. It binds 127.0.0.1, not configurable, and holds no password.
+  What is left is another web page in the same browser: every press carries a
+  per-start secret, the Host header must be localhost (DNS rebinding), no
+  framing, a nonce CSP, and text only through `textContent`.
+- A press carries the scan name and queue position that were on screen; if
+  another scan runs by now it is refused (409). A phone's page may be minutes
+  behind.
+- Its card in Mission Control (`web_card.py`) is hard-wired, not a module: no
+  ZeroMQ ports, no `describe`, so there is nothing a module.toml could say.
+
+Not tried yet (2026-12-12): a real ssh.exe against a real lab PC; everything
+above ran against the SOCKS stand-in.
 
 ## 5. Shared code conventions
 

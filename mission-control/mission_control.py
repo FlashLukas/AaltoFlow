@@ -56,6 +56,7 @@ from suite_common import hwlock
 from suite_common import secure
 from suite_common import ai_access
 from suite_common import slim
+from suite_common import ssh_route
 from suite_common import instruments as finder
 from suite_common import (ENDPOINTS_ENV, PRODUCT, add_remote, default_root,
                           discover, endpoints_json, gui_args, probe,
@@ -81,6 +82,8 @@ from suite_common.modules import (CATEGORIES, LOCAL_FILE, MANIFEST, ManifestErro
 from theme import COLORS as C, DARK, set_theme, build_stylesheet, apply_palette  # noqa: E402
 from security_window import SecurityDialog, style_badge  # noqa: E402
 from ai_access_window import AiAccessDialog  # noqa: E402
+from ssh_window import SshDialog, state_text as ssh_state_text  # noqa: E402
+from web_card import WebViewCard  # noqa: E402
 from ai_access_window import style_badge as style_ai_badge  # noqa: E402
 from datafile_start import plan_rows, run_helper  # noqa: E402
 from datafile_dialog import DataFileDialog  # noqa: E402
@@ -340,7 +343,9 @@ def _ask(host: str, port: int, timeout_ms: int, module: str, req: dict) -> dict 
         sock.setsockopt(zmq.SNDTIMEO, timeout_ms)
         try:
             if module:
-                secure.secure_client(sock, host, module)
+                secure.secure_client(sock, host, module)   # ... and through SSH, if so
+            else:
+                secure.route_client(sock, host)
             sock.connect(f"tcp://{host}:{int(port)}")
             sock.send_json(req)
             return sock.recv_json()
@@ -408,6 +413,7 @@ def load_cached_describe(module_id: str) -> tuple[dict | None, float | None]:
 class Bridge(QtCore.QObject):
     """Background threads report here; Qt delivers it on the GUI thread."""
     probed = QtCore.Signal(dict)                  # id -> up?
+    ssh_changed = QtCore.Signal(object)           # an ssh_route.Tunnel went up or down
     held = QtCore.Signal(list)                    # hwlock.held(): addresses claimed on this PC
     described = QtCore.Signal(str, object)        # id, manifest or None
     file_modules = QtCore.Signal(str, object)     # data file, scan-core helper's answer
@@ -2160,6 +2166,8 @@ class ModuleCard(QtWidgets.QFrame):
                                        "   [instance]" if spec.instance else ""))
         self.desc.setText(spec.description or "")
         where = f"{spec.host}" if spec.remote else (spec.dir.name if spec.dir else "")
+        if spec.remote and ssh_route.secure.ssh_route(spec.host) is not None:
+            where += "  ·  through SSH: " + ssh_state_text(self.win.tunnels.get(spec.host))[0]
         ports = f"cmd {spec.cmd} · pub {spec.pub}"
         if not spec.remote and not spec.ports_claimed and spec.is_instrument:
             # not started on this PC yet: chosen for good at its first start
@@ -2717,6 +2725,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._file_reading: str | None = None   # the data file being read, if any
         self.setAcceptDrops(True)               # a .nc dropped on the window
         self.prober = Prober(self.bridge)
+        # the SSH connections to the PCs listed in "SSH..." (none by default),
+        # open as long as this window is. Their threads only emit a signal.
+        self.bridge.ssh_changed.connect(self._on_ssh_changed)
+        self.tunnels = ssh_route.Tunnels(on_change=self.bridge.ssh_changed.emit)
+        self.tunnels.sync()
         self.suite_proc: QtCore.QProcess | None = None   # scan-core, opened at most once
         self.viewer_proc: QtCore.QProcess | None = None  # the data viewer, likewise
         self.catalogue_proc: QtCore.QProcess | None = None  # the run catalogue, likewise
@@ -2834,14 +2847,26 @@ class MainWindow(QtWidgets.QMainWindow):
         add.clicked.connect(self.add_remote)
         # Settings backup: every tuned .ini, calibration and launcher choice in
         # one .zip, to move to a new PC or keep safe (suite_common.settings_bundle).
-        exp = QtWidgets.QPushButton("Export settings…")
-        exp.setToolTip("Save every module's settings (.ini), calibrations, this PC's "
-                       f"{LOCAL_FILE}, the profiles and the panel layouts into one .zip")
-        exp.clicked.connect(lambda: self.export_settings())
-        imp = QtWidgets.QPushButton("Import settings…")
-        imp.setToolTip("Read a settings .zip back. Shows what would change first, "
-                       "and keeps a backup of every file it replaces.")
-        imp.clicked.connect(lambda: self.import_settings())
+        # The three rarely used entries share one menu, or this row is wider
+        # than the window.
+        settings_btn = QtWidgets.QPushButton("Settings")
+        menu = QtWidgets.QMenu(settings_btn)
+        menu.setToolTipsVisible(True)
+        for text, tip, call in (
+                ("Export settings…",
+                 "Save every module's settings (.ini), calibrations, this PC's "
+                 f"{LOCAL_FILE}, the profiles and the panel layouts into one .zip",
+                 self.export_settings),
+                ("Import settings…",
+                 "Read a settings .zip back. Shows what would change first, "
+                 "and keeps a backup of every file it replaces.", self.import_settings),
+                ("Setup name…",
+                 "Name this setup (Cryostat 2, Optical bench ...). Every scan file records it,\n"
+                 "and the Catalogue can search by it.", self.edit_setup_name)):
+            act = menu.addAction(text)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda _=False, c=call: c())
+        settings_btn.setMenu(menu)
         inst = QtWidgets.QPushButton("Instruments…")
         inst.setToolTip("Which instruments this PC can see (GPIB, USB, LAN, COM ports), "
                         "who each one is, and which module it fits")
@@ -2856,12 +2881,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sec_badge = QtWidgets.QLabel()
         self.sec_badge.setToolTip("The lab's security policy as this PC reads it "
                                   "(Security… to change it)")
+        ssh_btn = QtWidgets.QPushButton("SSH…")
+        ssh_btn.setToolTip("PCs of the lab that this PC reaches through one SSH connection\n"
+                           "(port 22) instead of a port per module")
+        ssh_btn.clicked.connect(lambda: self.show_ssh())
         mrow.addWidget(rescan); mrow.addWidget(inst); mrow.addWidget(add_mod); mrow.addWidget(add)
-        setup_btn = QtWidgets.QPushButton("Setup name…")
-        setup_btn.setToolTip("Name this setup (Cryostat 2, Optical bench ...). Every scan file records it,\n"
-                             "and the Catalogue can search by it.")
-        setup_btn.clicked.connect(lambda: self.edit_setup_name())
-        mrow.addWidget(exp); mrow.addWidget(imp); mrow.addWidget(setup_btn)
+        mrow.addWidget(ssh_btn)
+        mrow.addWidget(settings_btn)
         mrow.addWidget(sec); mrow.addWidget(self.sec_badge)
         # AI access (MCP): what an AI assistant may do through the scan server,
         # and connecting Claude to it (ai_access_window.py). The badge says the
@@ -2891,6 +2917,8 @@ class MainWindow(QtWidgets.QMainWindow):
         # (Lukas, 2026-10-05: "always up there, visually slightly separated")
         self.instr_tag = QtWidgets.QLabel("INSTRUMENTS"); self.instr_tag.setObjectName("sectiontag")
         self.instr_tag.setContentsMargins(0, 8, 0, 0)
+        self.web_card = WebViewCard(self, ROOT, ROOT / SUITE_DIR, module_icon, dot, build_command)
+        self.vlist.addWidget(self.web_card)
         self.vlist.addWidget(self.instr_tag)
         self.vlist.addStretch(1)
         scroll.setWidget(holder)
@@ -3113,9 +3141,13 @@ class MainWindow(QtWidgets.QMainWindow):
         i = 0
         for spec in pinned:
             self.vlist.insertWidget(i, self.cards[spec.id]); i += 1
+        # right under the scan server, whose web page it is
+        self.web_card.setVisible(self.web_card.available)
+        self.vlist.removeWidget(self.web_card)
+        self.vlist.insertWidget(i, self.web_card); i += 1
         # the label only when there is something above it to be separated from
         self.vlist.insertWidget(i, self.instr_tag); i += 1
-        self.instr_tag.setVisible(bool(pinned))
+        self.instr_tag.setVisible(bool(pinned) or self.web_card.available)
         for k, spec in enumerate(shown):
             card = self.cards[spec.id]
             self.vlist.insertWidget(i + k, card)
@@ -3220,6 +3252,37 @@ class MainWindow(QtWidgets.QMainWindow):
             dlg.refresh()
         dlg.show(); dlg.raise_()
         return dlg
+
+    def show_ssh(self) -> SshDialog:
+        """The SSH window (non-modal, like Security and AI access)."""
+        dlg = getattr(self, "_ssh", None)
+        if dlg is None:
+            dlg = self._ssh = SshDialog(
+                self, tunnels=self.tunnels, log=self.log, on_change=self._ssh_list_changed,
+                hosts={m.host for m in self.found.modules if m.remote})
+        else:
+            dlg.refresh()
+        dlg.show(); dlg.raise_()
+        return dlg
+
+    def _ssh_list_changed(self):
+        self.tunnels.sync()
+        self._refresh_remote_cards()
+
+    def _refresh_remote_cards(self):
+        for card in self.cards.values():
+            if card.spec.remote:
+                card.set_spec(card.spec)      # its "through SSH" words
+        self.prober.probe_now()
+
+    def _on_ssh_changed(self, tunnel):
+        words, color = ssh_state_text(tunnel)
+        self.log(f"[ssh] {tunnel.host}: {words}" +
+                 (f" -- {tunnel.message}" if tunnel.message else ""),
+                 "warn" if color == "danger" else "info")
+        self._refresh_remote_cards()
+        if getattr(self, "_ssh", None) is not None:
+            self._ssh.refresh()
 
     def refresh_ai_badge(self) -> None:
         try:
@@ -3775,6 +3838,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for card in self.cards.values():
             if card.owns_service:
                 card.stop_service()
+        self.web_card.stop()
+        self.tunnels.stop()           # last: a remote GUI may still be saying goodbye
         super().closeEvent(ev)
 
 
@@ -3795,6 +3860,7 @@ def main(argv=None) -> int:
     app.setStyleSheet(build_stylesheet())
     win = MainWindow()
     win.show()
+    QtCore.QTimer.singleShot(1500, win.web_card.autostart)
     return app.exec()
 
 

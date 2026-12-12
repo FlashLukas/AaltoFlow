@@ -134,12 +134,12 @@ def remove_route(host: str) -> bool:
 # ---------------------------------------------------------- the commands ---
 
 def find_ssh() -> str | None:
-    """Windows' own ssh.exe (part of Windows 10/11), or the one on the PATH."""
-    found = shutil.which("ssh")
-    if found:
-        return found
+    """Windows' own ssh.exe (part of Windows 10/11), else the one on the PATH.
+
+    Windows' own first: Git brings another one, which may be earlier on the
+    PATH and cannot use the keys held by Windows' ssh-agent."""
     p = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH" / "ssh.exe"
-    return str(p) if p.is_file() else None
+    return str(p) if p.is_file() else shutil.which("ssh")
 
 
 def _who(host: str, r: dict) -> list[str]:

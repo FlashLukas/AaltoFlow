@@ -102,6 +102,7 @@ SIZES = {
     "mission-control-security-pc": (900, 600),
     "mission-control-security-pcs": (900, 600),
     "mission-control-security-policy": (900, 600),
+    "mission-control-ssh": (860, 470),
     "suite-control": (1500, 950),
     "suite-control-dynacool": (1500, 950),
     "suite-scan": (1500, 950),
@@ -1470,6 +1471,33 @@ def _mission_control_security(tab: int):
     return make
 
 
+def _mission_control_ssh(theme):
+    """The SSH window with two made-up PCs. Nothing is connected: the states
+    are typed in (the real list and the real ssh are never touched)."""
+    _no_security_setup()
+    _neutral_local_settings()
+    sys.path.insert(0, str(ROOT / "mission-control"))
+    import mission_control
+    from types import SimpleNamespace
+    from suite_common import ssh_route
+
+    def show():
+        return mission_control.main(["--theme", theme])
+
+    def warm_up(win):
+        ssh_route.set_route("lab-pc-1", "anna")
+        ssh_route.set_route("lab-pc-2", "anna")
+        states = {"lab-pc-1": SimpleNamespace(state="up", message=""),
+                  "lab-pc-2": SimpleNamespace(
+                      state="down", message=ssh_route.explain("Connection timed out"))}
+        win.tunnels = SimpleNamespace(get=states.get, stop=lambda: None)
+        dlg = win.show_ssh()
+        dlg.table.selectRow(0)
+        return dlg
+
+    return show, warm_up, 1.0
+
+
 def _pm16(theme):
     from pm16.config import Config
     from pm16.sim_system import build_sim_system
@@ -1815,6 +1843,7 @@ TARGETS = {
     "mission-control-security-pc": _mission_control_security(0),
     "mission-control-security-pcs": _mission_control_security(1),
     "mission-control-security-policy": _mission_control_security(2),
+    "mission-control-ssh": _mission_control_ssh,
 }
 
 

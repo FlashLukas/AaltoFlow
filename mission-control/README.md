@@ -94,6 +94,23 @@ still add it while the other PC is off: pick the module type by hand. A remote
 card has a GUI button but no Start/Stop, since the service belongs to that PC.
 **Remove** deletes it from the list; the service itself is not touched.
 
+## Through SSH
+
+**SSH...** lists the lab PCs this PC reaches through one SSH connection (port
+22) instead of a port per module, for networks that let nothing else through.
+Mission Control keeps the connections open while it runs; its cards, the GUIs
+and the measurement suite use them by themselves. Set-up, step by step:
+[docs/SSH.md](../docs/SSH.md).
+
+![ssh window](../front-panels/mission-control-ssh.png)
+
+## Web view
+
+The card under the scan server serves that scan server as a web page: progress,
+live map, queue, log, and Pause / Abort / Stop queue, for a phone or a PC
+without AaltoFlow. The page is for this PC only; from elsewhere it is opened
+through SSH ([docs/SSH.md](../docs/SSH.md), section 3).
+
 ## Where the choices are saved
 
 Ports, real/sim flags, the card order, hidden modules, remote services and instances go in `../suite_local.json`, which is
@@ -101,7 +118,7 @@ this PC's file (not in git). The measurement suite in scan-core reads the same
 file, which is how it follows the launcher. Profiles are in `profiles.json`
 next to this script.
 
-**Export settings…** writes all of it into one `.zip`: `suite_local.json`,
+**Settings > Export settings…** writes all of it into one `.zip`: `suite_local.json`,
 `profiles.json`, scan-core's panel layouts, and every module's `*.ini`,
 `*calibration*.json` and `Calibrations\` folder (the same "lab data" rule the
 installer protects, so a new module is covered automatically), and the lab's

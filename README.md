@@ -1031,6 +1031,11 @@ live map, log, pause banners -- with Abort (always allowed) and the pause
 answers (with control). Starting scans from the office is the next phase.
 Details: [scan-core/README.md](scan-core/README.md), "The scan server".
 
+**Only SSH gets through to the lab PC, or you are on a phone?** One SSH
+connection can carry everything, and the **Web view** card shows the running
+scan in a browser, with Pause, Abort and Stop queue:
+[docs/SSH.md](docs/SSH.md).
+
 ## Installing on a lab PC
 
 **Step-by-step manual -- Setup.exe, git (install and update), and a PC with no

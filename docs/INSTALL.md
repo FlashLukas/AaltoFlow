@@ -133,7 +133,7 @@ cd C:\Users\$env:USERNAME\Documents\AaltoFlow
 it. A running service keeps files of its environment open.
 
 **2. Save your settings** (once in a while, and always before a big update):
-Mission Control > **Export settings...** writes one zip with every module's
+Mission Control > Settings > **Export settings...** writes one zip with every module's
 `.ini`, the calibrations and the launcher's settings. **Import settings...**
 restores it -- also on a new PC.
 

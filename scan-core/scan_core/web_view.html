@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<!-- The web view's page (scan_core/web_view.py serves it and explains the
+     rules). Everything that comes from the scan server is put in as TEXT
+     (textContent), never as HTML: a scan's name is whatever somebody typed. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Scan server</title>
+<link rel="icon" href="/icon.svg">
+<style nonce="{{nonce}}">
+:root {
+  --bg:#0e1013; --panel:#171a1f; --hi:#1e222a; --border:#2a2f37; --text:#e8eaed;
+  --muted:#8b929c; --ok:#3ddc84; --danger:#ff5c5c; --accent:#ff9e2c; --on-accent:#14100a;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg:#eef0f3; --panel:#fff; --hi:#f4f5f7; --border:#d3d8df; --text:#1c1f24;
+          --muted:#5c636e; --ok:#16834a; --danger:#c62828; --accent:#d9821a; --on-accent:#fff; }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text);
+       font:16px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif; }
+main { max-width:860px; margin:0 auto; padding:14px 14px 40px; }
+[hidden] { display:none !important; }
+header { display:flex; align-items:center; gap:10px; margin:2px 2px 14px; }
+header h1 { font-size:17px; margin:0; flex:1; min-width:0; overflow:hidden;
+            text-overflow:ellipsis; white-space:nowrap; }
+.dot { width:11px; height:11px; border-radius:50%; background:var(--muted); flex:none; }
+.dot.ok { background:var(--ok); } .dot.bad { background:var(--danger); }
+.muted { color:var(--muted); } .small { font-size:14px; }
+section { background:var(--panel); border:1px solid var(--border); border-radius:12px;
+          padding:14px 16px; margin-bottom:12px; }
+section h2 { font-size:13px; font-weight:600; color:var(--muted); margin:0 0 8px; }
+.alert { border-color:var(--danger); } .ask { border-color:var(--accent); }
+#state { font-size:22px; font-weight:650; overflow-wrap:anywhere; }
+#bar { height:10px; border-radius:5px; background:var(--hi); margin:12px 0 8px; overflow:hidden; }
+#fill { height:100%; width:0; background:var(--accent); transition:width .4s; }
+#numbers { display:flex; flex-wrap:wrap; gap:2px 18px; font-variant-numeric:tabular-nums; }
+#where { margin-top:8px; overflow-wrap:anywhere; }
+.buttons { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; }
+button { font:inherit; font-weight:600; min-height:48px; padding:0 18px; border-radius:10px;
+         border:1px solid var(--border); background:var(--hi); color:var(--text);
+         flex:1 1 120px; cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+button.danger { color:var(--danger); border-color:var(--danger); background:transparent; }
+button:disabled { opacity:.4; cursor:default; }
+button:focus-visible, select:focus-visible, summary:focus-visible
+  { outline:2px solid var(--accent); outline-offset:2px; }
+#said { min-height:1.45em; margin-top:10px; } #said.bad { color:var(--danger); }
+#picks { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+#picks label { flex:1 1 130px; font-size:13px; color:var(--muted); min-width:0; }
+select { font:inherit; width:100%; min-height:42px; border-radius:8px; padding:0 8px;
+         border:1px solid var(--border); background:var(--hi); color:var(--text); }
+#plot { display:block; width:100%; height:auto; border-radius:8px; }
+ol { margin:0; padding-left:24px; } li { padding:3px 0; overflow-wrap:anywhere; }
+li.now { font-weight:650; }
+summary { cursor:pointer; min-height:28px; color:var(--muted); font-size:13px; font-weight:600; }
+pre { margin:8px 0 0; font:12.5px/1.5 Consolas,ui-monospace,monospace; white-space:pre-wrap;
+      overflow-wrap:anywhere; max-height:420px; overflow-y:auto; }
+dialog { background:var(--panel); color:var(--text); border:1px solid var(--border);
+         border-radius:14px; padding:20px; width:min(420px, calc(100vw - 32px)); }
+dialog::backdrop { background:rgba(0,0,0,.6); }
+dialog p { margin:0 0 6px; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <span class="dot" id="dot"></span>
+    <h1 id="title">Scan server</h1>
+    <span class="muted small" id="link">connecting…</span>
+  </header>
+
+  <section class="alert" id="lost" hidden>
+    <strong>No connection to the scan server</strong>
+    <div class="muted" id="lost-why"></div>
+  </section>
+
+  <section class="ask" id="ask" hidden>
+    <h2>The scan is waiting for you</h2>
+    <div id="ask-text"></div>
+    <div class="buttons">
+      <button class="primary" data-answer="continue">Continue</button>
+      <button class="danger" data-answer="abort">Abort scan</button>
+      <button class="danger" data-answer="all">Abort all</button>
+    </div>
+  </section>
+
+  <section class="alert" id="faults" hidden>
+    <h2>Paused by a fault</h2>
+    <div id="faults-text"></div>
+    <div class="muted small">Clear it in the measurement suite once the cause is fixed.</div>
+  </section>
+
+  <section>
+    <div id="state">…</div>
+    <div class="muted small" id="by"></div>
+    <div id="run" hidden>
+      <div id="bar"><div id="fill"></div></div>
+      <div id="numbers"><span id="points"></span><span id="eta"></span><span id="qeta"></span></div>
+      <div class="muted small" id="where"></div>
+    </div>
+    <div class="buttons" id="main-buttons">
+      <button id="pause" disabled>Pause</button>
+      <button id="abort" class="danger" disabled>Abort scan</button>
+      <button id="stop_queue" class="danger" disabled>Stop queue</button>
+    </div>
+    <div id="said" class="small" role="status"></div>
+  </section>
+
+  <section id="live" hidden>
+    <div id="picks">
+      <label>Shown<select id="det"></select></label>
+      <label>X<select id="x"></select></label>
+      <label>Y<select id="y"></select></label>
+    </div>
+    <img id="plot" alt="Live data of the running scan">
+  </section>
+
+  <section id="queue" hidden>
+    <h2>Queue</h2>
+    <ol id="queue-list"></ol>
+  </section>
+
+  <section>
+    <details id="log"><summary>Log</summary><pre id="log-text"></pre></details>
+  </section>
+</main>
+
+<dialog id="sure">
+  <p><strong id="sure-title"></strong></p>
+  <p class="muted" id="sure-text"></p>
+  <div class="buttons">
+    <button id="sure-no">Cancel</button>
+    <button id="sure-yes" class="danger"></button>
+  </div>
+</dialog>
+
+<script nonce="{{nonce}}">
+"use strict";
+const SECRET = "{{secret}}";             // only this page knows it: see web_view.py
+const $ = id => document.getElementById(id);
+const text = (id, s) => { if ($(id).textContent !== s) $(id).textContent = s; };
+let st = null, pending = false, logN = -1, shownUrl = "", pickKey = "";
+
+// ---- small things ---------------------------------------------------------
+function span(s) {                       // seconds -> "3 h 20 min"
+  if (s == null) return "";
+  if (s < 90) return Math.round(s) + " s";
+  const m = Math.round(s / 60);
+  return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+}
+function clock(s) {                      // seconds from now -> "14:32" ("Tue 14:32" later on)
+  const d = new Date(Date.now() + s * 1000), far = s > 64800;
+  return d.toLocaleString(undefined, {hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+                                      ...(far ? {weekday: "short"} : {})});
+}
+function said(s, bad) { text("said", s); $("said").classList.toggle("bad", !!bad); }
+
+// ---- showing --------------------------------------------------------------
+const STATE = {idle: "Nothing is running", running: "Running", paused: "Paused",
+               waiting_operator: "Waiting for you"};
+
+function show(s) {
+  if (st && s.connected && st.scan !== s.scan && !pending) said("");   // about another scan
+  st = s;
+  const up = s.connected;
+  $("dot").className = "dot " + (up ? "ok" : "bad");
+  text("link", up ? "live" : "no connection");
+  $("lost").hidden = up;
+  if (!up) {
+    text("lost-why", (s.problem || "") + " What is shown below may be old.");
+    buttons();
+    return;
+  }
+  const name = s.setup_name ? s.setup_name + " · " + s.pc : s.pc;
+  text("title", name); document.title = (s.busy ? Math.floor(s.progress) + " % · " : "") + name;
+
+  const q = s.queue || {};
+  text("state", s.busy ? STATE[s.state] + ": " + s.scan : STATE.idle);
+  text("by", s.busy ? (s.started_by ? "started by " + s.started_by : "") :
+       [q.summary, s.error].filter(Boolean).join(" · "));
+  $("run").hidden = !s.busy;
+  if (s.busy) {
+    $("fill").style.width = s.progress + "%";
+    text("points", s.total ? "point " + s.done + " of " + s.total : "starting");
+    text("eta", s.eta_s == null || !s.done ? "" :
+         span(s.eta_s) + " left, until about " + clock(s.eta_s));
+    text("qeta", q.n > 1 ? "scan " + q.pos + " of " + q.n +
+         (s.queue_eta_s == null ? "" : ", all done about " + clock(s.queue_eta_s)) : "");
+    text("where", s.pause_message ? "" : (s.where || "").split("   ")
+         .filter(b => !/^(point|scan|starting|~)/.test(b)).join(" · "));
+  }
+  $("ask").hidden = !(s.busy && s.pause_message);
+  $("main-buttons").hidden = !$("ask").hidden;       // the question has its own
+  text("ask-text", s.pause_message || "");
+  const faults = [...(s.faults || []).map(f => f.module + ": " + f.message),
+                  ...(s.save_error ? ["Saving failed: " + s.save_error] : [])];
+  $("faults").hidden = !(s.busy && faults.length);
+  text("faults-text", faults.join("\n"));
+
+  $("queue").hidden = !(q.names && q.names.length > 1);
+  const res = q.results || [];
+  const rows = (q.names || []).map((n, i) => n + (res[i] ? " – " + res[i][1] : ""));
+  const key = JSON.stringify([rows, s.busy && q.pos]);
+  if ($("queue-list").dataset.key !== key) {
+    $("queue-list").dataset.key = key;
+    $("queue-list").replaceChildren(...rows.map((r, i) => {
+      const li = document.createElement("li");
+      li.textContent = r + (s.busy && i === q.pos - 1 ? " – running" : "");
+      li.className = s.busy && i === q.pos - 1 ? "now" : res[i] ? "muted" : "";
+      return li;
+    }));
+  }
+  buttons(); picks(); plot(); log();
+}
+
+function buttons() {
+  const on = st && st.connected && st.busy && !pending;
+  text("pause", st && st.user_paused ? "Resume" : "Pause");
+  $("pause").classList.toggle("primary", !!(st && st.user_paused));
+  $("pause").disabled = !on || (st.state === "waiting_operator");
+  $("abort").disabled = !on;
+  $("stop_queue").disabled = !on;
+  $("stop_queue").hidden = !(st && st.queue && st.queue.n > 1);
+  document.querySelectorAll("[data-answer]").forEach(b => { b.disabled = !on; });
+}
+
+// ---- the picture ----------------------------------------------------------
+function options(id, values, chosen) {
+  $(id).replaceChildren(...values.map(([v, label]) => {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = label; o.selected = v === chosen;
+    return o;
+  }));
+}
+function picks() {
+  const dets = (st.live && st.live.detectors) || [];
+  $("live").hidden = !dets.length;
+  const key = JSON.stringify([dets, st.live && st.live.shown]);
+  if (!dets.length || key === pickKey) return;
+  pickKey = key;
+  const was = $("det").value;                       // "" = follow the suite
+  const det = dets.some(d => d.name === was) ? was : "";
+  const follow = st.live.shown ? "As in the suite (" + st.live.shown[0] + ")" : "As in the suite";
+  options("det", [["", follow], ...dets.map(d => [d.name, d.name])], det);
+  axes();
+}
+function axes() {
+  const d = st.live.detectors.find(d => d.name === $("det").value);
+  const dims = d ? d.dims : [];
+  $("x").parentElement.hidden = $("y").parentElement.hidden = !d;
+  const x = dims.includes($("x").value) ? $("x").value : dims[dims.length - 1] || "";
+  let y = $("y").value;
+  if (!dims.includes(y) || y === x) y = $("y").dataset.curve === "1" ? "" :
+      [...dims].reverse().find(v => v !== x) || "";
+  options("x", dims.map(v => [v, v]), x);
+  options("y", [["", "(curve)"], ...dims.filter(v => v !== x).map(v => [v, v])], y);
+}
+function plot() {
+  if ($("live").hidden || document.hidden) return;
+  const q = new URLSearchParams({rev: st.live.rev, det: $("det").value,
+    w: Math.round($("plot").parentElement.clientWidth - 32), s: window.devicePixelRatio || 1,
+    theme: matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"});
+  if ($("det").value) { q.set("x", $("x").value); q.set("y", $("y").value || "-"); }
+  const url = "/api/live.png?" + q;
+  if (url !== shownUrl) { shownUrl = url; $("plot").src = url; }
+}
+$("det").onchange = () => { $("y").dataset.curve = ""; axes(); plot(); };
+$("x").onchange = () => { axes(); plot(); };
+$("y").onchange = () => { $("y").dataset.curve = $("y").value ? "" : "1"; plot(); };
+let resized; window.onresize = () => { clearTimeout(resized); resized = setTimeout(() => st && plot(), 300); };
+
+// ---- the log --------------------------------------------------------------
+async function log() {
+  if (!$("log").open || logN === st.log_n) return;
+  logN = st.log_n;
+  try {
+    const r = await (await fetch("/api/log")).json();
+    const box = $("log-text"), end = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.textContent = (r.lines || [r.error]).join("\n");
+    if (end) box.scrollTop = box.scrollHeight;
+  } catch (e) { logN = -1; }
+}
+$("log").ontoggle = () => { logN = -1; if (st && st.connected) log(); };
+
+// ---- the buttons ----------------------------------------------------------
+async function act(action, seen, more) {
+  if (pending) return;
+  pending = true; buttons(); said("Sending…");
+  try {
+    const r = await fetch("/api/act", {method: "POST",
+      headers: {"Content-Type": "application/json", "X-AaltoFlow": SECRET},
+      body: JSON.stringify({action, scan: seen.scan, pos: seen.queue.pos, ...more})});
+    const a = await r.json();
+    said(a.said || a.error, !r.ok);
+  } catch (e) {
+    said("No connection: it is not known whether this arrived. Look at the state above.", true);
+  }
+  pending = false;
+  await poll();
+}
+// What was on screen when the button was pressed travels with it, so a press
+// meant for this scan cannot hit the next one.
+function sure(title, why, yes, go, harmless) {
+  $("sure-yes").className = harmless ? "primary" : "danger";
+  text("sure-title", title); text("sure-text", why); text("sure-yes", yes);
+  $("sure-yes").onclick = () => { $("sure").close(); go(); };
+  $("sure").showModal();
+  $("sure-no").focus();
+}
+$("sure-no").onclick = () => $("sure").close();
+$("pause").onclick = () => {
+  const s = st;
+  if (!s.user_paused) return act("pause", s);
+  sure("Resume '" + s.scan + "'?", "The instruments move again.", "Resume", () => act("resume", s), true);
+};
+$("abort").onclick = () => { const s = st;
+  sure("Abort '" + s.scan + "'?", "The data measured so far are kept." +
+       (s.queue.pos < s.queue.n ? " The queue goes on with the next scan." : ""),
+       "Abort scan", () => act("abort", s)); };
+$("stop_queue").onclick = () => { const s = st;
+  sure("Stop the whole queue?", "'" + s.scan + "' is aborted and the " +
+       (s.queue.n - s.queue.pos) + " after it are not measured.", "Stop queue",
+       () => act("stop_queue", s)); };
+document.querySelectorAll("[data-answer]").forEach(b => { b.onclick = () => { const s = st;
+  sure(b.textContent + "?", s.pause_message, b.textContent,
+       () => act("answer", s, {answer: b.dataset.answer, message: s.pause_message}),
+       b.dataset.answer === "continue"); }; });
+
+// ---- asking every 2 s, only while the page is looked at -------------------
+let timer;
+async function poll() {
+  clearTimeout(timer);
+  try {
+    const stop = new AbortController(), t = setTimeout(() => stop.abort(), 8000);
+    const r = await fetch("/api/state", {signal: stop.signal});
+    clearTimeout(t);
+    show(await r.json());
+  } catch (e) {
+    show({...(st || {}), connected: false, problem: "This page lost its connection."});
+  }
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(poll, 2000);
+}
+document.onvisibilitychange = () => { if (!document.hidden) poll(); };
+poll();
+</script>
+</body>
+</html>

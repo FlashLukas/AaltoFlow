@@ -260,6 +260,7 @@ scan_core/
   data.py       # re-exports aaltoview.data (read measurements back)
   catalogue.py  # the run catalogue: SQLite index of the data folder + search + CLI
   eln.py        # send a run to eLabFTW (API v2): entry, preview, upload ledger, key store, CLI
+  web_view.py   # the scan server in a browser: live map, pause / abort (+ web_view.html; scripts/run_web_view.py)
   mcp_server.py # the scan server as tools for an AI assistant (MCP over stdio; scripts/run_mcp.py)
 apps/
   scan_builder.py  # PySide6 cockpit

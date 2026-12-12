@@ -798,7 +798,9 @@ def test_the_scan_server_is_pinned_above_the_instruments(env):
         win.move_card("magnet", "top")                # a custom order must not move it
         shown = _shown(mc, win)
         assert shown[0] == "scanserver"
-        assert win.vlist.indexOf(win.instr_tag) == 1 and not win.instr_tag.isHidden()
+        # (the Web view card, hidden without scan-core, has its place between)
+        assert win.vlist.indexOf(win.web_card) == 1 and win.web_card.isHidden()
+        assert win.vlist.indexOf(win.instr_tag) == 2 and not win.instr_tag.isHidden()
         card = win.cards["scanserver"]
         assert card.btn_up.isHidden() and card.btn_down.isHidden()
         assert card.real_check.isHidden()
@@ -1346,4 +1348,32 @@ def test_a_module_gets_its_ports_from_this_pcs_range_at_its_first_start(env):
     finally:
         mc.set_ports("far", None, None, root)
         shutil.rmtree(folder)
+        win.rescan(force=True)
+
+
+def test_a_remote_card_says_it_goes_through_ssh(env, tmp_path, monkeypatch):
+    """SSH… lists the PC -> its cards say so, with the connection's state."""
+    from types import SimpleNamespace
+    from suite_common import ssh_route
+    mc, win, root, app = env
+    monkeypatch.setenv("AALTOFLOW_SECURITY_DIR", str(tmp_path))
+    spec = SimpleNamespace(host="lab-1")
+    asked = []
+    monkeypatch.setattr(win, "tunnels", SimpleNamespace(
+        sync=lambda: asked.append("sync"), get=lambda h: spec and SimpleNamespace(
+            state="up", message="", host=h), stop=lambda: None))
+    mc.add_remote("lab-1", 16200, 16201, "magnet", root=root)
+    try:
+        win.rescan(force=True)
+        card = next(c for c in win.cards.values() if c.spec.remote)
+        assert "SSH" not in card.meta.text()
+        ssh_route.set_route("lab-1", "anna")
+        win._ssh_list_changed()
+        assert asked == ["sync"]
+        assert "through SSH: connected" in card.meta.text()
+        ssh_route.remove_route("lab-1")
+        win._ssh_list_changed()
+        assert "SSH" not in card.meta.text()
+    finally:
+        mc.remove_remote(card.spec.id, root=root)
         win.rescan(force=True)

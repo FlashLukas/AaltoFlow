@@ -187,3 +187,13 @@ def test_the_connections_follow_the_list(monkeypatch):
     finally:
         tt.stop()
     assert json.loads(ssh_route.routes_path().read_text()) == {}
+
+
+def test_windows_own_ssh_comes_before_gits(tmp_path, monkeypatch):
+    own = tmp_path / "System32" / "OpenSSH" / "ssh.exe"
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(ssh_route.shutil, "which", lambda name: "git-ssh")
+    assert ssh_route.find_ssh() == "git-ssh"
+    own.parent.mkdir(parents=True)
+    own.write_text("")
+    assert ssh_route.find_ssh() == str(own)

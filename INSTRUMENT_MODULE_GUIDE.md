@@ -434,7 +434,8 @@ reference implementation; copy its code, do not invent a variant.
 3. **Client** (`net/client.py`), every REQ socket:
    - `RCVTIMEO` AND `SNDTIMEO` (a plain socket whose handshake an encrypted
      service refused blocks forever in `send` -- gotcha #47);
-   - `secure.secure_client(sock, host, "<key>")` before `connect`;
+   - `secure.secure_client(sock, host, "<key>")` before `connect` (it also
+     takes the socket through SSH where this PC is set up so);
    - on `zmq.Again`: close, `flipped = secure.no_answer(host, "<key>")`,
      rebuild, and resend ONCE when it flipped (kim's `_rpc` loop). Safe: a
      request in the wrong mode never reaches the service.
