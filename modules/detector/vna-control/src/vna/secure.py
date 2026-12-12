@@ -27,6 +27,7 @@ Files
                  security.json    {"keyring": "<the keyring folder>"}
                  this_pc.key      this PC's public key (+ metadata)
                  this_pc.key_secret   ... and its secret key: private
+                 ssh_routes.json  the PCs this PC reaches THROUGH SSH (below)
   keyring      <pc>.key           one per trusted PC: public key, and
                                   metadata pc / machine / addresses
                policy.json        {"mode": "off" | "warn" | "enforce",
@@ -45,6 +46,15 @@ and edits the policy (README, "Encryption and keys").
 The environment variable AALTOFLOW_SECURITY_DIR moves ``security_dir()``:
 the tests use it so that the security setup of the PC running them never
 changes what they test.
+
+Through SSH (2026-12-12). A network may let only ONE port of a PC through
+(22, SSH). Then one SSH connection to that PC, opened as a SOCKS proxy on this
+PC (``ssh -D``), can carry every module's traffic. ``ssh_routes.json`` lists
+the PCs reached this way, and ``secure_client`` -- which every client already
+calls for every socket it connects -- points the socket at that proxy. The
+HOST stays the far PC's real address: only so do the keys above (looked up by
+host) keep working unchanged. Who opens the SSH connection and writes the
+file: suite_common/ssh_route.py (Mission Control, "SSH...").
 
 Standard library at import; ``zmq`` is imported only where a socket or a key
 is made, so the launcher's tools can import this with any plain Python.
@@ -486,15 +496,51 @@ def flip_generation() -> int:
     return _flip_gen[0]
 
 
+#: in security_dir(): {"<host>": {"proxy_port": 21080, ...}} -- the PCs this
+#: PC reaches through an SSH connection (written by suite_common/ssh_route.py)
+ROUTES_FILE = "ssh_routes.json"
+
+
+def ssh_route(host: str) -> dict | None:
+    """The SSH route to `host` ({"proxy_port": ...}), or None: go direct.
+
+    Matched on the host exactly as it is typed (lower case): the name a
+    client connects to is the name in the list. This PC itself is never
+    reached through SSH."""
+    h = str(host or "").strip().strip("[]").lower()
+    if not h or h in LOCAL_HOSTS:
+        return None
+    r = _read_json(security_dir() / ROUTES_FILE).get(h)
+    try:
+        return r if isinstance(r, dict) and 0 < int(r["proxy_port"]) < 65536 else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def route_client(sock, host: str) -> bool:
+    """Make `sock` (not yet connected) reach `host` through this PC's SSH
+    connection to it, when the PC has a route for it. False = direct, as
+    before. When the SSH connection is down the socket simply gets no answer,
+    like a switched-off PC, and ZeroMQ reconnects once it is back."""
+    r = ssh_route(host)
+    if r is None:
+        return False
+    import zmq
+    sock.setsockopt(zmq.SOCKS_PROXY, f"127.0.0.1:{int(r['proxy_port'])}".encode("ascii"))
+    return True
+
+
 def secure_client(sock, host: str, module: str) -> bool:
     """Make `sock` (REQ or SUB, not yet connected) a CurveZMQ client for
     `module` on `host`, when the lab's policy secures that module (or when
-    no_answer() found the running service speaking CurveZMQ anyway).
+    no_answer() found the running service speaking CurveZMQ anyway). It also
+    sends it through SSH when this PC reaches `host` that way (route_client).
 
-    Returns False (socket untouched: plain, as before) when it does not.
-    Raises SecurityError, saying what to do, when it does but this PC has no
+    Returns False (plain, as before) when the module is not secured.
+    Raises SecurityError, saying what to do, when it is but this PC has no
     key or the keyring has no key for `host`.
     """
+    route_client(sock, host)
     pol = policy()
     want = module_secured(module, pol)
     with _flip_lock:

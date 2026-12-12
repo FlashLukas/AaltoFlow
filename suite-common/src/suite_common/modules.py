@@ -1245,8 +1245,15 @@ def probe(host: str, port: int, timeout: float = 0.2) -> bool:
     """True if something accepts a TCP connection on host:port.
 
     Cheap, and answers "is a service up?" without speaking ZeroMQ. It cannot
-    tell WHICH service is listening -- `describe` does that.
+    tell WHICH service is listening -- `describe` does that. A PC reached
+    through SSH is asked through that connection (a round trip more, so it
+    waits longer than `timeout`).
     """
+    from . import secure
+    route = secure.ssh_route(host)
+    if route is not None:
+        from .ssh_route import probe_through
+        return probe_through(route["proxy_port"], host, int(port), max(timeout, 2.0))
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):
             return True
