@@ -1180,6 +1180,11 @@ DOI: [10.5281/zenodo.22959230](https://doi.org/10.5281/zenodo.22959230) (always 
 release too). We are also happy to
 hear what AaltoFlow was used for -- open an issue and tell us.
 
+## Acknowledgments
+
+This work was supported by the Research Council of Finland (formerly the Academy
+of Finland), fellowship project no. 376211.
+
 ## Credits and license
 
 AaltoFlow was developed by Lukáš Flajšman in the NanoSpin group of
