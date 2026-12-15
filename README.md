@@ -15,20 +15,35 @@ an instrument, every other window on another PC is a live **viewer**, and the
 STOP / RF-off buttons work from all of them -- see
 [Control](#control----one-controller-many-viewers).
 
-*Aalto* is Finnish for "wave". AaltoFlow was born as the Python replacement of
-the LabVIEW software of the TR-MOKE (time-resolved magneto-optical Kerr effect)
-setup of the NanoSpin group, Aalto University, and was called TRMOKE until
-2026-09-24. An installation can still say which setup it drives: Setup asks for a
+## Why AaltoFlow
+
+AaltoFlow replaces a number of separate control programs that we have been using
+in our laboratory. Each was written for one setup, and together they had two
+problems:
+
+- **Every program had its own data structure**, so data from different setups could
+  not be opened and compared with the same tools.
+- **They were hard to extend.** In the LabVIEW program of our TR-MOKE
+  (time-resolved magneto-optical Kerr effect) setup, for example, a scan could have
+  two loops at most, and adding one parameter meant editing seven places.
+
+AaltoFlow is one program for all the setups:
+
+- **One data format.** Every scan is saved as a netCDF file of the same structure:
+  named axes with units, the measured values, and the definition of the scan that
+  produced them. One viewer opens them all.
+- **The scan engine is separate from the instruments.** A scan can have any number
+  of axes, over any parameters of any connected instruments. A new instrument is a
+  new module; the engine does not change.
+
+*Aalto* is Finnish for "wave". The suite is developed by the NanoSpin group, Aalto
+University. It began with the TR-MOKE setup and was called TRMOKE until 2026-09-24.
+An installation can still say which setup it drives: Setup asks for a
 **setup name** (e.g. "TR-MOKE"), and every window title leads with it.
 
-The point of the rewrite is not a one-for-one port. It is to separate **the
-measurement engine from the instruments**, so that arbitrary N-dimensional
-acquisition is a generic capability rather than something hardcoded for one
-experiment. The old `ControlTRMOKEV21setparam.vi` had a hard two-loop ceiling and
-a fixed parameter set; adding one knob meant editing seven places. Here, adding a
-knob means registering one `Parameter`.
+## Status
 
-> **Status: in use on real setups.** Every module runs, is tested and has a GUI,
+> **In use on real setups.** Every module runs, is tested and has a GUI,
 > and every one also runs without hardware against its own simulator. 22 modules
 > have run on their real instruments, and the **MO spectrometer** measures with
 > AaltoFlow day and night: SuperK laser, two PEM-100s, Signaloc and SR830
