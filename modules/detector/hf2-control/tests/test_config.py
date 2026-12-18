@@ -46,3 +46,13 @@ def test_partial_ini_keeps_channel_specific_defaults(tmp_path):
     back = Config.load(str(path))
     assert back.ch1.order == 3
     assert (back.ch2.demod, back.ch2.signal_input) == (3, 1)
+
+
+def test_ini_saved_with_a_bom_loads(tmp_path):
+    # Windows PowerShell's `Set-Content -Encoding utf8` and Notepad's "UTF-8
+    # with BOM" start the file with EF BB BF; read as plain utf-8 that is text
+    # before the first [section] and configparser refused the whole file. The
+    # reader uses utf-8-sig, which skips a BOM if there is one.
+    path = tmp_path / "hf2.ini"
+    path.write_bytes(b"\xef\xbb\xbf[hardware]\r\ndevice_id = dev1234\r\n")
+    assert Config.load(str(path)).hardware.device_id == "dev1234"

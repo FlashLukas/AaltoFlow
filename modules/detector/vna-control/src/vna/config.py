@@ -308,7 +308,7 @@ class Config:
     @classmethod
     def load(cls, path: str) -> "Config":
         parser = configparser.ConfigParser()
-        parser.read(path, encoding="utf-8")
+        parser.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
         kwargs = {}
         for name, klass in cls._GROUPS.items():
             if name not in parser:
@@ -342,7 +342,7 @@ def saved_choices(path) -> set:
     """Which of CHOICES the .ini at `path` holds (in [sweep])."""
     parser = configparser.ConfigParser()
     try:
-        parser.read(path, encoding="utf-8")
+        parser.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
     except (OSError, configparser.Error):
         return set()
     if "sweep" not in parser:
@@ -359,7 +359,7 @@ def save_choices(path, sweep) -> None:
     no file -> one is made."""
     import re
     try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()  # -sig: a BOM would hide the first [section]
     except FileNotFoundError:
         lines = ["# vna-control configuration -- edit values, keep keys."]
     want = {k: str(getattr(sweep, k)) for k in CHOICES}

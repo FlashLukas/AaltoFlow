@@ -5509,7 +5509,7 @@ class Camera:
         try:
             parser = configparser.ConfigParser(interpolation=None)
             parser.optionxform = str           # keep the keys exactly as written
-            parser.read(path, encoding="utf-8")
+            parser.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
             # the section name config.save_config writes (case matters)
             if "Spot" not in parser:
                 parser["Spot"] = {}

@@ -2584,6 +2584,19 @@ zpiezo has no GUI.
     default is left there until it is started, and Mission Control's tests set
     their own range (16000-16999), so an automatic choice can never land on a
     real service's port.
+54. **An .ini saved with a BOM was refused as a whole** (2026-12-19, found
+    while writing an install guide). Windows PowerShell 5.1's
+    `Set-Content -Encoding utf8` and Notepad's "UTF-8 with BOM" start a file
+    with the bytes EF BB BF. Read with `encoding="utf-8"` they become the
+    character U+FEFF in front of the first `[section]`, and configparser
+    raises `MissingSectionHeaderError`: the service does not start, because of
+    a file that looks perfect in every editor. vna's `save_choices`, which
+    edits the file line by line, did worse: it did not recognise that first
+    header and could append a second `[sweep]`. Every .ini reader now opens
+    with `encoding="utf-8-sig"`, which skips a BOM when there is one and reads
+    a file without one exactly as before; writers keep plain utf-8, so a saved
+    file loses the BOM. A new reader of a hand-edited text file (ini, csv,
+    json) should do the same -- settings import already did.
 
 ---
 

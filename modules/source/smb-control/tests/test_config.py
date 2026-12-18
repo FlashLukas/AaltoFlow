@@ -52,3 +52,13 @@ def test_ui_theme_default_and_roundtrip(tmp_path):
     path = tmp_path / "smb.ini"
     cfg.save(str(path))
     assert Config.load(str(path)).ui.theme == "light"
+
+
+def test_ini_saved_with_a_bom_loads(tmp_path):
+    # Windows PowerShell's `Set-Content -Encoding utf8` and Notepad's "UTF-8
+    # with BOM" start the file with EF BB BF; read as plain utf-8 that is text
+    # before the first [section] and configparser refused the whole file. The
+    # reader uses utf-8-sig, which skips a BOM if there is one.
+    path = tmp_path / "smb.ini"
+    path.write_bytes(b"\xef\xbb\xbf[hardware]\r\nsmb_visa = GPIB0::15::INSTR\r\n")
+    assert Config.load(str(path)).hardware.smb_visa == "GPIB0::15::INSTR"

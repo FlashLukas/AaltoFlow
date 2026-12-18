@@ -230,7 +230,7 @@ def load_config(path: str) -> Config:
     a new field (it just keeps that field's default).
     """
     cp = configparser.ConfigParser()
-    cp.read(path, encoding="utf-8")
+    cp.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
     cfg = Config()
     for section, obj in _sections(cfg).items():
         if section not in cp:

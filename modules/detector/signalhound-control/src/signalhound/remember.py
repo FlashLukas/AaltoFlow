@@ -115,7 +115,7 @@ class SweepMemory:
                             "using the config defaults")
         try:
             cp = configparser.ConfigParser()
-            cp.read(self.path, encoding="utf-8")
+            cp.read(self.path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
             if SECTION not in cp:
                 raise ValueError(f"no [{SECTION}] section")
             sec = cp[SECTION]

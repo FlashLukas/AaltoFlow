@@ -191,7 +191,7 @@ class Config:
     @classmethod
     def load(cls, path: str) -> "Config":
         parser = configparser.ConfigParser()
-        parser.read(path, encoding="utf-8")
+        parser.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
         base = cls()          # start from defaults, so ch2 keeps ITS defaults
         for name, klass in cls._GROUPS.items():
             if name not in parser:

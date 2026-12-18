@@ -84,7 +84,7 @@ def default_objectives() -> dict[str, Objective]:
 def load_objectives(path: str) -> dict[str, Objective]:
     """Load the objective table from ``path``; fall back to the defaults."""
     cp = configparser.ConfigParser()
-    read = cp.read(path, encoding="utf-8")
+    read = cp.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
     if not read:
         return default_objectives()
     table: dict[str, Objective] = {}

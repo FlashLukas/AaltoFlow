@@ -399,7 +399,7 @@ def load_config(path: str) -> Config:
     a new field (it just keeps that field's default).
     """
     cp = configparser.ConfigParser()
-    cp.read(path, encoding="utf-8")
+    cp.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
     cfg = Config()
     for section, obj in _sections(cfg).items():
         if section not in cp:
@@ -426,7 +426,7 @@ def save_sections(cfg: Config, path, sections=None) -> Path:
             raise ValueError(f"unknown config section {name!r}")
     cp = configparser.ConfigParser()
     if path.is_file():
-        cp.read(path, encoding="utf-8")
+        cp.read(path, encoding="utf-8-sig")  # -sig: a BOM (Notepad, PowerShell) is skipped, not a parse error
     for name in names:
         cp[name] = {key: str(val) for key, val in asdict(groups[name]).items()}
     path.parent.mkdir(parents=True, exist_ok=True)
