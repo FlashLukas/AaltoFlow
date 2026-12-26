@@ -72,6 +72,13 @@ usually live in the process that runs it. AaltoFlow makes a different choice:
 - **The engine reads each instrument's limits, units and settle rule from the
   instrument's own service** (`describe`), so it holds no instrument-specific
   code.
+- **Full AI access to measurements, built in.** An AI assistant (Claude,
+  through an MCP server) can read the setup, check and propose measurements,
+  and -- at the highest level a person sets in the launcher -- start, queue,
+  pause and abort them. It is one more client of the scan server, so the
+  instruments' limits and the control lock apply to it as to a person. Off by
+  default; switching it off takes effect at once
+  ([AI access](#ai-access----claude-and-the-scan-server)).
 
 We tried QCoDeS first; the experiment is in [`spikes/`](spikes/): a QCoDeS
 driver drove our magnet service through a field sweep without trouble. We wrote
