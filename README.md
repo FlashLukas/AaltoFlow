@@ -13,9 +13,10 @@ lab.**
   settled before the detectors are read.
 - **One self-describing data file**: netCDF with named axes, units and the
   measurement definition inside.
-- **Tested on real setups**: a magneto-optical spectrometer (unattended 12-hour
-  maps), a TR-MOKE rig and a vacuum-chamber optomagnonics setup; 22 instruments
-  verified on hardware ([list](docs/VERIFIED_INSTRUMENTS.md)).
+- **Tested on real setups**: a magneto-optical spectrometer (unattended
+  overnight maps), a TR-MOKE rig and a vacuum-chamber optomagnonics setup; 22
+  instruments verified on hardware, 5 of them partly
+  ([list](docs/VERIFIED_INSTRUMENTS.md)).
 - **Remote and AI access**: watch and stop a measurement from any PC; an AI
   assistant through an MCP server, off by default and bound by the same limits
   as a person.
@@ -54,6 +55,23 @@ University. It began with the TR-MOKE setup and was called TRMOKE until 2026-09-
 An installation can still say which setup it drives: Setup asks for a
 **setup name** (e.g. "TR-MOKE"), and every window title leads with it.
 
+## How it was built
+
+AaltoFlow is written by one experimental physicist (Lukáš Flajšman) with about
+15 years of lab automation behind him, mostly in LabVIEW and Python. It is the
+successor to those programs: the instrument commands, the measurement procedures
+and the lessons about what goes wrong in a real lab came from them. The
+structure -- separate instrument services, `describe`, one scan engine, one file
+format -- is new.
+
+Most of the code was written with an AI coding assistant (Claude Code), using
+the older programs as the template, and reviewed by the developer; hence the
+`CLAUDE.md` files and the co-author lines in the commits. The checks are the
+offline tests and the hardware passes: nothing counts as working until a person
+has checked it on the real instrument.
+[Verified instruments](docs/VERIFIED_INSTRUMENTS.md) lists what was checked,
+how, and the commits behind it.
+
 ## How it compares
 
 [QCoDeS](https://qcodes.github.io/Qcodes/), [Bluesky](https://blueskyproject.io/)
@@ -85,7 +103,8 @@ driver drove our magnet service through a field sweep without trouble. We wrote
 our own engine because we wanted the scan builder, the instrument windows and
 the file format to share one description of every instrument. The costs:
 tested on Windows only so far, a much smaller driver list (22 of 47 modules
-verified on hardware), one developer group, and no continuous integration yet
+verified on hardware, 5 of them partly), one developer, and no continuous
+integration yet
 -- the tests are run locally. Compared with our previous LabVIEW programs:
 plain-text source under git, no LabVIEW licence, and no limit on the number of
 scan axes.
@@ -99,10 +118,6 @@ the table under [The instruments](#the-instruments) gives each module's status.
 The rest are built against the manuals and run in simulation until their first
 hardware pass; every unconfirmed hardware call is marked `# VERIFY`. See
 [Hardware passes](#hardware-passes).
-
-One-page **flyers** (PDF and PNG) for the suite, the camera, clMag, the KIM stage
-and the Navigator are in [`docs/flyers/`](docs/flyers/); two demo **videos**, a short
-one and a screen recording on the lab setup, are in [`docs/video/`](docs/video/).
 
 ## Architecture
 
@@ -782,6 +797,10 @@ free port pair. Then you replace its insides. Contract and walkthrough:
 
 ## What it looks like
 
+One-page **flyers** (PDF and PNG) for the suite, the camera, clMag, the KIM stage
+and the Navigator are in [`docs/flyers/`](docs/flyers/); two demo **videos**, a short
+one and a screen recording on the lab setup, are in [`docs/video/`](docs/video/).
+
 Everything below runs with no hardware attached -- against the simulator, or
 against services running in simulation mode. The data in the screenshots is
 simulated FMR from a **patterned sample**: discs and bars of different sizes,
@@ -1126,38 +1145,15 @@ Python environments** later from a network that works.
 
 ## Tests
 
-All 875 tests run offline — no hardware, no network beyond localhost, GUI tests
-rendered offscreen.
+8,166 tests across the 50 projects (the 47 instrument modules, scan-core,
+mission-control and suite-common; counted on 2026-12-26) run offline -- no
+hardware, no network beyond localhost, GUI tests rendered offscreen. Each project
+is tested on its own:
 
 ```powershell
 cd <project>
 uv run pytest -q
 ```
-
-| project | tests | | project | tests |
-|---|---|---|---|---|
-| clMag-control | 22 | | hf2-control | 52 |
-| smb-control | 29 | | pm16-control | 44 |
-| stage-control | 50 | | vna-control | 110 |
-| piezo-control | 37 | | scan-core | 265 |
-| camera-control | 119 | | mission-control | 12 |
-| zpiezo-control | 14 | | suite-common | 45 |
-| kim-control | 87 | | mag2d-control | 46 |
-| ppms-control | 43 | | mag2dcal-control | 96 |
-| kepco-control | 119 | | windfreak-control | 58 |
-| k2450-control | 65 | | gsp818-control | 60 |
-| signalhound-control | 77 | | dsphase-control | 96 |
-| dssg-control | 62 | | dsamp-control | 56 |
-| agilis-control | 76 | | smaract-control | 55 |
-| sr830-control | 92 | | sr7230-control | 95 |
-| cs260-control | 60 | | ccs200-control | 56 |
-| ddr25-control | 64 | | elliptec-control | 66 |
-| chopper-control | 55 | | superk-control | 54 |
-| tc200-control | 66 | | ls455-control | 71 |
-| pm400-control | 77 | | hp8648-control | 54 |
-| pem100-control | 87 | | signaloc-control | 121 |
-| ls331-control | 84 | | ueye-control | 80 |
-| | | | **total** | **2977** |
 
 Beyond unit tests, `python tools/check_modules.py --live` starts every module's
 service on scratch ports and checks it against the module contract. The data
