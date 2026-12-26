@@ -2,18 +2,83 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22959230.svg)](https://doi.org/10.5281/zenodo.22959230)
 
-**Lab automation built from independent instrument modules.** Every instrument
-runs as its own small service with its own GUI; a launcher starts them, and one
-scan engine drives any combination of them through N-dimensional measurements.
-Nothing in the engine knows what a magnet or a lock-in is -- a new instrument is
-a new folder, and it appears in the launcher, the control panel and the scan
-builder by itself. The companion data viewer is
-[AaltoView](https://github.com/FlashLukas/AaltoView).
+**Software for synchronising and controlling laboratory instruments and
+acquiring their data -- scalars (0-D), traces (1-D) and images (2-D) --
+heavily tested in the lab, on research setups in daily use.**
 
-Several people can work on one setup at once: the first GUI to connect **controls**
-an instrument, every other window on another PC is a live **viewer**, and the
-STOP / RF-off buttons work from all of them -- see
-[Control](#control----one-controller-many-viewers).
+> **Development status:** under active development. Commands, settings and the
+> programming interfaces may still change between versions; measured data files
+> stay readable.
+
+![The measurement window during a field x frequency map](front-panels/suite-measurement.png)
+
+*The measurement window during a field x frequency map -- here on the built-in
+simulator (the red DEMO badge), so it runs on any PC without hardware.*
+
+**What it does for an experiment**
+
+- **Sets, waits, reads.** It sets each instrument, waits until it has really
+  settled (field stable, temperature within tolerance, stage arrived, lock-in
+  time constant passed), then reads the detectors.
+- **Measurements over any number of axes.** Field, temperature, wavelength,
+  frequency, position, angle, ... in any combination and nesting order, across
+  any of the connected instruments. Also continuous-motion ("fly") scans, and
+  maps that visit only the points on the sample.
+- **Scalars, traces and images.** A detector can return a number (lock-in,
+  power meter, gaussmeter), a trace (network-analyser sweep, spectrum,
+  oscilloscope record) or an image (camera frame; images as scan data are so
+  far tested in simulation).
+- **One self-describing data file.** Every measurement is one netCDF file with
+  named axes, units, the measured values and the full definition of the
+  measurement that produced them -- readable in Python, MATLAB, Igor or Origin,
+  and in the companion viewer [AaltoView](https://github.com/FlashLukas/AaltoView).
+- **Defined without programming.** A measurement is set up in a window and can
+  be saved, queued and repeated; scripting is available as well
+  ([docs/SCRIPTING.md](docs/SCRIPTING.md)).
+- **Remote access.** A scan server runs the measurement queue on the lab PC;
+  any PC on the network watches it live (progress, live map, log), and the
+  STOP buttons work from every window. One PC controls an instrument, the
+  others are live viewers ([Control](#control----one-controller-many-viewers)).
+- **AI access through an MCP server -- off by default.** An AI assistant
+  (Claude) can read the setup and its notes, check measurement definitions and
+  propose them; it starts measurements only when a person sets the access level
+  to *run* in the launcher, and then through the same limits and control lock
+  as a person ([AI access](#ai-access----claude-and-the-scan-server)).
+
+**Used and tested in the laboratory**
+
+- A **magneto-optical spectrometer** (supercontinuum laser, two photoelastic
+  modulators, two lock-ins, cryogenic temperature controller, gaussmeter,
+  magnet supply) measures with it routinely since December 2026: temperature x
+  wavelength x field maps of 20,000 points over 12 hours, unattended and
+  watched from another PC.
+- On a **time-resolved magneto-optical Kerr effect (TR-MOKE)** setup, a camera,
+  a piezo inertia stage and a power meter make continuous-motion scans and
+  masked maps.
+- 22 of the 47 instrument modules have run on their real instruments, among
+  them vector network analysers, a spectrum analyser, RF generators, lock-ins
+  and oscilloscopes. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
+  lists what was checked on each, when, and what the hardware taught us.
+- The other modules are written from the manuals and run against built-in
+  simulators until their first hardware test -- among them the modules for
+  broadband ferromagnetic resonance in a cryostat and in a vector magnet.
+- Every module has its own automated tests (thousands in total) that run
+  without hardware, and a contract check starts every module's service and
+  tests it against the common interface.
+
+**How it is built** -- every instrument is a small independent program with its
+own window and its own simulator, so the whole suite can be tried on a laptop
+with no hardware. The programs talk over the network (ZeroMQ, JSON), so several
+PCs can share one setup. Adding an instrument does not change the measurement
+engine: a new instrument is a new folder, and it appears in the launcher, the
+control panel and the scan builder by itself. Details:
+[Architecture](#architecture).
+
+Windows 10/11 · Python >= 3.11 · MIT licence · NanoSpin group, Aalto University
+
+**[Quick start](#quick-start)** · **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)** ·
+**[The instruments](#the-instruments)** · **[Install on a lab PC](docs/INSTALL.md)** ·
+**[How to cite](#how-to-cite)**
 
 ## Why AaltoFlow
 
@@ -41,23 +106,44 @@ University. It began with the TR-MOKE setup and was called TRMOKE until 2026-09-
 An installation can still say which setup it drives: Setup asks for a
 **setup name** (e.g. "TR-MOKE"), and every window title leads with it.
 
+## How it compares
+
+[QCoDeS](https://qcodes.github.io/Qcodes/), [Bluesky](https://blueskyproject.io/)
+and [PyMeasure](https://pymeasure.readthedocs.io/) are mature, widely used
+projects with far more instrument drivers and users than AaltoFlow. If one of
+them already runs your lab, there is little reason to switch. They are Python
+libraries: a measurement is usually a script or a notebook, and the drivers
+usually live in the process that runs it. AaltoFlow makes a different choice:
+
+- **Each instrument is a separate process with its own GUI**, reached over the
+  network. It can be used by hand, by a measurement, and watched from another
+  PC at the same time, and a crash of one driver does not take the others down.
+- **A measurement is defined in a window or a YAML file**, not in code, for
+  users who do not program. Scripting is available too
+  ([docs/SCRIPTING.md](docs/SCRIPTING.md)).
+- **The engine reads each instrument's limits, units and settle rule from the
+  instrument's own service** (`describe`), so it holds no instrument-specific
+  code.
+
+We tried QCoDeS first; the experiment is in [`spikes/`](spikes/): a QCoDeS
+driver drove our magnet service through a field sweep without trouble. We wrote
+our own engine because we wanted the scan builder, the instrument windows and
+the file format to share one description of every instrument. The costs:
+tested on Windows only so far, a much smaller driver list (22 of 47 modules
+verified on hardware), one developer group, and no continuous integration yet
+-- the tests are run locally. Compared with our previous LabVIEW programs:
+plain-text source under git, no LabVIEW licence, and no limit on the number of
+scan axes.
+
 ## Status
 
-> **In use on real setups.** Every module runs, is tested and has a GUI,
-> and every one also runs without hardware against its own simulator. 22 modules
-> have run on their real instruments, and the **MO spectrometer** measures with
-> AaltoFlow day and night: SuperK laser, two PEM-100s, Signaloc and SR830
-> lock-ins, Lake Shore 331, GM08 gaussmeter and a Kepco magnet supply, scanned by
-> scan-core -- temperature x wavelength x field maps of 20,000 points over 12 hours,
-> watched from another PC through the scan server. On the TR-MOKE rig the camera,
-> KIM stage and PM16 make fly scans and masked maps; the Signal Hound, LibreVNA,
-> S5085 VNA, DS Instruments generator, Tektronix AFG and two oscilloscopes have
-> been verified on the bench. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
-> lists what was checked on each, the commits behind it and the caveats found;
-> the table under [The instruments](#the-instruments) gives each module's status.
-> The rest are built against the manuals and run in simulation until their first
-> hardware pass; every unconfirmed hardware call is marked `# VERIFY`. See
-> [Hardware passes](#hardware-passes).
+Every module runs in simulation and has offline tests; 22 have also run on
+their real instruments. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
+lists what was checked on each, the commits behind it and the caveats found;
+the table under [The instruments](#the-instruments) gives each module's status.
+The rest are built against the manuals and run in simulation until their first
+hardware pass; every unconfirmed hardware call is marked `# VERIFY`. See
+[Hardware passes](#hardware-passes).
 
 One-page **flyers** (PDF and PNG) for the suite, the camera, clMag, the KIM stage
 and the Navigator are in [`docs/flyers/`](docs/flyers/); two demo **videos**, a short
