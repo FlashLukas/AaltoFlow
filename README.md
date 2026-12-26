@@ -2,88 +2,31 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22959230.svg)](https://doi.org/10.5281/zenodo.22959230)
 
-**Software for synchronising and controlling laboratory instruments and
-acquiring their data -- scalars (0-D), traces (1-D) and images (2-D) --
-heavily tested in the lab, on research setups in daily use.**
-
-> **Development status:** under active development. Commands, settings and the
-> programming interfaces may still change between versions; measured data files
-> stay readable.
+**Software for synchronising and controlling lab instruments and acquiring
+their data -- scalars, traces and images (0-D to 2-D). Heavily tested in the
+lab.**
 
 ![AaltoFlow at a glance: launcher, AI access, measurement suite, instrument windows](front-panels/aaltoflow-hero.png)
 
-*At a glance: the launcher, AI access, the measurement suite and two instrument
-windows. The screenshots run on the built-in simulators, so all of this works
-on any PC without hardware.*
+- **Measurements over any number of axes** -- field, temperature, wavelength,
+  frequency, position -- across any of the connected instruments, each one
+  settled before the detectors are read.
+- **One self-describing data file**: netCDF with named axes, units and the
+  measurement definition inside.
+- **Tested on real setups**: a magneto-optical spectrometer (unattended 12-hour
+  maps), a TR-MOKE rig and a vacuum-chamber optomagnonics setup; 22 instruments
+  verified on hardware ([list](docs/VERIFIED_INSTRUMENTS.md)).
+- **Remote and AI access**: watch and stop a measurement from any PC; an AI
+  assistant through an MCP server, off by default and bound by the same limits
+  as a person.
+- **Runs without hardware**: every instrument has its own window and simulator.
 
-**What it does for an experiment**
-
-- **Sets, waits, reads.** It sets each instrument, waits until it has really
-  settled (field stable, temperature within tolerance, stage arrived, lock-in
-  time constant passed), then reads the detectors.
-- **Measurements over any number of axes.** Field, temperature, wavelength,
-  frequency, position, angle, ... in any combination and nesting order, across
-  any of the connected instruments. Also continuous-motion ("fly") scans, and
-  maps that visit only the points on the sample.
-- **Scalars, traces and images.** A detector can return a number (lock-in,
-  power meter, gaussmeter), a trace (network-analyser sweep, spectrum,
-  oscilloscope record) or an image (camera frame; images as scan data are so
-  far tested in simulation).
-- **One self-describing data file.** Every measurement is one netCDF file with
-  named axes, units, the measured values and the full definition of the
-  measurement that produced them -- readable in Python, MATLAB, Igor or Origin,
-  and in the companion viewer [AaltoView](https://github.com/FlashLukas/AaltoView).
-- **Defined without programming.** A measurement is set up in a window and can
-  be saved, queued and repeated; scripting is available as well
-  ([docs/SCRIPTING.md](docs/SCRIPTING.md)).
-- **Remote access.** A scan server runs the measurement queue on the lab PC;
-  any PC on the network watches it live (progress, live map, log), and the
-  STOP buttons work from every window. One PC controls an instrument, the
-  others are live viewers ([Control](#control----one-controller-many-viewers)).
-- **AI access through an MCP server -- off by default.** An AI assistant
-  (Claude) can read the setup and its notes, check measurement definitions and
-  propose them; it starts measurements only when a person sets the access level
-  to *run* in the launcher, and then through the same limits and control lock
-  as a person ([AI access](#ai-access----claude-and-the-scan-server)).
-
-**Used and tested in the laboratory**
-
-- A **magneto-optical spectrometer** (supercontinuum laser, two photoelastic
-  modulators, two lock-ins, cryogenic temperature controller, gaussmeter,
-  magnet supply) measures with it routinely since December 2026: temperature x
-  wavelength x field maps of 20,000 points over 12 hours, unattended and
-  watched from another PC.
-- On a **time-resolved magneto-optical Kerr effect (TR-MOKE)** setup, a camera,
-  a piezo inertia stage and a power meter make continuous-motion scans and
-  masked maps.
-- On a **vacuum-chamber setup for optomagnonics** (the "Blue Box"), its DAQ
-  and vacuum gauge, the magnet supply with its polarity relay, the sample and
-  focus positioners and a Copper Mountain S5085 network analyser have run with
-  AaltoFlow (some of them partly verified so far).
-- 22 of the 47 instrument modules have run on their real instruments, among
-  them vector network analysers, a spectrum analyser, RF generators, lock-ins
-  and oscilloscopes. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
-  lists what was checked on each, when, and what the hardware taught us.
-- The other modules are written from the manuals and run against built-in
-  simulators until their first hardware test -- among them the modules for
-  broadband ferromagnetic resonance in a cryostat and in a vector magnet.
-- Every module has its own automated tests (thousands in total) that run
-  without hardware, and a contract check starts every module's service and
-  tests it against the common interface.
-
-**How it is built** -- every instrument is a small independent program with its
-own window and its own simulator, so the whole suite can be tried on a laptop
-with no hardware. The programs talk over the network (ZeroMQ, JSON), so several
-PCs can share one setup. Adding an instrument does not change the measurement
-engine: a new instrument is a new folder, and it appears in the launcher, the
-control panel and the scan builder by itself. Details:
-[Architecture](#architecture).
-
-Windows 10/11 · Python >= 3.11 · MIT licence · NanoSpin group, Aalto University
+Windows 10/11 · Python >= 3.11 · MIT licence · NanoSpin group, Aalto University ·
+under active development (interfaces may change; data files stay readable)
 
 **[Quick start](#quick-start)** · **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)** ·
-**[The instruments](#the-instruments)** · **[Install on a lab PC](docs/INSTALL.md)** ·
-**[How to cite](#how-to-cite)**
+**[The instruments](#the-instruments)** · **[Architecture](#architecture)** ·
+**[AI access](#ai-access----claude-and-the-scan-server)** · **[How to cite](#how-to-cite)**
 
 ## Why AaltoFlow
 
