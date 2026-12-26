@@ -10,10 +10,11 @@ heavily tested in the lab, on research setups in daily use.**
 > programming interfaces may still change between versions; measured data files
 > stay readable.
 
-![The measurement window during a field x frequency map](front-panels/suite-measurement.png)
+![AaltoFlow at a glance: launcher, AI access, measurement suite, instrument windows](front-panels/aaltoflow-hero.png)
 
-*The measurement window during a field x frequency map -- here on the built-in
-simulator (the red DEMO badge), so it runs on any PC without hardware.*
+*At a glance: the launcher, AI access, the measurement suite and two instrument
+windows. The screenshots run on the built-in simulators, so all of this works
+on any PC without hardware.*
 
 **What it does for an experiment**
 
@@ -55,6 +56,10 @@ simulator (the red DEMO badge), so it runs on any PC without hardware.*
 - On a **time-resolved magneto-optical Kerr effect (TR-MOKE)** setup, a camera,
   a piezo inertia stage and a power meter make continuous-motion scans and
   masked maps.
+- On a **vacuum-chamber setup for optomagnonics** (the "Blue Box"), its DAQ
+  and vacuum gauge, the magnet supply with its polarity relay, the sample and
+  focus positioners and a Copper Mountain S5085 network analyser have run with
+  AaltoFlow (some of them partly verified so far).
 - 22 of the 47 instrument modules have run on their real instruments, among
   them vector network analysers, a spectrum analyser, RF generators, lock-ins
   and oscilloscopes. **[Verified instruments](docs/VERIFIED_INSTRUMENTS.md)**
