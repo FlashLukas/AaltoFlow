@@ -11,8 +11,9 @@ lab.**
 - **Measurements over any number of axes** -- field, temperature, wavelength,
   frequency, position -- across any of the connected instruments, each one
   settled before the detectors are read.
-- **One self-describing data file**: netCDF with named axes, units and the
-  measurement definition inside.
+- **One self-describing data file**: netCDF with named axes, units, the
+  measurement definition and the settings of every connected instrument
+  inside -- which the suite can set back.
 - **Tested on real setups**: a magneto-optical spectrometer (unattended
   overnight maps), a TR-MOKE rig and a vacuum-chamber optomagnonics setup; 22
   instruments verified on hardware, 5 of them partly
@@ -44,8 +45,10 @@ problems:
 AaltoFlow is one program for all the setups:
 
 - **One data format.** Every scan is saved as a netCDF file of the same structure:
-  named axes with units, the measured values, and the definition of the scan that
-  produced them. One viewer opens them all.
+  named axes with units, the measured values, the definition of the scan that
+  produced them, and a snapshot of every connected instrument's settings taken
+  just before the first point (plus any that changed during the scan). The
+  suite can set chosen settings back from a file. One viewer opens them all.
 - **The scan engine is separate from the instruments.** A scan can have any number
   of axes, over any parameters of any connected instruments. A new instrument is a
   new module; the engine does not change.
